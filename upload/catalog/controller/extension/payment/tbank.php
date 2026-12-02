@@ -3427,16 +3427,7 @@ class ControllerExtensionPaymentTbank extends Controller
         if ($open) {
             $previous = $open[0];
             $previousId = (string)$previous['payment_id'];
-            $remaining = (int)$previous['checkout_expires_at'] - time();
-            $sameForm = count($open) === 1 && !$savedCharge && $remaining > 0
-                && empty($previous['reconcile_required']) && empty($previous['order_sync_progress'])
-                && in_array($previous['status'], ['NEW', 'FORM_SHOWED'], true)
-                && $previous['payment_channel'] === $channel
-                && hash_equals((string)$previous['checkout_fingerprint'], $fingerprint);
-            if ($sameForm) {
-                return $this->checkoutResponse($api, $orderStoreId, $channel, $previousId, $amountKop, (string)$previous['payment_url'], $remaining);
-            }
-
+            $bankAllowsForm = true;
             // Only a definitive bank result can release an older attempt, including pre-upgrade rows.
             if (count($open) === 1 && hash_equals((string)$previous['terminal_key'], $terminal)
                 && in_array($previous['status'], ['NEW', 'FORM_SHOWED'], true)) {
@@ -3444,11 +3435,27 @@ class ControllerExtensionPaymentTbank extends Controller
                 if (!empty($state['Success']) && (string)($state['PaymentId'] ?? '') === $previousId
                     && (string)($state['OrderId'] ?? '') === (string)$previous['tbank_order_id']
                     && (string)($state['TerminalKey'] ?? '') === $terminal && !empty($state['Status'])) {
-                    $this->applyGatewayStatusUpdate($previous, (string)$state['Status'], TbankApi::extractGatewayAmountKop($state), 'Т-Банк: проверка предыдущей оплаты');
-                    $open = $this->model_extension_payment_tbank->getOpenCheckoutAttempts($orderId);
+                    $bankStatus = (string)$state['Status'];
+                    $bankAllowsForm = in_array($bankStatus, ['NEW', 'FORM_SHOWED'], true);
+                    if ($bankStatus !== $previous['status']) {
+                        $this->applyGatewayStatusUpdate($previous, $bankStatus, TbankApi::extractGatewayAmountKop($state), 'Т-Банк: проверка предыдущей оплаты');
+                    }
                 }
             }
+            $open = $this->model_extension_payment_tbank->getOpenCheckoutAttempts($orderId);
             if ($open) {
+                $previous = $open[0];
+                $previousId = (string)$previous['payment_id'];
+                $remaining = (int)$previous['checkout_expires_at'] - time();
+                $sameForm = count($open) === 1 && $bankAllowsForm && !$savedCharge && $remaining > 0
+                    && empty($previous['reconcile_required']) && empty($previous['order_sync_progress'])
+                    && in_array($previous['status'], ['NEW', 'FORM_SHOWED'], true)
+                    && $previous['payment_channel'] === $channel
+                    && hash_equals((string)$previous['checkout_fingerprint'], $fingerprint);
+                if ($sameForm) {
+                    return $this->checkoutResponse($api, $orderStoreId, $channel, $previousId, $amountKop, (string)$previous['payment_url'], $remaining);
+                }
+
                 $settled = $this->getSettledCheckoutResult($orderId, $isRepay);
                 if ($settled !== null) {
                     return $settled;
