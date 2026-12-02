@@ -84,12 +84,7 @@ class ControllerExtensionPaymentTbank extends Controller
             }
         }
 
-        $enableCard  = $this->cfgBool('payment_tbank_enable_card', true);
-        $enableSbpQr = $this->cfgBool('payment_tbank_enable_sbp_qr', true);
-        $enableTpay  = $this->cfgBool('payment_tbank_enable_tpay', true);
-        if (!$enableCard && !$enableSbpQr && !$enableTpay) {
-            $enableCard = true;
-        }
+        [$enableCard, $enableSbpQr, $enableTpay] = array_values($this->getCheckoutChannels((int)$this->config->get('config_store_id')));
         $defaultChannel = $enableCard ? 'card' : ($enableSbpQr ? 'sbp_qr' : 'tpay');
 
         $previewAmounts = [];
@@ -344,12 +339,9 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         // Guard against double-click / parallel tabs paying an already paid order
-        if ($this->model_extension_payment_tbank->hasPaidTransaction($orderId)) {
-            $this->sendJson([
-                'success'  => true,
-                'paid'     => true,
-                'redirect' => str_replace('&amp;', '&', $this->url->link('checkout/success', '', true)),
-            ]);
+        $settled = $this->getSettledCheckoutResult($orderId, false);
+        if ($settled !== null) {
+            $this->sendJson($settled);
             return;
         }
 
@@ -441,12 +433,9 @@ class ControllerExtensionPaymentTbank extends Controller
 
             try {
                 // Re-check inside lock so concurrent tabs/double-clicks can never trigger two Charges
-                if ($this->model_extension_payment_tbank->hasPaidTransaction($orderId)) {
-                    $this->sendJson([
-                        'success'  => true,
-                        'paid'     => true,
-                        'redirect' => str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', '', true)),
-                    ]);
+                $settled = $this->getSettledCheckoutResult($orderId, false);
+                if ($settled !== null) {
+                    $this->sendJson($settled);
                     return;
                 }
                 $blockingTxLocked = $this->model_extension_payment_tbank->getBlockingUnsettledTransaction($orderId);
@@ -472,6 +461,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
 
                 $initRes = $this->initOrderPayment($orderId, 'card', [
+                    'saved_charge' => true,
                     'customer_key' => (string)$card['customer_key'],
                 ]);
                 if (empty($initRes['success']) || empty($initRes['payment_id'])) {
@@ -479,23 +469,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     return;
                 }
 
-                $paymentId  = (string)$initRes['payment_id'];
-                $amountKop  = (int)($initRes['amount_kop'] ?? 0);
-                $clientIp   = (string)($this->request->server['REMOTE_ADDR'] ?? '');
-                $api        = $this->createApiClient($orderStoreId);
-                $chargeRes  = $api->charge($paymentId, (string)$card['rebill_id'], $clientIp !== '' ? $clientIp : null);
-
-                $this->finalizeSavedCardCharge(
-                    $orderId,
-                    $orderStoreId,
-                    $card,
-                    $savedCardId,
-                    $paymentId,
-                    $amountKop,
-                    $chargeRes,
-                    $api,
-                    false
-                );
+                $this->chargeSavedCard($orderId, $orderStoreId, $card, $savedCardId, $initRes, false);
                 return;
             } finally {
                 $this->model_extension_payment_tbank->releaseAdvisoryLock($payLockKey);
@@ -515,12 +489,9 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
         try {
-            if ($this->model_extension_payment_tbank->hasPaidTransaction($orderId)) {
-                $this->sendJson([
-                    'success'  => true,
-                    'paid'     => true,
-                    'redirect' => str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', '', true)),
-                ]);
+            $settled = $this->getSettledCheckoutResult($orderId, false);
+            if ($settled !== null) {
+                $this->sendJson($settled);
                 return;
             }
             $blockingTxLocked = $this->model_extension_payment_tbank->getBlockingUnsettledTransaction($orderId);
@@ -739,12 +710,9 @@ class ControllerExtensionPaymentTbank extends Controller
             }
 
             try {
-                if ($this->model_extension_payment_tbank->hasPaidTransaction($orderId)) {
-                    $this->sendJson([
-                        'success'  => true,
-                        'paid'     => true,
-                        'redirect' => str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', 'repay=1', true)),
-                    ]);
+                $settled = $this->getSettledCheckoutResult($orderId, true);
+                if ($settled !== null) {
+                    $this->sendJson($settled);
                     return;
                 }
                 $blockingTxLocked = $this->model_extension_payment_tbank->getBlockingUnsettledTransaction($orderId);
@@ -770,6 +738,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
 
                 $initRes = $this->initOrderPayment($orderId, 'card', [
+                    'saved_charge' => true,
                     'force_redirect' => true,
                     'is_repay'       => true,
                     'customer_key'   => (string)$card['customer_key'],
@@ -779,23 +748,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     return;
                 }
 
-                $paymentId = (string)$initRes['payment_id'];
-                $amountKop = (int)($initRes['amount_kop'] ?? 0);
-                $clientIp  = (string)($this->request->server['REMOTE_ADDR'] ?? '');
-                $api       = $this->createApiClient($orderStoreId);
-                $chargeRes = $api->charge($paymentId, (string)$card['rebill_id'], $clientIp !== '' ? $clientIp : null);
-
-                $this->finalizeSavedCardCharge(
-                    $orderId,
-                    $orderStoreId,
-                    $card,
-                    $savedCardId,
-                    $paymentId,
-                    $amountKop,
-                    $chargeRes,
-                    $api,
-                    true
-                );
+                $this->chargeSavedCard($orderId, $orderStoreId, $card, $savedCardId, $initRes, true);
                 return;
             } finally {
                 $this->model_extension_payment_tbank->releaseAdvisoryLock($payLockKey);
@@ -815,12 +768,9 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
         try {
-            if ($this->model_extension_payment_tbank->hasPaidTransaction($orderId)) {
-                $this->sendJson([
-                    'success'  => true,
-                    'paid'     => true,
-                    'redirect' => str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', 'repay=1', true)),
-                ]);
+            $settled = $this->getSettledCheckoutResult($orderId, true);
+            if ($settled !== null) {
+                $this->sendJson($settled);
                 return;
             }
             $blockingTxLocked = $this->model_extension_payment_tbank->getBlockingUnsettledTransaction($orderId);
@@ -1303,7 +1253,8 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
 
-        if (in_array($tx['status'], ['NEW', 'FORM_SHOWED', 'AUTHORIZING', 'CONFIRMING', '3DS_CHECKING', '3DS_CHECKED'], true)) {
+        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+        if (TbankApi::isSavedCardChargePending($tx) || in_array($tx['status'], ['NEW', 'FORM_SHOWED', 'AUTHORIZING', 'CONFIRMING', '3DS_CHECKING', '3DS_CHECKED'], true)) {
             $this->load->model('checkout/order');
             $orderRow     = $this->model_checkout_order->getOrder((int)$tx['order_id']);
             $orderStoreId = (int)($orderRow['store_id'] ?? $this->config->get('config_store_id'));
@@ -1328,7 +1279,7 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         $dbStatus          = strtoupper(trim((string)($tx['status'] ?? '')));
-        $reconcileRequired = !empty($tx['reconcile_required']);
+        $reconcileRequired = !empty($tx['reconcile_required']) || TbankApi::isSavedCardChargePending($tx);
         $isPaid            = !$reconcileRequired && in_array($dbStatus, ['AUTHORIZED', 'CONFIRMED'], true);
         $isFailed          = in_array($dbStatus, ['REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED'], true);
         $isRepayTx         = ($repayOrderId > 0 && (int)$tx['order_id'] === $repayOrderId && $repayOrderId !== $sessionOrderId);
@@ -2020,6 +1971,31 @@ class ControllerExtensionPaymentTbank extends Controller
         }
     }
 
+    private function chargeSavedCard(int $orderId, int $storeId, array $card, int $savedCardId, array $init, bool $isRepay): void
+    {
+        $paymentId = (string)$init['payment_id'];
+        $api = $this->createApiClient($storeId);
+        if (!$this->model_extension_payment_tbank->beginSavedCardCharge($orderId, $paymentId)) {
+            $this->sendSavedCardPending($paymentId);
+            return;
+        }
+        $clientIp = (string)($this->request->server['REMOTE_ADDR'] ?? '');
+        $result = $api->charge($paymentId, (string)$card['rebill_id'], $clientIp !== '' ? $clientIp : null);
+        $this->finalizeSavedCardCharge($orderId, $storeId, $card, $savedCardId, $paymentId, (int)$init['amount_kop'], $result, $api, $isRepay);
+    }
+
+    private function sendSavedCardPending(string $paymentId): void
+    {
+        $this->sendJson([
+            'success' => true,
+            'pending' => true,
+            'reconcile_required' => true,
+            'channel' => 'card',
+            'payment_id' => $paymentId,
+            'message' => 'Ожидаем подтверждения банка по оплате сохранённой картой.',
+        ]);
+    }
+
     /**
      * Unified, security-hardened finalizer for 1-Click saved-card Charge (+ fallback GetState) used by both pay() and repay().
      * Enforces TbankApi::extractGatewayAmountKop() + TbankApi::validateConfirmedGatewayAmount() on the authoritative
@@ -2040,48 +2016,33 @@ class ControllerExtensionPaymentTbank extends Controller
         $chargeStatus   = strtoupper(trim((string)($chargeRes['Status'] ?? '')));
         $authPayload    = $chargeRes;
         $authSource     = 'Charge';
-        $isTransportErr = !empty($chargeRes['_transport_error']);
-        $transientList  = ['NEW', 'FORM_SHOWED', 'AUTHORIZING', 'CONFIRMING', '3DS_CHECKING', '3DS_CHECKED'];
-        $isTransient    = (!empty($chargeRes['Success']) && in_array($chargeStatus, $transientList, true));
-
-        // Never force new-card fallback while first Charge may still be settling or timed out
-        if ($isTransportErr || $isTransient) {
+        if (empty($chargeRes['Success']) || !in_array($chargeStatus, TbankApi::RESOLVED_CHARGE_STATUSES, true)) {
+            // An error can be returned after the bank accepted Charge. An open Init is not proof of a decline.
             $stateRes = $api->getState($paymentId);
-            if (!empty($stateRes['Success']) && !empty($stateRes['Status'])) {
-                $chargeStatus = strtoupper(trim((string)$stateRes['Status']));
-                // Use GetState payload exclusively as authoritative source so missing GetState.Amount
-                // can NEVER inherit an unconfirmed Charge.Amount!
-                $authPayload  = $stateRes;
-                $authSource   = 'GetState';
-            }
-            if (!in_array($chargeStatus, ['AUTHORIZED', 'CONFIRMED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED'], true)) {
-                // Mark unsettled/timed-out Charge with reconcile_required=1 so subsequent pay()/repayPay()
-                // retries are strictly blocked from launching a second Init+Charge while bank settles the first!
-                $updTransient = ['reconcile_required' => 1];
-                if ($chargeStatus !== '') {
-                    $updTransient['status'] = $chargeStatus;
-                }
-                $this->model_extension_payment_tbank->updateTransaction($paymentId, $updTransient);
-                $this->model_extension_payment_tbank->recordReconcileBackoff($paymentId, 0);
-                $this->sendJson([
-                    'success'            => true,
-                    'pending'            => true,
-                    'reconcile_required' => true,
-                    'channel'            => 'card',
-                    'payment_id'         => $paymentId,
-                    'message'            => 'Банк подтверждает списание по сохранённой карте — не обновляйте страницу и не повторяйте оплату...',
-                ]);
+            $chargeStatus = strtoupper(trim((string)($stateRes['Status'] ?? '')));
+            if (empty($stateRes['Success']) || !in_array($chargeStatus, TbankApi::RESOLVED_CHARGE_STATUSES, true)) {
+                $this->sendSavedCardPending($paymentId);
                 return;
             }
+            $authPayload = $stateRes;
+            $authSource = 'GetState';
         }
 
         if (!empty($authPayload['Success']) && in_array($chargeStatus, ['AUTHORIZED', 'CONFIRMED'], true)) {
             $whLockKey  = 'tbank_wh_' . substr($paymentId, 0, 32);
             $whLocked   = $this->model_extension_payment_tbank->acquireAdvisoryLock($whLockKey, 5);
+            if (!$whLocked) {
+                $this->sendSavedCardPending($paymentId);
+                return;
+            }
             $amtInvalid = false;
             try {
                 $freshTx      = $this->model_extension_payment_tbank->getTransactionByPaymentId($paymentId);
                 $prevState    = strtoupper((string)($freshTx['status'] ?? ''));
+                if (!$freshTx || TbankApi::isStatusRegression($prevState, $chargeStatus)) {
+                    $this->sendSavedCardPending($paymentId);
+                    return;
+                }
                 $txExpected   = (int)($freshTx['amount'] ?? $expectedAmountKop);
                 $txPayType    = strtoupper(trim((string)($freshTx['pay_type'] ?? 'O')));
                 $txAmountMode = strtolower(trim((string)($freshTx['amount_mode'] ?? 'full')));
@@ -2127,7 +2088,8 @@ class ControllerExtensionPaymentTbank extends Controller
                     $nextConfCharge = $chargeStatus === 'CONFIRMED' ? $confirmedAmtKop : (int)($freshTx['confirmed_amount'] ?? 0);
                     $nextRefCharge  = (int)($freshTx['refunded_amount'] ?? 0);
                     $syncDone = (
-                        strtoupper((string)($freshTx['order_sync_status'] ?? '')) === $chargeStatus
+                        empty($freshTx['reconcile_required'])
+                        && strtoupper((string)($freshTx['order_sync_status'] ?? '')) === $chargeStatus
                         && (int)($freshTx['order_sync_confirmed'] ?? 0) === $nextConfCharge
                         && trim((string)($freshTx['order_sync_progress'] ?? '')) === ''
                     );
@@ -2210,13 +2172,20 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
 
-        if ($chargeStatus !== '') {
-            $this->model_extension_payment_tbank->updateTransaction($paymentId, [
-                'status'     => $chargeStatus,
-                'error_code' => (string)($authPayload['ErrorCode'] ?? $chargeRes['ErrorCode'] ?? ''),
-            ]);
+        $model = $this->model_extension_payment_tbank;
+        $tx = $model->getTransactionByPaymentId($paymentId);
+        if (!$tx) {
+            $this->sendSavedCardPending($paymentId);
+            return;
         }
-
+        $this->applyGatewayStatusUpdate($tx, $chargeStatus, TbankApi::extractGatewayAmountKop($authPayload), 'Т-Банк (оплата сохранённой картой)');
+        $persisted = $model->getTransactionByPaymentId($paymentId);
+        if (!$persisted || !empty($persisted['reconcile_required']) || trim((string)($persisted['order_sync_progress'] ?? '')) !== ''
+            || !in_array($persisted['status'], ['REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED', 'REVERSED'], true)) {
+            $this->sendSavedCardPending($paymentId);
+            return;
+        }
+        $model->updateTransaction($paymentId, ['error_code' => (string)($chargeRes['ErrorCode'] ?? '')]);
         $errMsg = (string)($authPayload['Message'] ?? $authPayload['Details'] ?? $chargeRes['Message'] ?? $chargeRes['Details'] ?? ($chargeStatus !== '' ? ('статус банка: ' . $chargeStatus) : 'Банк отклонил автосписание по сохранённой карте.'));
         $this->model_extension_payment_tbank->addLog('WARNING', $isRepay ? 'RepayCharge:Failed' : 'Charge:Failed', [
             'card_id'    => $savedCardId,
@@ -3262,6 +3231,39 @@ class ControllerExtensionPaymentTbank extends Controller
         }
     }
 
+    private function getSettledCheckoutResult(int $orderId, bool $isRepay): ?array
+    {
+        $this->model_extension_payment_tbank->ensureClosingReceiptColumn();
+        $tx = $this->model_extension_payment_tbank->getPrimaryTransactionByOrderId($orderId);
+        $status = (string)($tx['status'] ?? '');
+        if (in_array($status, ['REFUNDED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true)) {
+            return ['success' => false, 'paid' => false, 'status' => $status,
+                'error' => 'По заказу зарегистрирован возврат. Статус можно уточнить в магазине.'];
+        }
+        if (!in_array($status, ['AUTHORIZED', 'CONFIRMED'], true)) {
+            return null;
+        }
+        if (!empty($tx['reconcile_required']) || !empty($tx['order_sync_progress'])) {
+            return ['success' => false, 'paid' => false, 'pending' => true, 'status' => $status,
+                'error' => 'Магазин сверяет платёж с банком. Повторно оплачивать заказ не требуется.'];
+        }
+        return ['success' => true, 'paid' => true,
+            'redirect' => str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', $isRepay ? 'repay=1' : '', true))];
+    }
+
+    private function getCheckoutChannels(int $storeId): array
+    {
+        $channels = [];
+        foreach (['card', 'sbp_qr', 'tpay'] as $channel) {
+            $channels[$channel] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_enable_' . $channel, true);
+        }
+        // Older installations fall back to the card form when no channel is selected.
+        if (!in_array(true, $channels, true)) {
+            $channels['card'] = true;
+        }
+        return $channels;
+    }
+
     private function initOrderPayment(int $orderId, string $channel, array $options = []): array
     {
         $orderInfo = $this->model_checkout_order->getOrder($orderId);
@@ -3270,6 +3272,10 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         $orderStoreId = (int)($orderInfo['store_id'] ?? $this->config->get('config_store_id'));
+        $channels = $this->getCheckoutChannels($orderStoreId);
+        if (empty($channels[$channel])) {
+            return ['success' => false, 'error' => 'Этот способ оплаты отключён. Выберите доступный способ оплаты.'];
+        }
         $calc         = $this->calculatePayableDetails($orderInfo, $channel);
         $amountKop    = (int)$calc['final_kop'];
         $rubRate      = (float)$calc['rate_to_bank'];
@@ -3295,7 +3301,8 @@ class ControllerExtensionPaymentTbank extends Controller
             ? 'O'
             : (in_array($configuredPayType, ['O', 'T'], true) ? $configuredPayType : 'O');
         $ttlMins   = max(5, min(43200, (int)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_link_ttl', 60) ?: 60)));
-        $dueDate   = gmdate('Y-m-d\TH:i:s\Z', time() + $ttlMins * 60);
+        $expiresAt = time() + $ttlMins * 60;
+        $dueDate   = gmdate('Y-m-d\TH:i:s\Z', $expiresAt);
 
         $formMode = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_form_mode', 'redirect') ?: 'redirect');
         $isRepay  = !empty($options['is_repay']);
@@ -3411,6 +3418,46 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         $api = $this->createApiClient($orderStoreId);
+        $terminal = (string)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_terminal_key', '');
+        $identity = $initParams;
+        unset($identity['OrderId'], $identity['RedirectDueDate']);
+        $savedCharge = !empty($options['saved_charge']);
+        $fingerprint = hash('sha256', serialize([$terminal, $identity, $savedCharge]));
+        $open = $this->model_extension_payment_tbank->getOpenCheckoutAttempts($orderId);
+        if ($open) {
+            $previous = $open[0];
+            $previousId = (string)$previous['payment_id'];
+            $remaining = (int)$previous['checkout_expires_at'] - time();
+            $sameForm = count($open) === 1 && !$savedCharge && $remaining > 0
+                && empty($previous['reconcile_required']) && empty($previous['order_sync_progress'])
+                && in_array($previous['status'], ['NEW', 'FORM_SHOWED'], true)
+                && $previous['payment_channel'] === $channel
+                && hash_equals((string)$previous['checkout_fingerprint'], $fingerprint);
+            if ($sameForm) {
+                return $this->checkoutResponse($api, $orderStoreId, $channel, $previousId, $amountKop, (string)$previous['payment_url'], $remaining);
+            }
+
+            // Only a definitive bank result can release an older attempt, including pre-upgrade rows.
+            if (count($open) === 1 && hash_equals((string)$previous['terminal_key'], $terminal)
+                && in_array($previous['status'], ['NEW', 'FORM_SHOWED'], true)) {
+                $state = $api->getState($previousId);
+                if (!empty($state['Success']) && (string)($state['PaymentId'] ?? '') === $previousId
+                    && (string)($state['OrderId'] ?? '') === (string)$previous['tbank_order_id']
+                    && (string)($state['TerminalKey'] ?? '') === $terminal && !empty($state['Status'])) {
+                    $this->applyGatewayStatusUpdate($previous, (string)$state['Status'], TbankApi::extractGatewayAmountKop($state), 'Т-Банк: проверка предыдущей оплаты');
+                    $open = $this->model_extension_payment_tbank->getOpenCheckoutAttempts($orderId);
+                }
+            }
+            if ($open) {
+                $settled = $this->getSettledCheckoutResult($orderId, $isRepay);
+                if ($settled !== null) {
+                    return $settled;
+                }
+                return ['success' => false, 'pending' => true, 'payment_id' => $previousId,
+                    'error' => 'По заказу уже открыта оплата. Завершите её по первоначальной ссылке или дождитесь окончания её срока, чтобы выбрать другой способ.'];
+            }
+        }
+
         $res = $api->init($initParams);
 
         if (empty($res['Success']) || empty($res['PaymentId'])) {
@@ -3436,6 +3483,8 @@ class ControllerExtensionPaymentTbank extends Controller
             'amount_mode'     => (string)$calc['amount_mode'],
             'status'          => (string)($res['Status'] ?? 'NEW'),
             'payment_url'     => $paymentUrl,
+            'checkout_fingerprint' => $fingerprint,
+            'checkout_expires_at'  => $expiresAt,
         ]);
 
         if ((int)$orderInfo['order_status_id'] === 0) {
@@ -3443,12 +3492,17 @@ class ControllerExtensionPaymentTbank extends Controller
             $this->model_checkout_order->addOrderHistory($orderId, $newStatusId, 'Создан платёж Т-Банк #' . $paymentId, false);
         }
 
+        return $this->checkoutResponse($api, $orderStoreId, $channel, $paymentId, $amountKop, $paymentUrl, $ttlMins * 60);
+    }
+
+    private function checkoutResponse(TbankApi $api, int $orderStoreId, string $channel, string $paymentId, int $amountKop, string $paymentUrl, int $ttlSeconds): array
+    {
         $response = [
             'success'     => true,
             'channel'     => $channel,
             'payment_id'  => $paymentId,
             'amount_kop'  => $amountKop,
-            'ttl_seconds' => $ttlMins * 60,
+            'ttl_seconds' => $ttlSeconds,
             'payment_url' => self::isSafeHttpsUrl($paymentUrl) ? $paymentUrl : '',
         ];
 
@@ -3886,12 +3940,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $currencyValue = (float)($orderInfo['currency_value'] ?? 1.0);
         $totalFmt      = htmlspecialchars($this->currency->format((float)($orderInfo['total'] ?? 0), $currencyCode, $currencyValue), ENT_QUOTES, 'UTF-8');
 
-        $enableCard  = $this->hasStoreSetting($orderStoreId, 'payment_tbank_enable_card') ? (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_enable_card', true) : true;
-        $enableSbpQr = $this->hasStoreSetting($orderStoreId, 'payment_tbank_enable_sbp_qr') ? (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_enable_sbp_qr', true) : true;
-        $enableTpay  = $this->hasStoreSetting($orderStoreId, 'payment_tbank_enable_tpay') ? (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_enable_tpay', true) : true;
-        if (!$enableCard && !$enableSbpQr && !$enableTpay) {
-            $enableCard = true;
-        }
+        [$enableCard, $enableSbpQr, $enableTpay] = array_values($this->getCheckoutChannels($orderStoreId));
         $defaultChannel = $enableCard ? 'card' : ($enableSbpQr ? 'sbp_qr' : 'tpay');
         $payType        = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_pay_type', 'O') ?: 'O');
         $sbpDiscPct     = max(0.0, min(50.0, (float)($this->hasStoreSetting($orderStoreId, 'payment_tbank_sbp_discount_percent') ? $this->getStoreSettingValue($orderStoreId, 'payment_tbank_sbp_discount_percent', 0) : 0)));

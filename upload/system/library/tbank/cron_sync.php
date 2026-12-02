@@ -259,10 +259,7 @@ $hasProgressCol   = isset($txTableCols['order_sync_progress']);
 $hasBackoffCols   = isset($txTableCols['reconcile_attempts']) && isset($txTableCols['next_reconcile_at']);
 $hasAmountModeCol = isset($txTableCols['amount_mode']);
 
-$trackedOrderStatuses = [
-    'AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'REVERSED',
-    'PARTIAL_REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED',
-];
+$trackedOrderStatuses = TbankApi::RESOLVED_CHARGE_STATUSES;
 
 // Multi-store safe Fair 4-Bucket Queue (fresh buyer payments, active/unsynced, secondary partials, due reconcile_required with backoff)
 // Prevents stuck reconcile_required refunds from starving NEW / active checkout payments.
@@ -323,7 +320,10 @@ $pollOrder = $hasBackoffCols
     : "ORDER BY t.`date_modified` ASC, t.`transaction_id` ASC";
 
 // Bucket 1: Fresh buyer checkout payments (guaranteed 35% of batch — NEVER starved by CONFIRMING or reconcile_required)
-$freshWhere = $notReconcileSql . "AND t.`status` IN ('NEW', 'FORM_SHOWED', 'AUTHORIZING', '3DS_CHECKING', '3DS_CHECKED') ";
+$savedCardPending = isset($txTableCols['payment_channel'])
+    ? " OR (t.`payment_channel` = 'saved_card' AND t.`status` NOT IN ('" . implode("','", $trackedOrderStatuses) . "'))"
+    : '';
+$freshWhere = $notReconcileSql . "AND (t.`status` IN ('NEW', 'FORM_SHOWED', 'AUTHORIZING', '3DS_CHECKING', '3DS_CHECKED')" . $savedCardPending . ") ";
 $pending = array_merge($pending, $fetchBucket($freshWhere, $pollOrder, (int)$quotas['fresh'], $seenPids));
 
 // Bucket 2: In-flight bank transitions & unsynced / interrupted order syncs (30% of batch)

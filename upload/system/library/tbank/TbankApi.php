@@ -1,6 +1,6 @@
 <?php
 /**
- * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.11.17)
+ * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.11.18)
  *
  * Safeguards & Capabilities:
  * - Modern endpoints: securepay.tinkoff.ru/v2, securepay.tbank.ru/v2, rest-api-test.tinkoff.ru/v2
@@ -1216,7 +1216,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart3-TBank-Module/3.11.17',
+            'User-Agent: OpenCart3-TBank-Module/3.11.18',
         ];
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -1362,7 +1362,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart3-TBank-Module/3.11.17',
+            'User-Agent: OpenCart3-TBank-Module/3.11.18',
         ];
         $httpOpts = [
             'method'          => $httpMethod,
@@ -1513,7 +1513,7 @@ class TbankApi
             curl_setopt($ch, CURLOPT_TIMEOUT, 15);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart3-TBank-Module/3.11.17)');
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart3-TBank-Module/3.11.18)');
             if (defined('CURL_HTTP_VERSION_1_1')) {
                 curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             }
@@ -1537,7 +1537,7 @@ class TbankApi
                 'http' => [
                     'method'  => 'GET',
                     'timeout' => 12,
-                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart3-TBank-Module/3.11.17)\r\n",
+                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart3-TBank-Module/3.11.18)\r\n",
                 ],
                 'ssl' => [
                     'verify_peer'      => true,
@@ -1760,6 +1760,18 @@ class TbankApi
     private function maskArray(array $data): array
     {
         return self::sanitizeLogContext($data, true);
+    }
+
+    /** Bank states in which the outcome of an attempted saved-card debit is known. */
+    public const RESOLVED_CHARGE_STATUSES = [
+        'AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'PARTIAL_REVERSED', 'REVERSED',
+        'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED',
+    ];
+
+    public static function isSavedCardChargePending(array $tx): bool
+    {
+        return ($tx['payment_channel'] ?? '') === 'saved_card'
+            && !in_array(strtoupper((string)($tx['status'] ?? '')), self::RESOLVED_CHARGE_STATUSES, true);
     }
 
     /**

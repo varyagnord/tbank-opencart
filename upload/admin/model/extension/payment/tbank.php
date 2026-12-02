@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.11.17';
+    private const DB_SCHEMA_VERSION = '3.11.18';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -68,6 +68,8 @@ class ModelExtensionPaymentTbank extends Model
                 `reconcile_attempts` INT(11) NOT NULL DEFAULT 0,
                 `next_reconcile_at` DATETIME NULL DEFAULT NULL,
                 `payment_url` TEXT NULL,
+                `checkout_fingerprint` CHAR(64) NOT NULL DEFAULT '',
+                `checkout_expires_at` BIGINT NOT NULL DEFAULT 0,
                 `pan` VARCHAR(32) NULL,
                 `card_id` VARCHAR(64) NULL,
                 `rebill_id` VARCHAR(64) NULL,
@@ -923,6 +925,12 @@ class ModelExtensionPaymentTbank extends Model
             foreach ($colsQ->rows as $cRow) {
                 $cols[(string)($cRow['Field'] ?? '')] = true;
             }
+            if (!isset($cols['checkout_fingerprint'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `checkout_fingerprint` CHAR(64) NOT NULL DEFAULT ''");
+            }
+            if (!isset($cols['checkout_expires_at'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `checkout_expires_at` BIGINT NOT NULL DEFAULT 0");
+            }
             if (!isset($cols['closing_receipt_sent'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0 AFTER `error_code`");
             }
@@ -1072,7 +1080,10 @@ class ModelExtensionPaymentTbank extends Model
                 $where .= " AND t.`closing_receipt_sent` = '0' AND t.`status` IN ('CONFIRMED', 'PARTIAL_REFUNDED')";
             }
         } elseif ($bucket === 'reconcile') {
-            $where .= " AND (t.`reconcile_required` = '1' OR (t.`order_sync_progress` IS NOT NULL AND t.`order_sync_progress` <> ''))";
+            require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+            $settled = implode("','", TbankApi::RESOLVED_CHARGE_STATUSES);
+            $where .= " AND (t.`reconcile_required` = '1' OR (t.`order_sync_progress` IS NOT NULL AND t.`order_sync_progress` <> '')"
+                . " OR (t.`payment_channel` = 'saved_card' AND t.`status` NOT IN ('" . $settled . "')))";
         } elseif ($bucket === 'errors') {
             $where .= " AND t.`status` IN ('REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED', 'REVERSED', 'REFUNDED')";
         }
@@ -1347,7 +1358,7 @@ class ModelExtensionPaymentTbank extends Model
     }
 
     /**
-     * Strict allowlist log sanitizer (v3.11.17): delegates to TbankApi::sanitizeLogContext
+     * Strict allowlist log sanitizer (v3.11.18): delegates to TbankApi::sanitizeLogContext
      * so Email, Phone, DATA, Receipt PII, tokens, secrets, PAN, and Card/Rebill IDs never leak into oc_tbank_log.
      *
      * @param mixed $value

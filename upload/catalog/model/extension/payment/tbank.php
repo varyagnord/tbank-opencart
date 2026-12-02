@@ -6,7 +6,7 @@
 class ModelExtensionPaymentTbank extends Model
 {
     /** @var string Current DB schema migration version */
-    private const DB_SCHEMA_VERSION = '3.11.17';
+    private const DB_SCHEMA_VERSION = '3.11.18';
     /** @var bool */
     private $closingColChecked = false;
     /** @var bool */
@@ -60,6 +60,12 @@ class ModelExtensionPaymentTbank extends Model
                 if (!empty($colRow['Field'])) {
                     $existingCols[(string)$colRow['Field']] = true;
                 }
+            }
+            if (!isset($existingCols['checkout_fingerprint'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `checkout_fingerprint` CHAR(64) NOT NULL DEFAULT ''");
+            }
+            if (!isset($existingCols['checkout_expires_at'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `checkout_expires_at` BIGINT NOT NULL DEFAULT 0");
             }
             if (!isset($existingCols['closing_receipt_sent'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0 AFTER `error_code`");
@@ -690,6 +696,8 @@ class ModelExtensionPaymentTbank extends Model
                     "`fee_amount` = '" . max(0, (int)($data['fee_amount'] ?? 0)) . "', " .
                     "`amount_mode` = '" . $this->db->escape($amountMode) . "', " .
                     "`payment_url` = '" . $this->db->escape((string)$data['payment_url']) . "', " .
+                    "`checkout_fingerprint` = '" . $this->db->escape((string)($data['checkout_fingerprint'] ?? '')) . "', " .
+                    "`checkout_expires_at` = '" . (int)($data['checkout_expires_at'] ?? 0) . "', " .
                     "`reconcile_required` = '1', " .
                     "`reconcile_attempts` = '0', " .
                     "`next_reconcile_at` = NULL, " .
@@ -746,6 +754,8 @@ class ModelExtensionPaymentTbank extends Model
                     "`amount_mode` = '" . $this->db->escape($amountMode) . "', " .
                     "`status` = '" . $this->db->escape((string)$data['status']) . "', " .
                     "`payment_url` = '" . $this->db->escape((string)$data['payment_url']) . "', " .
+                    "`checkout_fingerprint` = '" . $this->db->escape((string)($data['checkout_fingerprint'] ?? '')) . "', " .
+                    "`checkout_expires_at` = '" . (int)($data['checkout_expires_at'] ?? 0) . "', " .
                     "`date_added` = NOW(), `date_modified` = NOW()"
                 );
                 return 'created';
@@ -798,6 +808,18 @@ class ModelExtensionPaymentTbank extends Model
         return $query->num_rows ? $query->row : null;
     }
 
+    /** More than one open row can exist on stores upgraded from an earlier release. */
+    public function getOpenCheckoutAttempts(int $orderId): array
+    {
+        $this->ensureClosingReceiptColumn();
+        return $this->db->query(
+            "SELECT * FROM `" . DB_PREFIX . "tbank_transaction` WHERE `order_id` = '" . $orderId . "' " .
+            "AND (`status` NOT IN ('CANCELED','REJECTED','DEADLINE_EXPIRED','ATTEMPTS_EXPIRED','REVERSED') " .
+            "OR `reconcile_required` = 1 OR COALESCE(`order_sync_progress`, '') <> '') " .
+            "ORDER BY `transaction_id` DESC LIMIT 2"
+        )->rows;
+    }
+
     public function countTransactionsByOrderId(int $orderId): int
     {
         $query = $this->db->query(
@@ -822,6 +844,18 @@ class ModelExtensionPaymentTbank extends Model
         return !empty($query->num_rows);
     }
 
+    /** Called under the order payment lock, immediately before sending Charge. */
+    public function beginSavedCardCharge(int $orderId, string $paymentId): bool
+    {
+        $this->db->query(
+            "UPDATE `" . DB_PREFIX . "tbank_transaction` SET `payment_channel` = 'saved_card', " .
+            "`reconcile_required` = '1', `next_reconcile_at` = NULL, `date_modified` = NOW() " .
+            "WHERE `payment_id` = '" . $this->db->escape($paymentId) . "' AND `order_id` = '" . $orderId . "' " .
+            "AND `payment_channel` = 'card' AND `status` IN ('NEW', 'FORM_SHOWED') AND `reconcile_required` = '0'"
+        );
+        return $this->db->countAffected() === 1;
+    }
+
     /**
      * Returns any unsettled / in-flight / reconciliation-pending transaction for the order that MUST block
      * launching a new Init or saved-card Charge until the first attempt is definitively resolved.
@@ -832,9 +866,12 @@ class ModelExtensionPaymentTbank extends Model
             return null;
         }
         $this->ensureClosingReceiptColumn();
+        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+        $settled = implode("','", TbankApi::RESOLVED_CHARGE_STATUSES);
         $sql = "SELECT * FROM `" . DB_PREFIX . "tbank_transaction` "
             . "WHERE `order_id` = '" . $orderId . "' "
             . "AND (`reconcile_required` = '1' "
+            . "OR (`payment_channel` = 'saved_card' AND `status` NOT IN ('" . $settled . "')) "
             . "OR `status` IN ('AUTHORIZING', 'CONFIRMING', '3DS_CHECKING', '3DS_CHECKED') "
             . "OR TRIM(COALESCE(`order_sync_progress`, '')) <> '') ";
         if ($excludePaymentId !== '') {
@@ -869,7 +906,9 @@ class ModelExtensionPaymentTbank extends Model
         $pollOrder = "COALESCE(t.`next_reconcile_at`, t.`date_modified`) ASC, t.`date_modified` ASC, t.`transaction_id` ASC";
 
         // Bucket 1: Fresh buyer checkout payments (guaranteed 35% of batch — NEVER starved by CONFIRMING or reconcile_required)
-        $freshWhere = "t.`reconcile_required` = '0' AND t.`status` IN ('NEW', 'FORM_SHOWED', 'AUTHORIZING', '3DS_CHECKING', '3DS_CHECKED')";
+        $settled = implode("','", TbankApi::RESOLVED_CHARGE_STATUSES);
+        $freshWhere = "t.`reconcile_required` = '0' AND (t.`status` IN ('NEW', 'FORM_SHOWED', 'AUTHORIZING', '3DS_CHECKING', '3DS_CHECKED') "
+            . "OR (t.`payment_channel` = 'saved_card' AND t.`status` NOT IN ('" . $settled . "')))";
 
         // Bucket 2: In-flight bank transitions & unsynced / interrupted order syncs (30% of batch)
         $inflightWhere = "t.`reconcile_required` = '0' AND (t.`status` IN ('CONFIRMING', 'REVERSING', 'REFUNDING') OR " . $unsyncedCond . ")";
