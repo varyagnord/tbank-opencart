@@ -17,8 +17,12 @@ $result = TbankApi::refreshMincifryCertificates();
 
 if (!empty($result['success'])) {
     $info = $result['info'] ?? [];
-    echo "Успешно сохранено: " . $result['path'] . " (" . $result['bytes'] . " байт)\n";
-    echo "Системные CA объединены: " . ($result['has_system'] ? 'Да' : 'Только Минцифры') . "\n";
+    if (isset($result['bytes'], $result['has_system'])) {
+        echo "Связка сохранена в " . $result['path'] . " (" . $result['bytes'] . " байт)\n";
+        echo $result['has_system'] ? "Добавлены системные CA.\n" : "Связка содержит сертификаты Минцифры.\n";
+    } else {
+        echo "Установленная связка актуальна.\n";
+    }
     if (!empty($info['valid_to'])) {
         echo "Действителен до: " . $info['valid_to'] . " (осталось " . (int)$info['days_left'] . " дн.)\n";
     }

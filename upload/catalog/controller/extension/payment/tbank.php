@@ -19,10 +19,7 @@ class ControllerExtensionPaymentTbank extends Controller
 {
     /** @var array<int, bool> Re-entrancy guard per order_id */
     private static $closingReceiptInProgress = [];
-    /** @var array<int, array<string, mixed>> Cached payment_tbank settings per store_id */
-    private $storeSettingsCache = [];
-    /** @var array<int, array<string, mixed>> Cached OpenCart core config settings per store_id */
-    private $storeCoreConfigCache = [];
+    private $storeSettings;
     /**
      * Render checkout payment widget (Card / Saved Cards / SBP QR / T-Pay / Embedded iFrame).
      */
@@ -59,7 +56,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         if ($enableSavedCards && $customerLogged && $effectiveFlowMode !== 'deferred') {
             $this->model_extension_payment_tbank->ensureSavedCardsTable();
-            $activeTerminal = trim((string)$this->config->get('payment_tbank_terminal_key'));
+            $activeTerminal = trim((string)$this->getStoreSettingValue((int)$this->config->get('config_store_id'), 'payment_tbank_terminal_key', ''));
             $rawCards = $this->model_extension_payment_tbank->getCustomerCards((int)$this->customer->getId(), $activeTerminal);
             foreach ($rawCards as $row) {
                 $pan       = (string)($row['pan'] ?? '');
@@ -119,11 +116,7 @@ class ControllerExtensionPaymentTbank extends Controller
             : '';
 
         if (empty($this->session->data['tbank_checkout_csrf']) || strlen((string)$this->session->data['tbank_checkout_csrf']) < 16) {
-            try {
-                $this->session->data['tbank_checkout_csrf'] = bin2hex(random_bytes(16));
-            } catch (\Throwable $e) {
-                $this->session->data['tbank_checkout_csrf'] = substr(hash('sha256', uniqid((string)mt_rand(), true)), 0, 32);
-            }
+            $this->session->data['tbank_checkout_csrf'] = bin2hex(random_bytes(16));
         }
 
         $data = [
@@ -258,7 +251,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     );
                 }
             } elseif ($reason === 'pay_later') {
-                $allowedPayIds = $this->getAllowedPayStatusIds();
+                $allowedPayIds = $this->getAllowedPayStatusIds($orderStoreId);
                 $canPayNow     = empty($allowedPayIds) || in_array($deferredStatusId, $allowedPayIds, true);
                 $payLaterNote  = $canPayNow
                     ? 'Заказ оформлен покупателем с выбором «Оплатить позже». Оплата доступна в личном кабинете или по ссылке.'
@@ -403,7 +396,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 return;
             }
             $this->model_extension_payment_tbank->ensureSavedCardsTable();
-            $activeTerminal = trim((string)$this->config->get('payment_tbank_terminal_key'));
+            $activeTerminal = trim((string)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_terminal_key', ''));
             $card = $this->model_extension_payment_tbank->getCustomerCard($savedCardId, $customerId, $activeTerminal);
             if (!$card || empty($card['rebill_id'])) {
                 $this->sendJson([
@@ -575,11 +568,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $this->session->data['tbank_repay_order_id'] = $orderId;
         if (empty($this->session->data['tbank_repay_csrf']) || strlen((string)$this->session->data['tbank_repay_csrf']) < 16) {
-            try {
-                $this->session->data['tbank_repay_csrf'] = bin2hex(random_bytes(16));
-            } catch (\Throwable $e) {
-                $this->session->data['tbank_repay_csrf'] = substr(hash('sha256', uniqid((string)mt_rand(), true)), 0, 32);
-            }
+            $this->session->data['tbank_repay_csrf'] = bin2hex(random_bytes(16));
         }
 
         $products = $this->model_extension_payment_tbank->getOrderProducts($orderId);
@@ -1534,7 +1523,7 @@ class ControllerExtensionPaymentTbank extends Controller
         try {
             $linkTtlMin   = max(1440, min(43200, (int)($this->config->get('payment_tbank_link_ttl') ?: 60)));
             $lookbackDays = max(7, min(60, (int)ceil($linkTtlMin / 1440) + 1));
-            $terminalKey  = trim((string)$this->config->get('payment_tbank_terminal_key'));
+            $terminalKey  = trim((string)$this->getStoreSettingValue((int)$this->config->get('config_store_id'), 'payment_tbank_terminal_key', ''));
 
             $pending = $this->model_extension_payment_tbank->getPendingTransactions(30, $lookbackDays, $terminalKey, $activeStoreId);
             $api     = $this->createApiClient($activeStoreId);
@@ -2339,15 +2328,22 @@ class ControllerExtensionPaymentTbank extends Controller
                         $this->load->model('extension/total/' . $code);
                         $prop     = 'model_extension_total_' . $code;
                         $totModel = $this->registry->get($prop);
-                        if (is_object($totModel) && method_exists($totModel, 'confirm')) {
-                            $totModel->confirm($orderInfo, $ot);
+                        if (is_object($totModel) && (method_exists($totModel, 'confirm') || isset($totModel->confirm))) {
+                            $fraudStatusId = $totModel->confirm($orderInfo, $ot);
+                            if ((int)$fraudStatusId > 0) {
+                                throw new \RuntimeException('Order extras reconciliation requires review: ' . $code . '_declined');
+                            }
+                        } else {
+                            throw new \RuntimeException('Order extras reconciliation failed: ' . $code . '_confirm_unavailable');
                         }
                     } elseif ($shouldUnconf) {
                         $this->load->model('extension/total/' . $code);
                         $prop     = 'model_extension_total_' . $code;
                         $totModel = $this->registry->get($prop);
-                        if (is_object($totModel) && method_exists($totModel, 'unconfirm')) {
+                        if (is_object($totModel) && (method_exists($totModel, 'unconfirm') || isset($totModel->unconfirm))) {
                             $totModel->unconfirm($orderId);
+                        } else {
+                            throw new \RuntimeException('Order extras reconciliation failed: ' . $code . '_unconfirm_unavailable');
                         }
                     }
                 }
@@ -2373,18 +2369,16 @@ class ControllerExtensionPaymentTbank extends Controller
                     $credited = false;
                     $this->load->model('account/customer');
                     $custModel = $this->registry->get('model_account_customer');
-                    if (is_object($custModel) && method_exists($custModel, 'addTransaction')) {
-                        try {
-                            $custModel->addTransaction(
-                                $affiliateId,
-                                'Order ID: #' . $orderId,
-                                $commission,
-                                $orderId
-                            );
-                            $credited = true;
-                        } catch (\Throwable $e) {
-                            $credited = false;
-                        }
+                    if (is_object($custModel) && (method_exists($custModel, 'addTransaction') || isset($custModel->addTransaction))) {
+                        // A native model may write the credit before a notification fails.
+                        // Let the next reconciliation check the ledger before attempting it again.
+                        $custModel->addTransaction(
+                            $affiliateId,
+                            'Order ID: #' . $orderId,
+                            $commission,
+                            $orderId
+                        );
+                        $credited = true;
                     }
                     if (!$credited) {
                         $okAff = $this->model_extension_payment_tbank->executeRawWrite(
@@ -2581,7 +2575,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->model_extension_payment_tbank->ensureSavedCardsTable();
 
         $customerId     = (int)$this->customer->getId();
-        $activeTerminal = trim((string)$this->config->get('payment_tbank_terminal_key'));
+        $activeTerminal = trim((string)$this->getStoreSettingValue((int)$this->config->get('config_store_id'), 'payment_tbank_terminal_key', ''));
         $rawCards       = $this->model_extension_payment_tbank->getCustomerCards($customerId, $activeTerminal);
 
         // Safe non-fatal reconciliation against T-Bank /v2/GetCardList (scoped strictly to current terminal_key)
@@ -2645,11 +2639,7 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         if (empty($this->session->data['tbank_cards_csrf']) || strlen((string)$this->session->data['tbank_cards_csrf']) < 16) {
-            try {
-                $this->session->data['tbank_cards_csrf'] = bin2hex(random_bytes(16));
-            } catch (\Throwable $e) {
-                $this->session->data['tbank_cards_csrf'] = substr(hash('sha256', uniqid((string)mt_rand(), true)), 0, 32);
-            }
+            $this->session->data['tbank_cards_csrf'] = bin2hex(random_bytes(16));
         }
 
         $this->document->setTitle('Мои сохранённые карты (Т-Банк)');
@@ -2699,7 +2689,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $cardId         = (int)($this->request->post['card_id'] ?? 0);
         $customerId     = (int)$this->customer->getId();
-        $activeTerminal = trim((string)$this->config->get('payment_tbank_terminal_key'));
+        $activeTerminal = trim((string)$this->getStoreSettingValue((int)$this->config->get('config_store_id'), 'payment_tbank_terminal_key', ''));
         $this->load->model('extension/payment/tbank');
         $this->model_extension_payment_tbank->ensureSavedCardsTable();
 
@@ -2744,7 +2734,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $cardId         = (int)($this->request->post['card_id'] ?? 0);
         $customerId     = (int)$this->customer->getId();
-        $activeTerminal = trim((string)$this->config->get('payment_tbank_terminal_key'));
+        $activeTerminal = trim((string)$this->getStoreSettingValue((int)$this->config->get('config_store_id'), 'payment_tbank_terminal_key', ''));
         $this->load->model('extension/payment/tbank');
         $this->model_extension_payment_tbank->ensureSavedCardsTable();
 
@@ -2776,7 +2766,7 @@ class ControllerExtensionPaymentTbank extends Controller
         if (!$this->config->get('payment_tbank_repeat_pay') && !in_array($flowMode, ['deferred', 'stock_check'], true) && !$allowPayLater) {
             return;
         }
-        $secret = trim((string)$this->config->get('payment_tbank_secret_key'));
+        $secret = trim((string)$this->getStoreSettingValue((int)$this->config->get('config_store_id'), 'payment_tbank_secret_key', ''));
         if ($secret === '') {
             return;
         }
@@ -3276,6 +3266,10 @@ class ControllerExtensionPaymentTbank extends Controller
         if (empty($channels[$channel])) {
             return ['success' => false, 'error' => 'Этот способ оплаты отключён. Выберите доступный способ оплаты.'];
         }
+
+        if ($this->getStoreSettingValue($orderStoreId, 'payment_tbank_secret_key', '') === '') {
+            return ['success' => false, 'error' => 'Оплата через Т-Банк временно недоступна. Обратитесь в магазин.'];
+        }
         $calc         = $this->calculatePayableDetails($orderInfo, $channel);
         $amountKop    = (int)$calc['final_kop'];
         $rubRate      = (float)$calc['rate_to_bank'];
@@ -3549,9 +3543,7 @@ class ControllerExtensionPaymentTbank extends Controller
      */
     private function resolveTinkoffPayVersion(TbankApi $api, ?int $storeId = null): ?string
     {
-        $terminalKey = trim((string)($storeId !== null
-            ? $this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', '')
-            : $this->config->get('payment_tbank_terminal_key')));
+        $terminalKey = trim((string)$this->getStoreSettingValue($storeId ?? (int)$this->config->get('config_store_id'), 'payment_tbank_terminal_key', ''));
         $cacheKey    = 'tbank_tpay_status_' . md5($terminalKey);
         $cached      = $this->session->data[$cacheKey] ?? null;
         if (is_array($cached) && !empty($cached['expires']) && (int)$cached['expires'] > time()) {
@@ -3580,9 +3572,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function buildCustomerKey(int $customerId, ?int $storeId = null): string
     {
-        $secret = trim((string)($storeId !== null
-            ? $this->getStoreSettingValue($storeId, 'payment_tbank_secret_key', '')
-            : $this->config->get('payment_tbank_secret_key')));
+        $secret = trim((string)$this->getStoreSettingValue($storeId ?? (int)$this->config->get('config_store_id'), 'payment_tbank_secret_key', ''));
         return 'oc3_' . substr(hash_hmac('sha256', 'cust|' . $customerId, $secret !== '' ? $secret : 'tbank'), 0, 28);
     }
 
@@ -4167,57 +4157,28 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->response->setOutput($html);
     }
 
-    private function getStoreSettingsMap(int $storeId): array
+    private function storeSettings(): \TbankStoreSettings
     {
-        if ($storeId < 0) {
-            return [];
+        if ($this->storeSettings === null) {
+            require_once DIR_SYSTEM . 'library/tbank/TbankStoreSettings.php';
+            $this->storeSettings = new \TbankStoreSettings($this->db, $this->config, 'payment_tbank');
         }
-        if (!array_key_exists($storeId, $this->storeSettingsCache)) {
-            $this->load->model('setting/setting');
-            $loaded = $this->model_setting_setting->getSetting('payment_tbank', $storeId);
-            $this->storeSettingsCache[$storeId] = is_array($loaded) ? $loaded : [];
-        }
-        return $this->storeSettingsCache[$storeId];
+        return $this->storeSettings;
     }
 
     private function hasStoreSetting(int $storeId, string $key): bool
     {
-        $activeStoreId = (int)$this->config->get('config_store_id');
-        if ($storeId !== $activeStoreId) {
-            $map = $this->getStoreSettingsMap($storeId);
-            if (!empty($map)) {
-                return array_key_exists($key, $map);
-            }
-        }
-        return $this->config->has($key);
+        return $this->getStoreSettingValue($storeId, $key) !== null;
     }
 
     private function getStoreSettingValue(int $storeId, string $key, $default = null)
     {
-        $activeStoreId = (int)$this->config->get('config_store_id');
-        if ($storeId !== $activeStoreId) {
-            $map = $this->getStoreSettingsMap($storeId);
-            if (!empty($map)) {
-                return array_key_exists($key, $map) ? $map[$key] : $default;
-            }
-        }
-        return $this->config->has($key) ? $this->config->get($key) : $default;
+        return $this->storeSettings()->value('payment_tbank', $storeId, $key, $default);
     }
 
     private function getStoreConfigValue(int $storeId, string $key, $default = null)
     {
-        $activeStoreId = (int)$this->config->get('config_store_id');
-        if ($storeId !== $activeStoreId && $storeId >= 0) {
-            if (!array_key_exists($storeId, $this->storeCoreConfigCache)) {
-                $this->load->model('setting/setting');
-                $loaded = $this->model_setting_setting->getSetting('config', $storeId);
-                $this->storeCoreConfigCache[$storeId] = is_array($loaded) ? $loaded : [];
-            }
-            if (array_key_exists($key, $this->storeCoreConfigCache[$storeId]) && $this->storeCoreConfigCache[$storeId][$key] !== '') {
-                return $this->storeCoreConfigCache[$storeId][$key];
-            }
-        }
-        return $this->config->has($key) ? $this->config->get($key) : $default;
+        return $this->storeSettings()->value('config', $storeId, $key, $default);
     }
 
     private function resolveBankCurrencySymbol(int $storeId = 0): string
@@ -4494,8 +4455,14 @@ class ControllerExtensionPaymentTbank extends Controller
         return (int)$this->getStoreSettingValue($storeId, $key, 0);
     }
 
-    private function createApiClient(int $storeId = 0): TbankApi
+    private function createApiClient(?int $storeId = null): TbankApi
     {
+        $storeId = $storeId ?? (int)$this->config->get('config_store_id');
+        $terminal = trim((string)$this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', ''));
+        $secret = trim((string)$this->getStoreSettingValue($storeId, 'payment_tbank_secret_key', ''));
+        if ($terminal === '' || $secret === '') {
+            throw new \RuntimeException('Для выбранного терминала укажите TerminalKey и его секретный пароль.');
+        }
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         $this->load->model('extension/payment/tbank');
 
@@ -4509,8 +4476,8 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         return new TbankApi([
-            'terminal_key'    => $this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', ''),
-            'secret_key'      => $this->getStoreSettingValue($storeId, 'payment_tbank_secret_key', ''),
+            'terminal_key'    => $terminal,
+            'secret_key'      => $secret,
             'environment'     => $this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''),
             'custom_api_url'  => $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''),
             'ssl_mode'        => $sslMode,

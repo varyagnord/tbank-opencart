@@ -16,6 +16,10 @@ if (PHP_SAPI !== 'cli') {
     exit('CLI execution only.');
 }
 
+if (trim((string)ini_get('date.timezone')) === '') {
+    date_default_timezone_set('UTC');
+}
+
 // Parse optional CLI arguments (including --store-id=N BEFORE flock so stores can sync in parallel)
 $customConfigPath = '';
 $batchLimit       = 30;
@@ -110,10 +114,10 @@ if (!$db->set_charset('utf8mb4')) {
 }
 
 // Load payment_tbank settings and OpenCart core stock status sets for selected store_id (falling back to store_id = 0)
-$settings       = [];
+$paymentByStore = [];
 $storeCoreCfg   = [];
 $resSettings = $db->query(
-    "SELECT `code`, `key`, `value`, `serialized` FROM `" . $db->real_escape_string($prefix) . "setting` " .
+    "SELECT `store_id`, `code`, `key`, `value`, `serialized` FROM `" . $db->real_escape_string($prefix) . "setting` " .
     "WHERE (`code` = 'payment_tbank' OR (`code` = 'config' AND `key` IN ('config_processing_status', 'config_complete_status', 'config_affiliate_auto'))) " .
     "AND `store_id` IN (0, " . (int)$storeId . ") ORDER BY `store_id` ASC"
 );
@@ -124,13 +128,16 @@ if ($resSettings instanceof mysqli_result) {
         $v = (string)$row['value'];
         $decoded = !empty($row['serialized']) ? json_decode($v, true) : $v;
         if ($c === 'payment_tbank') {
-            $settings[$k] = $decoded;
+            $paymentByStore[(int)$row['store_id']][$k] = $decoded;
         } else {
             $storeCoreCfg[$k] = $decoded;
         }
     }
     $resSettings->free();
 }
+
+require_once __DIR__ . '/TbankStoreSettings.php';
+$settings = TbankStoreSettings::mergePayment('payment_tbank', $paymentByStore[0] ?? [], $storeId > 0 ? ($paymentByStore[$storeId] ?? []) : []);
 
 $stockDeductStatusIds = [];
 $completeStatusIds    = [];

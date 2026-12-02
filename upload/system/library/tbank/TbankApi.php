@@ -1,6 +1,6 @@
 <?php
 /**
- * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.11.18)
+ * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.0)
  *
  * Safeguards & Capabilities:
  * - Modern endpoints: securepay.tinkoff.ru/v2, securepay.tbank.ru/v2, rest-api-test.tinkoff.ru/v2
@@ -1216,7 +1216,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart3-TBank-Module/3.11.18',
+            'User-Agent: OpenCart-TBank-Module/3.12.0',
         ];
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -1250,7 +1250,7 @@ class TbankApi
         $curlError   = curl_error($ch);
         $httpCode    = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $certInfo    = curl_getinfo($ch, CURLINFO_CERTINFO);
-        curl_close($ch);
+        unset($ch);
 
         // One-shot automatic SSL self-recovery if T-Bank rotated certs or local bundle became invalid
         if (!$isSslRetry && $this->sslMode === 'mincifry_bundle' && in_array($curlErrno, [60, 77, 51, 35], true)) {
@@ -1362,7 +1362,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart3-TBank-Module/3.11.18',
+            'User-Agent: OpenCart-TBank-Module/3.12.0',
         ];
         $httpOpts = [
             'method'          => $httpMethod,
@@ -1388,16 +1388,26 @@ class TbankApi
         if (function_exists('error_clear_last')) {
             error_clear_last();
         }
-        $rawResponse = @file_get_contents($url, false, $context);
-        $lastPhpErr  = error_get_last();
+        $stream = @fopen($url, 'rb', false, $context);
+        $rawResponse = false;
+        $responseHeaders = [];
+        if (is_resource($stream)) {
+            $streamInfo = stream_get_meta_data($stream);
+            $responseHeaders = $streamInfo['wrapper_data'] ?? [];
+            $rawResponse = @stream_get_contents($stream);
+            $lastPhpErr = error_get_last();
+            fclose($stream);
+        } else {
+            $lastPhpErr = error_get_last();
+        }
         $streamErr   = ($rawResponse === false && is_array($lastPhpErr) && !empty($lastPhpErr['message']))
             ? trim((string)$lastPhpErr['message'])
             : '';
 
         // Always take the LAST HTTP status header (handles proxy CONNECT / intermediate responses cleanly)
         $httpCode = 0;
-        if (!empty($http_response_header) && is_array($http_response_header)) {
-            foreach ($http_response_header as $hdr) {
+        if (is_array($responseHeaders)) {
+            foreach ($responseHeaders as $hdr) {
                 if (preg_match('#^HTTP/\S+\s+(\d{3})#i', (string)$hdr, $m)) {
                     $httpCode = (int)$m[1];
                 }
@@ -1513,7 +1523,7 @@ class TbankApi
             curl_setopt($ch, CURLOPT_TIMEOUT, 15);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart3-TBank-Module/3.11.18)');
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.0)');
             if (defined('CURL_HTTP_VERSION_1_1')) {
                 curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             }
@@ -1521,7 +1531,7 @@ class TbankApi
             $errno = curl_errno($ch);
             $err   = curl_error($ch);
             $code  = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
+            unset($ch);
 
             if ($errno === 0 && $body !== false && $code === 200 && strlen((string)$body) > 128) {
                 return ['ok' => true, 'body' => (string)$body, 'error' => ''];
@@ -1537,7 +1547,7 @@ class TbankApi
                 'http' => [
                     'method'  => 'GET',
                     'timeout' => 12,
-                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart3-TBank-Module/3.11.18)\r\n",
+                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.0)\r\n",
                 ],
                 'ssl' => [
                     'verify_peer'      => true,

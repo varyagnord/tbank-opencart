@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.11.18';
+    private const DB_SCHEMA_VERSION = '3.12.0';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -1358,7 +1358,7 @@ class ModelExtensionPaymentTbank extends Model
     }
 
     /**
-     * Strict allowlist log sanitizer (v3.11.18): delegates to TbankApi::sanitizeLogContext
+     * Strict allowlist log sanitizer: delegates to TbankApi::sanitizeLogContext
      * so Email, Phone, DATA, Receipt PII, tokens, secrets, PAN, and Card/Rebill IDs never leak into oc_tbank_log.
      *
      * @param mixed $value

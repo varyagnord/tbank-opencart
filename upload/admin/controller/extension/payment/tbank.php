@@ -1,16 +1,13 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.11.18)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.0)
  * Route: extension/payment/tbank
  */
 
 class ControllerExtensionPaymentTbank extends Controller
 {
     private $error = [];
-    /** @var array<int, array<string, mixed>> Cached payment_tbank settings per store_id */
-    private $storeSettingsCache = [];
-    /** @var array<int, array<string, mixed>> Cached core OpenCart config settings per store_id */
-    private $storeConfigCache = [];
+    private $storeSettings;
 
     public function index(): void
     {
@@ -95,38 +92,39 @@ class ControllerExtensionPaymentTbank extends Controller
             // Keep default store only if store table is unavailable
         }
 
-        $storeId = (int)($this->request->get['store_id'] ?? $this->request->post['store_id'] ?? 0);
-        if (!isset($validStoreIds[$storeId])) {
+        $requestedStore = $this->request->get['store_id'] ?? $this->request->post['store_id'] ?? '0';
+        $validId = is_scalar($requestedStore) && ctype_digit((string)$requestedStore);
+        $storeId = $validId ? (int)$requestedStore : 0;
+        if (!$validId || !isset($validStoreIds[$storeId])) {
+            if ($this->request->server['REQUEST_METHOD'] === 'POST') {
+                $this->response->addHeader('HTTP/1.1 400 Bad Request');
+                $this->response->addHeader('Content-Type: text/plain; charset=utf-8');
+                $this->response->setOutput('Магазин не найден. Откройте настройки заново и выберите действующую витрину.');
+                return;
+            }
             $storeId = 0;
         }
-        $storeSettings = $this->model_setting_setting->getSetting('payment_tbank', $storeId);
-        if (!is_array($storeSettings)) {
-            $storeSettings = [];
-        }
-        $getStoreCfg = function (string $key) use ($storeId, $storeSettings) {
-            if (array_key_exists($key, $storeSettings)) {
-                return $storeSettings[$key];
-            }
-            return $storeId === 0 ? $this->config->get($key) : null;
+        $settings = $this->storeSettings();
+        $getStoreCfg = function (string $key) use ($storeId) {
+            return $this->getStoreSettingValue($storeId, $key);
         };
-        $hasStoreCfg = function (string $key) use ($storeId, $storeSettings): bool {
-            if (array_key_exists($key, $storeSettings)) {
-                return true;
-            }
-            return $storeId === 0 ? $this->config->has($key) : false;
+        $hasStoreCfg = function (string $key) use ($storeId): bool {
+            return $this->hasStoreSetting($storeId, $key);
         };
 
-        if (($this->request->server['REQUEST_METHOD'] === 'POST') && $this->validate($storeId, $storeSettings)) {
+        if (($this->request->server['REQUEST_METHOD'] === 'POST') && $this->validate($storeId)) {
             $post = $this->request->post;
             $isApplyAction = !empty($post['apply']);
             unset($post['apply'], $post['store_id']);
 
-            // Keep existing secret key if password field left blank on edit
-            $existingSecretKey = (string)$getStoreCfg('payment_tbank_secret_key');
-            if (empty(trim((string)($post['payment_tbank_secret_key'] ?? ''))) && $existingSecretKey !== '') {
-                $post['payment_tbank_secret_key'] = $existingSecretKey;
-            } else {
-                $post['payment_tbank_secret_key'] = trim((string)($post['payment_tbank_secret_key'] ?? ''));
+            $submittedSecret = $this->submittedTerminalSecret($post);
+            $postedTerminal = trim((string)($post['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key')));
+            $post['payment_tbank_terminal_key'] = $postedTerminal;
+            $post['payment_tbank_secret_key'] = $settings->secretForTerminal($storeId, $postedTerminal, $submittedSecret);
+            // Keep a child that uses the default terminal linked to future password rotations.
+            if ($storeId > 0 && $submittedSecret === '' && $settings->inheritsCredentials($storeId)
+                && $postedTerminal === (string)$this->getStoreSettingValue(0, 'payment_tbank_terminal_key', '')) {
+                unset($post['payment_tbank_terminal_key'], $post['payment_tbank_secret_key']);
             }
 
             // Ensure cryptographically strong Cron token is always persisted
@@ -393,7 +391,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.11.18';
+        $data['tbank_controller_version'] = '3.12.0';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -2389,22 +2387,20 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->model_extension_payment_tbank->updateOrderStatusSilently($orderId, $ocStatusId, $comment, $stockDeductStatusIds, true);
     }
 
-    protected function validate(int $storeId = 0, array $storeSettings = []): bool
+    protected function validate(int $storeId = 0): bool
     {
         if (!$this->user->hasPermission('modify', 'extension/payment/tbank')) {
             $this->error['warning'] = $this->lang('error_permission', 'У вас недостаточно прав для изменения настроек модуля Т-Банк!');
         }
 
-        if (empty(trim((string)($this->request->post['payment_tbank_terminal_key'] ?? '')))) {
-            $this->error['terminal_key'] = $this->lang('error_terminal_key', 'Укажите TerminalKey из личного кабинета Т-Банк Бизнес!');
-        }
-
-        $savedSecret    = array_key_exists('payment_tbank_secret_key', $storeSettings)
-            ? (string)$storeSettings['payment_tbank_secret_key']
-            : ($storeId === 0 ? (string)$this->config->get('payment_tbank_secret_key') : '');
-        $hasSavedSecret = trim($savedSecret) !== '';
-        if (!$hasSavedSecret && empty(trim((string)($this->request->post['payment_tbank_secret_key'] ?? '')))) {
-            $this->error['secret_key'] = $this->lang('error_secret_key', 'Укажите секретный пароль терминала!');
+        if (!empty($this->request->post['payment_tbank_status'])) {
+            $terminal = trim((string)($this->request->post['payment_tbank_terminal_key'] ?? ''));
+            if ($terminal === '') {
+                $this->error['terminal_key'] = $this->lang('error_terminal_key', 'Укажите TerminalKey из личного кабинета Т-Банк Бизнес!');
+            }
+            if ($this->storeSettings()->secretForTerminal($storeId, $terminal, $this->submittedTerminalSecret($this->request->post)) === '') {
+                $this->error['secret_key'] = $this->lang('error_secret_key', 'Укажите секретный пароль терминала!');
+            }
         }
 
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
@@ -2562,11 +2558,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function generateSecureToken(): string
     {
-        try {
-            return bin2hex(random_bytes(16));
-        } catch (\Throwable $e) {
-            return substr(hash('sha256', uniqid((string)mt_rand(), true) . microtime(true)), 0, 32);
-        }
+        return bin2hex(random_bytes(16));
     }
 
     /**
@@ -2710,16 +2702,26 @@ class ControllerExtensionPaymentTbank extends Controller
         }
     }
 
+    /** Reverse OpenCart Request::clean once, only for a newly submitted password. */
+    private function submittedTerminalSecret(array $post): string
+    {
+        $value = $post['payment_tbank_secret_key'] ?? '';
+        return is_string($value) ? trim(htmlspecialchars_decode($value, ENT_QUOTES)) : '';
+    }
+
     private function createApiClient(array $overrides = [], int $storeId = 0): TbankApi
     {
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         $this->load->model('extension/payment/tbank');
 
+        $terminal = trim((string)($overrides['payment_tbank_terminal_key'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', '')));
+        $secret = $this->storeSettings()->secretForTerminal($storeId, $terminal, $this->submittedTerminalSecret($overrides));
+        if ($terminal === '' || $secret === '') {
+            throw new \RuntimeException('Для выбранного терминала укажите TerminalKey и его секретный пароль.');
+        }
         $options = [
-            'terminal_key'    => $overrides['payment_tbank_terminal_key'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', ''),
-            'secret_key'      => !empty($overrides['payment_tbank_secret_key'])
-                ? $overrides['payment_tbank_secret_key']
-                : $this->getStoreSettingValue($storeId, 'payment_tbank_secret_key', ''),
+            'terminal_key'    => $terminal,
+            'secret_key'      => $secret,
             'environment'     => $overrides['payment_tbank_environment'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''),
             'custom_api_url'  => $overrides['payment_tbank_custom_api_url'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''),
             'ssl_mode'        => $overrides['payment_tbank_ssl_mode'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_ssl_mode', ''),
@@ -2971,54 +2973,28 @@ class ControllerExtensionPaymentTbank extends Controller
         return null;
     }
 
-    private function getStoreSettingsMap(int $storeId): array
+    private function storeSettings(): \TbankStoreSettings
     {
-        if ($storeId <= 0) {
-            return [];
+        if ($this->storeSettings === null) {
+            require_once DIR_SYSTEM . 'library/tbank/TbankStoreSettings.php';
+            $this->storeSettings = new \TbankStoreSettings($this->db, $this->config, 'payment_tbank');
         }
-        if (!array_key_exists($storeId, $this->storeSettingsCache)) {
-            $this->load->model('setting/setting');
-            $loaded = $this->model_setting_setting->getSetting('payment_tbank', $storeId);
-            $this->storeSettingsCache[$storeId] = is_array($loaded) ? $loaded : [];
-        }
-        return $this->storeSettingsCache[$storeId];
+        return $this->storeSettings;
     }
 
     private function hasStoreSetting(int $storeId, string $key): bool
     {
-        if ($storeId > 0) {
-            $map = $this->getStoreSettingsMap($storeId);
-            if (!empty($map)) {
-                return array_key_exists($key, $map);
-            }
-        }
-        return $this->config->has($key);
+        return $this->getStoreSettingValue($storeId, $key) !== null;
     }
 
     private function getStoreSettingValue(int $storeId, string $key, $default = null)
     {
-        if ($storeId > 0) {
-            $map = $this->getStoreSettingsMap($storeId);
-            if (!empty($map)) {
-                return array_key_exists($key, $map) ? $map[$key] : $default;
-            }
-        }
-        return $this->config->has($key) ? $this->config->get($key) : $default;
+        return $this->storeSettings()->value('payment_tbank', $storeId, $key, $default);
     }
 
     private function getStoreConfigValue(int $storeId, string $key, $default = null)
     {
-        if ($storeId > 0) {
-            if (!array_key_exists($storeId, $this->storeConfigCache)) {
-                $this->load->model('setting/setting');
-                $loaded = $this->model_setting_setting->getSetting('config', $storeId);
-                $this->storeConfigCache[$storeId] = is_array($loaded) ? $loaded : [];
-            }
-            if (array_key_exists($key, $this->storeConfigCache[$storeId]) && $this->storeConfigCache[$storeId][$key] !== '') {
-                return $this->storeConfigCache[$storeId][$key];
-            }
-        }
-        return $this->config->has($key) ? $this->config->get($key) : $default;
+        return $this->storeSettings()->value('config', $storeId, $key, $default);
     }
 
     private function resolveStoreBankCurrencySymbol(int $storeId = 0): string

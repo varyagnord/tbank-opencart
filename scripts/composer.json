@@ -1,0 +1,5 @@
+{
+    "name": "tbank-opencart/build-tools",
+    "description": "Development dependencies for generating OpenCart installer packages",
+    "require": { "nikic/php-parser": "^5.6" }
+}

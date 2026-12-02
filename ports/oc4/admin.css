@@ -1,0 +1,5 @@
+  #form-payment-tbank .form-group { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 10px 0; }
+  #form-payment-tbank .control-label { padding: .5rem 1rem .5rem 0; }
+  #form-payment-tbank .help-block { display: block; margin-top: .35rem; }
+  #form-payment-tbank .tbank-admin-nav .nav-link { display: block; }
+  #form-payment-tbank .tbank-admin-nav a.active { background: white; color: #111317; border-top: 2px solid #ffdd2d; }
