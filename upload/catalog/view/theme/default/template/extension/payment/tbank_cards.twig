@@ -1,0 +1,157 @@
+{{ header }}
+<div id="account-tbank-cards" class="container">
+  <ul class="breadcrumb">
+    {% for breadcrumb in breadcrumbs %}
+    <li><a href="{{ breadcrumb.href }}">{{ breadcrumb.text }}</a></li>
+    {% endfor %}
+  </ul>
+  <div class="row">{{ column_left }}
+    {% if column_left and column_right %}
+    {% set class = 'col-sm-6' %}
+    {% elseif column_left or column_right %}
+    {% set class = 'col-sm-9' %}
+    {% else %}
+    {% set class = 'col-sm-12' %}
+    {% endif %}
+    <div id="content" class="{{ class }}">{{ content_top }}
+      <h1>{{ heading_title }}</h1>
+      <p class="text-muted" style="margin-bottom:16px;">
+        Здесь отображаются банковские карты, привязанные вами для быстрой оплаты заказов в 1 клик через Т-Банк. Полные реквизиты карт хранятся исключительно на защищённой стороне банка.
+      </p>
+
+      <div id="tbank-cards-alert" style="display:none;margin-bottom:14px;"></div>
+
+      {% if cards %}
+      <div class="list-group" id="tbank-cards-list">
+        {% for card in cards %}
+        <div class="list-group-item js-tbank-card-row" data-card-id="{{ card.card_id }}" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px 16px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span style="display:inline-block;padding:2px 8px;border-radius:4px;background:#111317;color:#FFDD2D;font-size:11.5px;font-weight:700;">{{ card.brand }}</span>
+            <strong style="font-size:15px;font-family:monospace;">{{ card.pan_short }}</strong>
+            {% if card.exp_formatted %}
+            <span class="text-muted" style="font-size:13px;">до {{ card.exp_formatted }}</span>
+            {% endif %}
+            {% if card.is_expired %}
+            <span class="label label-danger">Срок истёк</span>
+            {% endif %}
+            {% if card.is_default and not card.is_expired %}
+            <span class="label label-success js-tbank-default-badge">Основная карта</span>
+            {% endif %}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            {% if not card.is_default and not card.is_expired %}
+            <button type="button" class="btn btn-default btn-sm js-tbank-set-default" data-card-id="{{ card.card_id }}">Сделать основной</button>
+            {% endif %}
+            <button type="button" class="btn btn-danger btn-sm js-tbank-remove-card" data-card-id="{{ card.card_id }}">Отвязать карту</button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div id="tbank-cards-empty" class="well" style="{% if cards %}display:none;{% endif %}text-align:center;padding:28px 20px;">
+        <p style="margin-bottom:6px;font-weight:600;">У вас пока нет сохранённых карт</p>
+        <p class="text-muted" style="margin-bottom:0;font-size:13px;">
+          Чтобы привязать карту, отметьте пункт «Сохранить карту для быстрой оплаты» при следующем оформлении заказа.
+        </p>
+      </div>
+
+      <div class="buttons clearfix" style="margin-top:16px;">
+        <div class="pull-left"><a href="{{ url_back }}" class="btn btn-default">Назад в личный кабинет</a></div>
+      </div>
+      {{ content_bottom }}
+    </div>
+    {{ column_right }}
+  </div>
+</div>
+
+<script type="text/javascript">
+(function($) {
+  function decodeOcUrl(raw) {
+    return String(raw || '').replace(/&amp;/g, '&');
+  }
+  var URL_REMOVE      = decodeOcUrl('{{ url_remove_card|e("js") }}');
+  var URL_SET_DEFAULT = decodeOcUrl('{{ url_set_default_card|e("js") }}');
+  var CSRF_TOKEN      = '{{ csrf_token|e("js") }}';
+
+  function showCardAlert(type, message) {
+    $('#tbank-cards-alert')
+      .attr('class', 'alert alert-' + type)
+      .text(message)
+      .show();
+  }
+
+  $(document).on('click', '.js-tbank-set-default', function() {
+    var $btn = $(this);
+    var cardId = parseInt($btn.attr('data-card-id'), 10) || 0;
+    if (!cardId) return;
+    $btn.prop('disabled', true);
+    $.ajax({
+      url: URL_SET_DEFAULT,
+      type: 'POST',
+      dataType: 'json',
+      data: { card_id: cardId, csrf_token: CSRF_TOKEN }
+    }).done(function(res) {
+      if (res && res.success) {
+        window.location.reload();
+      } else {
+        $btn.prop('disabled', false);
+        showCardAlert('danger', (res && res.error) ? res.error : 'Не удалось обновить основную карту.');
+      }
+    }).fail(function() {
+      $btn.prop('disabled', false);
+      showCardAlert('danger', 'Ошибка соединения с сервером.');
+    });
+  });
+
+  $(document).on('click', '.js-tbank-remove-card', function() {
+    var $btn = $(this);
+    var cardId = parseInt($btn.attr('data-card-id'), 10) || 0;
+    if (!cardId) return;
+
+    if ($btn.attr('data-confirm') !== '1') {
+      $btn.attr('data-confirm', '1').text('Подтвердить удаление?');
+      setTimeout(function() {
+        if ($btn.attr('data-confirm') === '1' && !$btn.prop('disabled')) {
+          $btn.removeAttr('data-confirm').text('Отвязать карту');
+        }
+      }, 4500);
+      return;
+    }
+
+    $btn.prop('disabled', true).text('Удаление...');
+    $.ajax({
+      url: URL_REMOVE,
+      type: 'POST',
+      dataType: 'json',
+      data: { card_id: cardId, csrf_token: CSRF_TOKEN }
+    }).done(function(res) {
+      if (res && res.success) {
+        $btn.closest('.js-tbank-card-row').remove();
+        var promotedId = parseInt(res.new_default_card_id, 10) || 0;
+        if (promotedId > 0) {
+          var $promotedRow = $('.js-tbank-card-row[data-card-id="' + promotedId + '"]');
+          if ($promotedRow.length) {
+            $promotedRow.find('.js-tbank-set-default').remove();
+            if (!$promotedRow.find('.js-tbank-default-badge').length) {
+              $promotedRow.children('div').first().append(' <span class="label label-success js-tbank-default-badge">Основная карта</span>');
+            }
+          }
+        }
+        showCardAlert('success', 'Карта успешно отвязана.');
+        if (!$('.js-tbank-card-row').length) {
+          $('#tbank-cards-list').hide();
+          $('#tbank-cards-empty').show();
+        }
+      } else {
+        $btn.prop('disabled', false).removeAttr('data-confirm').text('Отвязать карту');
+        showCardAlert('danger', (res && res.error) ? res.error : 'Не удалось отвязать карту.');
+      }
+    }).fail(function() {
+      $btn.prop('disabled', false).removeAttr('data-confirm').text('Отвязать карту');
+      showCardAlert('danger', 'Ошибка соединения с сервером.');
+    });
+  });
+})(jQuery);
+</script>
+{{ footer }}
