@@ -685,11 +685,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.0' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.1' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.0), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.1), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -850,7 +850,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.0') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.1') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -1737,24 +1737,24 @@
                   </div>
                 </div>
 
-                <div class="form-group {% if payment_tbank_fiscal_enabled and not is_prepay_method %}tbank-disabled-block{% endif %}" id="group-tbank-closing-receipt" title="{% if not is_prepay_method %}Закрывающий чек доступен только когда для первого чека выбрана «Полная предоплата», «Частичная предоплата» или «Аванс»{% endif %}">
+                <div class="form-group" id="group-tbank-closing-receipt">
                   <label class="col-sm-3 control-label">
                     Закрывающий чек
                     {{ ui.help_tip('closing_receipt_mode', 'Закрывающий чек (SendClosingReceipt)', 'Второй фискальный чек с признаком «Полный расчёт», прямой ставкой НДС и зачётом аванса, который по 54-ФЗ пробивается при передаче товара покупателю.', 'Доступно только для предоплаты и аванса. Заказы с частичным возвратом, неизвестным составом частичного списания холда или частичной предоплатой (% / фиксированный аванс) пропускаются автоматикой — для них нужна ручная проверка по 54-ФЗ.', 'Важно', '#input-tbank-closing-mode', 'Кликните ? · варианты и кейсы') }}
                   </label>
                   <div class="col-sm-9">
-                    <select id="input-tbank-closing-mode" name="payment_tbank_closing_receipt_mode" class="form-control" {% if not payment_tbank_fiscal_enabled or not is_prepay_method %}disabled{% endif %}>
+                    <select id="input-tbank-closing-mode" name="payment_tbank_closing_receipt_mode" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
                       <option value="disabled" {% if payment_tbank_closing_receipt_mode == 'disabled' %}selected{% endif %}>Отключён (второй чек пробивает 1С / доставка / сторонняя касса)</option>
                       <option value="manual" {% if payment_tbank_closing_receipt_mode == 'manual' %}selected{% endif %}>Только вручную (по кнопке в карточке заказа)</option>
                       <option value="auto_on_status" {% if payment_tbank_closing_receipt_mode == 'auto_on_status' %}selected{% endif %}>Автоматически при смене статуса заказа (и вручную)</option>
                     </select>
 
-                    <div id="tbank-closing-status-wrap" style="{% if not payment_tbank_fiscal_enabled or not is_prepay_method or payment_tbank_closing_receipt_mode != 'auto_on_status' %}display:none;{% endif %} margin-top:10px; border:1px solid #dfe5ec; border-radius:8px; padding:12px 14px; background:#f9fafb;">
+                    <div id="tbank-closing-status-wrap" style="{% if not payment_tbank_fiscal_enabled or payment_tbank_closing_receipt_mode != 'auto_on_status' %}display:none;{% endif %} margin-top:10px; border:1px solid #dfe5ec; border-radius:8px; padding:12px 14px; background:#f9fafb;">
                       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
                         <strong style="font-size:12.5px; color:#111317;">Статус заказа для автоотправки закрывающего чека</strong>
                         <a href="{{ url_order_statuses }}" target="_blank" style="font-size:12px;"><i class="fa fa-external-link"></i> Управление статусами</a>
                       </div>
-                      <select id="input-tbank-closing-status-id" name="payment_tbank_closing_receipt_status_id" class="form-control" {% if not payment_tbank_fiscal_enabled or not is_prepay_method %}disabled{% endif %}>
+                      <select id="input-tbank-closing-status-id" name="payment_tbank_closing_receipt_status_id" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
                         {% for status in order_statuses %}
                         <option value="{{ status.order_status_id }}" {% if status.order_status_id == payment_tbank_closing_receipt_status_id %}selected{% endif %}>{{ status.name }}</option>
                         {% endfor %}
@@ -1766,12 +1766,12 @@
                         <i class="fa fa-exclamation-triangle"></i> <strong>Конфликт с маркировкой «Честный Знак»:</strong> при включённой маркировке (ФФД 1.2) автоматическая отправка закрывающего чека при смене статуса <strong>будет пропущена</strong>, чтобы чек не ушёл в ФНС без кодов DataMatrix. Рекомендуется режим <strong>«Только вручную»</strong> и сканирование кодов во вкладке заказа «Т-Банк».
                       </div>
                       <p class="help-block" style="margin:8px 0 0; font-size:12px;">
-                        Работает через нативное событие OpenCart (<code>addOrderHistory/after</code>) — чек отправится ровно один раз при переводе подтверждённого заказа в выбранный статус (включая смену статуса из модулей СДЭК/Почты). Заказы с частичным возвратом или маркировкой пропускаются с записью в историю для ручной проверки.
+                        Работает через нативное событие OpenCart (<code>addOrderHistory/after</code>) — при переводе оплаченного заказа в статус вручения модуль отправит запрос на зачёт предоплаты. При потере ответа менеджер сверяет результат в кассе. Для маркировки нужен ручной ввод кодов. После возврата проверяйте чеки в кассе.
                       </p>
                     </div>
 
                     <div id="tbank-closing-disabled-reason" class="tbank-disabled-reason" style="{% if not payment_tbank_fiscal_enabled or is_prepay_method %}display:none;{% endif %}">
-                      <i class="fa fa-lock"></i> Недоступно для выбранного способа расчёта — закрывающий чек нужен только если первый чек пробивается как <strong>Полная предоплата</strong>, <strong>Частичная предоплата</strong> или <strong>Аванс</strong>.
+                      Для новых платежей с полным расчётом второй чек не требуется. Этот режим также применяется к ранее принятым предоплатам.
                     </div>
                   </div>
                 </div>
@@ -1912,6 +1912,9 @@
                           {% if tx.marking_codes_count is defined and tx.marking_codes_count > 0 %}
                           <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="view_marking" data-payment-id="{{ tx.payment_id }}" title="Посмотреть коды DataMatrix («Честный Знак»), переданные в закрывающем чеке"><i class="fa fa-qrcode"></i> ЧЗ: {{ tx.marking_codes_count }}</button>
                           {% endif %}
+                          {% elseif tx.closing_review %}
+                          <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_receipt_state }}" data-outcome="found">Чек найден в кассе</button>
+                          <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_receipt_state }}" data-outcome="absent">Касса подтвердила отсутствие</button>
                           {% elseif tx.needs_closing %}
                           <button type="button" class="btn btn-xs btn-info js-tbank-action" data-action="closing_receipt" data-payment-id="{{ tx.payment_id }}">Чек закрытия</button>
                           {% endif %}
@@ -2431,24 +2434,11 @@
 
     $('#tbank-tax-class-map-wrap').toggle(vatMode === 'by_tax_class');
 
-    var $closingGroup = $('#group-tbank-closing-receipt');
     var $closingMode = $('#input-tbank-closing-mode');
-    var $closingStatus = $('#input-tbank-closing-status-id');
-    var closingAllowed = enabled && isPrepay;
-    $closingGroup.toggleClass('tbank-disabled-block', enabled && !isPrepay);
-    $closingGroup.attr(
-      'title',
-      !isPrepay
-        ? 'Закрывающий чек доступен только когда для первого чека выбрана «Полная предоплата», «Частичная предоплата» или «Аванс»'
-        : ''
-    );
+    var closingAllowed = enabled;
     $closingMode.prop('disabled', !closingAllowed);
-    $closingStatus.prop('disabled', !closingAllowed);
-    if (!isPrepay) {
-      $closingMode.val('disabled');
-    } else if (enabled) {
-      $closingMode.val(savedClosingMode);
-    }
+    $('#input-tbank-closing-status-id').prop('disabled', !closingAllowed);
+    if (enabled) $closingMode.val(savedClosingMode);
     var activeClosingMode = String($closingMode.val() || 'disabled');
     $('#tbank-closing-status-wrap').toggle(closingAllowed && activeClosingMode === 'auto_on_status');
     $('#tbank-closing-disabled-reason').toggle(enabled && !isPrepay);
@@ -2513,9 +2503,7 @@
     $('#tbank-auto-confirm-same-status-warn').toggle(badConfirmTrigger);
 
     var fiscalOn = $('#input-tbank-fiscal-enabled').val() === '1';
-    var pmVal = String($('#input-tbank-payment-method').val() || 'full_prepayment');
-    var isPrepayPm = (pmVal === 'full_prepayment' || pmVal === 'prepayment' || pmVal === 'advance');
-    var closingAuto = fiscalOn && isPrepayPm && String($('#input-tbank-closing-mode').val() || '') === 'auto_on_status';
+    var closingAuto = fiscalOn && String($('#input-tbank-closing-mode').val() || '') === 'auto_on_status';
     var closingTrigger = String($('#input-tbank-closing-status-id').val() || '');
     $('#tbank-auto-confirm-same-closing-warn').toggle(Boolean(showConfirmStatus && closingAuto && confirmTrigger !== '' && confirmTrigger === closingTrigger));
 
@@ -2732,7 +2720,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.0') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.1') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -2960,6 +2948,10 @@
         if (Number(tx.marking_codes_count || 0) > 0) {
           $tdAct.append($('<button/>', { type: 'button', 'class': 'btn btn-xs btn-default js-tbank-action', 'data-action': 'view_marking', 'data-payment-id': pid }).html('<i class="fa fa-qrcode"></i> ЧЗ: ' + Number(tx.marking_codes_count)));
         }
+      } else if (tx.closing_review) {
+        $.each({found: 'Чек найден в кассе', absent: 'Касса подтвердила отсутствие'}, function(outcome, label) {
+          $tdAct.append($('<button/>', {type: 'button', 'class': 'btn btn-xs btn-default js-tbank-action', 'data-action': 'resolve_closing_receipt', 'data-payment-id': pid, 'data-attempt': tx.closing_receipt_state, 'data-outcome': outcome}).text(label), ' ');
+        });
       } else if (tx.needs_closing) {
         $tdAct.append($('<button/>', { type: 'button', 'class': 'btn btn-xs btn-info js-tbank-action', 'data-action': 'closing_receipt', 'data-payment-id': pid }).text('Чек закрытия'));
       }
@@ -3347,10 +3339,7 @@
             '»). SendClosingReceipt закрывает только зачёт внесённого аванса (AdvancePayment) — если клиент доплачивал остаток при получении, полный закрывающий чек на всю стоимость заказа должен пробиваться на кассе при вручении.'
           );
         } else if (tx.refunded_kop > 0) {
-          $c.addClass('is-warn').text(
-            'По заказу был частичный возврат (' + fmtRub(tx.refunded_kop) + '). Отметьте галочками фактически переданные покупателю позиции (сумма к закрытию: ' +
-            fmtRub(tx.remaining_kop) + '). Закрывающий чек уйдёт со способом «Полный расчёт», прямой ставкой НДС (' + vatLabel + ') и зачётом предоплаты.'
-          );
+          $c.addClass('is-warn').text('По этому платежу оформлен возврат. Проверьте документы и оформите необходимый чек в кассе.');
         } else if (tx.is_partial_confirmed && tx.confirmed_items && tx.confirmed_items.mode === 'items') {
           $c.addClass('is-ok').text(
             'Состав позиций автоматически подставлен из частичного списания холда (' + fmtRub(tx.remaining_kop) +
@@ -4383,7 +4372,7 @@
         if (action === 'closing_receipt') {
           $('#' + MID + '-full-label').text(
             (tx.is_partial_confirmed || Number(tx.refunded_kop || 0) > 0)
-              ? 'Закрывающий чек на весь оплаченный остаток (пропорционально)'
+              ? 'Закрывающий чек по сохранённому составу подтверждённой оплаты'
               : 'Закрывающий чек на итоговую оплаченную сумму'
           );
           $('#' + MID + '-full-meta').text('Позиций в заказе: ' + items.length + itemsMetaSuffix);
@@ -4581,12 +4570,27 @@
     $(document).off('click.' + MID, '.js-tbank-action').on('click.' + MID, '.js-tbank-action', function() {
       var action = $(this).data('action');
       var paymentId = String($(this).data('payment-id') || '');
-      if (action === 'sync') {
+      if (action === 'sync' || action === 'resolve_closing_receipt') {
+        var requestData = { action: action, payment_id: paymentId };
+        if (action === 'resolve_closing_receipt') {
+          var $review = $(this);
+          if (!$review.data('armed')) {
+            var label = $review.text();
+            var confirmLabel = $review.data('outcome') === 'found'
+              ? 'Подтверждаю выдачу чека полного расчёта'
+              : 'Подтверждаю отсутствие чека и запроса в очереди';
+            $review.data('armed', true).text(confirmLabel).focus();
+            setTimeout(function() { $review.removeData('armed').text(label); }, 8000);
+            return;
+          }
+          requestData.receipt_attempt = $review.attr('data-attempt');
+          requestData.receipt_outcome = $review.attr('data-outcome');
+        }
         var $btn = $(this).prop('disabled', true);
         $.ajax({
           url: URL_TX_ACTION,
           type: 'POST',
-          data: { action: 'sync', payment_id: paymentId },
+          data: requestData,
           dataType: 'json',
           timeout: 20000
         }).done(function(res) {

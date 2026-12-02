@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.0)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.1)
  * Route: extension/payment/tbank
  */
 
@@ -295,14 +295,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
                 $post['payment_tbank_closing_receipt_status_id'] = $closingStatusPost;
 
-                // Closing receipt is only valid for prepayment/advance methods; reset stale flag otherwise
-                if (!TbankReceiptBuilder::isPrepaymentMethod($pmPost)) {
-                    $post['payment_tbank_closing_receipt_mode'] = 'disabled';
-                    $post['payment_tbank_auto_closing_receipt'] = 0;
-                } else {
-                    $post['payment_tbank_closing_receipt_mode'] = $closingModePost;
-                    $post['payment_tbank_auto_closing_receipt'] = ($closingModePost !== 'disabled') ? 1 : 0;
-                }
+                $post['payment_tbank_closing_receipt_mode'] = $closingModePost;
+                $post['payment_tbank_auto_closing_receipt'] = ($closingModePost !== 'disabled') ? 1 : 0;
             }
 
             // Normalize optional two-stage Auto-Confirm settings
@@ -391,7 +385,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.0';
+        $data['tbank_controller_version'] = '3.12.1';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -758,7 +752,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $orderStoreId    = (int)($orderInfo['store_id'] ?? 0);
         $rawTransactions = $this->model_extension_payment_tbank->getTransactionsByOrderId($orderId);
         $canSendClosing  = $this->isClosingReceiptAllowed($orderStoreId);
-        $transactions    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing);
+        $transactions    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing, $orderStoreId);
 
         $isOrderPaid = false;
         foreach ($transactions as $txRow) {
@@ -1267,6 +1261,11 @@ class ControllerExtensionPaymentTbank extends Controller
         $breakdown = $builder->prepareOrderBreakdown($products, $totals, $txAmount, $rubRate, $exclShip, $txFeeKop, $vouchers);
 
         $pm         = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_payment_method', 'full_prepayment') ?: 'full_prepayment');
+        $source = json_decode((string)($tx['fiscal_receipt_json'] ?? ''), true);
+        if (!empty($source['Items'][0]['PaymentMethod'])) {
+            $pm = (string)$source['Items'][0]['PaymentMethod'];
+            $isPartialPrepayment = !empty($source['partial_prepayment']);
+        }
         $defaultVat = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_default_vat', 'vat105') ?: 'vat105');
 
         $savedConfRaw = trim((string)($tx['confirmed_items_json'] ?? ''));
@@ -1449,7 +1448,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $paymentId = trim((string)($this->request->post['payment_id'] ?? ''));
         $mode      = trim((string)($this->request->post['mode'] ?? ''));
 
-        if (!in_array($action, ['confirm', 'cancel', 'sync', 'closing_receipt', 'reconcile_order'], true)) {
+        if (!in_array($action, ['confirm', 'cancel', 'sync', 'closing_receipt', 'resolve_closing_receipt', 'reconcile_order'], true)) {
             $this->sendJson(['Success' => false, 'error' => 'Недопустимое действие операции.']);
             return;
         }
@@ -1542,6 +1541,25 @@ class ControllerExtensionPaymentTbank extends Controller
             $api = $this->createApiClient([], $orderStoreId);
 
             switch ($action) {
+                case 'resolve_closing_receipt':
+                    require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+                    $attempt = (string)($this->request->post['receipt_attempt'] ?? '');
+                    $outcome = (string)($this->request->post['receipt_outcome'] ?? '');
+                    if (!\TbankClosingReceipt::resolve($this->db, $tx, $attempt, $outcome)) {
+                        $this->sendJson(['Success' => false, 'error' => 'Эта попытка уже обработана или устарела. Обновите карточку заказа.']);
+                        return;
+                    }
+                    $note = $outcome === 'found'
+                        ? 'Менеджер сверил закрывающий чек с кассой и подтвердил его выдачу.'
+                        : 'Менеджер подтвердил по данным кассы отсутствие чека и запроса в очереди. Доступна ручная отправка.';
+                    $this->model_extension_payment_tbank->addSilentOrderHistoryNote((int)$tx['order_id'], $note);
+                    $this->model_extension_payment_tbank->addLog('INFO', 'SendClosingReceipt:Reconciled', [
+                        'outcome' => $outcome,
+                        'user_id' => (int)$this->user->getId(),
+                    ], (int)$tx['order_id'], $paymentId);
+                    $this->sendJson(['Success' => true]);
+                    return;
+
                 case 'confirm':
                     if (!in_array($txStatus, ['AUTHORIZED', 'PARTIAL_REVERSED'], true)) {
                         $this->sendJson(['Success' => false, 'error' => 'Подтверждение (Confirm) доступно только для платежей в холде (текущий статус: ' . $txStatus . ').']);
@@ -1593,6 +1611,12 @@ class ControllerExtensionPaymentTbank extends Controller
                         $receipt      = $this->buildOrderReceipt((int)$tx['order_id'], $targetKop, null, false, $feeForFull, $txExclShp, [], $orderStoreId);
                     }
 
+                    require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+                    $sourceBeforeConfirm = $tx['fiscal_receipt_json'] ?? null;
+                    $sourceAfterConfirm = TbankReceiptBuilder::snapshotAfterConfirm($tx, $receipt);
+                    if ($sourceAfterConfirm !== $sourceBeforeConfirm) {
+                        $this->model_extension_payment_tbank->updateTransaction($paymentId, ['fiscal_receipt_json' => null]);
+                    }
                     $res = $api->confirm($paymentId, $apiAmountKop, $receipt);
                     if (!empty($res['Success'])) {
                         $newStatus = strtoupper((string)($res['Status'] ?? 'CONFIRMED'));
@@ -1600,6 +1624,7 @@ class ControllerExtensionPaymentTbank extends Controller
                             'status'               => $newStatus,
                             'confirmed_amount'     => $targetKop,
                             'confirmed_items_json' => $confirmedItemsJson,
+                            'fiscal_receipt_json'  => $sourceAfterConfirm,
                         ]);
                         $this->syncOrderStatusFromAdmin(
                             (int)$tx['order_id'],
@@ -2037,17 +2062,20 @@ class ControllerExtensionPaymentTbank extends Controller
 
                 case 'closing_receipt':
                     if (!$this->isClosingReceiptAllowed($orderStoreId)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Отправка закрывающего чека отключена в настройках или не требуется для выбранного способа расчёта (требуется предоплата или аванс).']);
+                        $this->sendJson(['Success' => false, 'error' => 'Отправка закрывающего чека отключена в настройках магазина.']);
                         return;
                     }
-                    if (!in_array($txStatus, ['CONFIRMED', 'PARTIAL_REFUNDED'], true) || $remainingKop <= 0) {
-                        $this->sendJson(['Success' => false, 'error' => 'Закрывающий чек можно отправить только по подтверждённому платежу (текущий статус: ' . $txStatus . ').']);
+                    if (!$orderInfoForStore || (string)($orderInfoForStore['payment_code'] ?? '') !== 'tbank') {
+                        $this->sendJson(['Success' => false, 'error' => 'Для этого платежа не найден заказ, оформленный через Т-Банк.']);
                         return;
                     }
                     if (!empty($tx['closing_receipt_sent'])) {
                         $this->sendJson(['Success' => false, 'error' => 'Закрывающий чек по платежу #' . $paymentId . ' уже был успешно отправлен ранее.']);
                         return;
                     }
+                    require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+                    $terminal = trim((string)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_terminal_key', ''));
+                    $source = TbankReceiptBuilder::closingSource($tx, $terminal);
 
                     // Parse optional Chestny Znak DataMatrix codes (FFD 1.2 MarkCode / MarkQuantity)
                     $markingMap = $this->parseMarkingJsonPost(false, $orderStoreId);
@@ -2084,54 +2112,27 @@ class ControllerExtensionPaymentTbank extends Controller
                         }
                         $receipt = $built['receipt'];
                     } else {
-                        $savedConfRaw = trim((string)($tx['confirmed_items_json'] ?? ''));
-                        $savedConf    = $savedConfRaw !== '' ? json_decode($savedConfRaw, true) : null;
-                        if (
-                            is_array($savedConf)
-                            && ($savedConf['mode'] ?? '') === 'items'
-                            && !empty($savedConf['items'])
-                            && is_array($savedConf['items'])
-                            && $alreadyRefunded === 0
-                        ) {
-                            $builtFromConf = $this->buildOrderReceiptFromSelection(
-                                (int)$tx['order_id'],
-                                $txAmount,
-                                $savedConf['items'],
-                                !empty($savedConf['include_shipping']),
-                                'full_payment',
-                                true,
-                                [],
-                                $txExclShp,
-                                !empty($savedConf['include_fee']),
-                                $txFeeKop,
-                                $orderStoreId
-                            );
-                            if (!empty($builtFromConf['receipt']) && (int)$builtFromConf['amount_kop'] === $remainingKop) {
-                                $receipt = $builtFromConf['receipt'];
-                            }
-                        }
-                        if ($receipt === null) {
-                            $feeForClosing = ($remainingKop === $txAmount) ? $txFeeKop : 0;
-                            $receipt = $this->buildOrderReceipt((int)$tx['order_id'], $remainingKop, 'full_payment', true, $feeForClosing, $txExclShp, [], $orderStoreId);
-                        }
+                        $receipt = $this->createReceiptBuilder([], $orderStoreId)->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop);
                     }
 
                     if ($receipt === null) {
                         $this->sendJson(['Success' => false, 'error' => 'Включите фискализацию 54-ФЗ в настройках для формирования закрывающего чека.']);
                         return;
                     }
-                    $res = $api->sendClosingReceipt($paymentId, $receipt);
+                    require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+                    $res = \TbankClosingReceipt::deliver($this->db, $api, $tx, $receipt, false, $markingMap);
                     if (!empty($res['Success'])) {
-                        $updateClosing = ['closing_receipt_sent' => 1];
-                        if (!empty($markingMap)) {
-                            $updateClosing['marking_data'] = (string)json_encode($markingMap, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                        }
-                        $this->model_extension_payment_tbank->updateTransaction($paymentId, $updateClosing);
                         $orderCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId);
                         $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
                             (int)$tx['order_id'],
                             'Т-Банк 54-ФЗ (админка): закрывающий чек (' . number_format($closingAmountKop / 100, 2, '.', ' ') . ' ' . $orderCurrSym . ') успешно отправлен (PaymentId #' . $paymentId . ').'
                         );
+                    }
+                    if (empty($res['Success'])) {
+                        $this->model_extension_payment_tbank->addLog('WARNING', 'SendClosingReceipt:ManualFailed', [
+                            'error_code' => (string)($res['ErrorCode'] ?? ''),
+                            'error' => (string)($res['Message'] ?? ''),
+                        ], (int)$tx['order_id'], $paymentId);
                     }
                     $this->sendJson($res);
                     return;
@@ -2752,11 +2753,7 @@ class ControllerExtensionPaymentTbank extends Controller
         if (!$this->getStoreSettingValue($storeId, 'payment_tbank_fiscal_enabled', false)) {
             return false;
         }
-        if ($this->resolveClosingReceiptMode($storeId) === 'disabled') {
-            return false;
-        }
-        $method = (string)($this->getStoreSettingValue($storeId, 'payment_tbank_payment_method', 'full_prepayment') ?: 'full_prepayment');
-        return in_array($method, ['full_prepayment', 'prepayment', 'advance'], true);
+        return $this->resolveClosingReceiptMode($storeId) !== 'disabled';
     }
 
     private function createReceiptBuilder(array $overrides = [], int $storeId = 0): TbankReceiptBuilder
@@ -3109,7 +3106,7 @@ class ControllerExtensionPaymentTbank extends Controller
         return $merged;
     }
 
-    private function enrichTransactionsForUi(array $rows, bool $canSendClosing): array
+    private function enrichTransactionsForUi(array $rows, bool $canSendClosing, int $defaultStoreId = 0): array
     {
         $now       = time();
         $userToken = (string)($this->session->data['user_token'] ?? '');
@@ -3151,10 +3148,26 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
             }
 
+            require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+            $closingState = (string)($row['closing_receipt_state'] ?? '');
+            $row['closing_review'] = \TbankClosingReceipt::needsReview($closingState);
             $closingSent = !empty($row['closing_receipt_sent']);
-            $rowStoreId  = isset($row['order_store_id']) ? (int)$row['order_store_id'] : -1;
-            $rowCanClose = ($rowStoreId >= 0) ? $this->isClosingReceiptAllowed($rowStoreId) : $canSendClosing;
-            $needsClosing = !$closingSent && $rowCanClose && in_array($status, ['CONFIRMED', 'PARTIAL_REFUNDED'], true);
+            $rowStoreId = isset($row['order_store_id']) ? (int)$row['order_store_id'] : $defaultStoreId;
+            $rowCanClose = isset($row['order_store_id']) ? $this->isClosingReceiptAllowed($rowStoreId) : $canSendClosing;
+            $needsClosing = false;
+            $closingReview = '';
+            if (!$closingSent && $rowCanClose && $status === 'CONFIRMED' && ($row['fiscal_receipt_json'] ?? null) !== '') {
+                require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+                try {
+                    $terminal = trim((string)$this->getStoreSettingValue($rowStoreId, 'payment_tbank_terminal_key', ''));
+                    TbankReceiptBuilder::closingSource($row, $terminal);
+                    $needsClosing = true;
+                } catch (\RuntimeException $error) {
+                    $closingReview = $error->getMessage();
+                }
+            }
+            unset($row['fiscal_receipt_json']);
+
             $markingCodesCount = 0;
             $rawMarkData = trim((string)($row['marking_data'] ?? ''));
             if ($rawMarkData !== '') {
@@ -3174,7 +3187,9 @@ class ControllerExtensionPaymentTbank extends Controller
                     ? ('Закрывающий чек отправлен · ЧЗ: ' . $markingCodesCount . ' код.')
                     : 'Закрывающий чек отправлен';
             } elseif ($needsClosing) {
-                $fiscalSummary = 'Первый чек пробит · Закрывающий не отправлен';
+                $fiscalSummary = 'Зачёт предоплаты ещё не отправлен';
+            } elseif ($closingReview !== '') {
+                $fiscalSummary = $closingReview;
             } elseif ($isHoldActive) {
                 $fiscalSummary = 'Чек 54-ФЗ не пробит до списания';
             }
@@ -3188,6 +3203,16 @@ class ControllerExtensionPaymentTbank extends Controller
                 && (int)($row['amount'] ?? 0) > 0
                 && in_array($status, ['AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'REVERSED', 'PARTIAL_REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED'], true);
 
+            if ($row['closing_review']) {
+                $needsClosing = false;
+                $fiscalSummary = \TbankClosingReceipt::REVIEW_MESSAGE;
+            } elseif ($closingState === 'cashbox_missing') {
+                $fiscalSummary = \TbankClosingReceipt::CASHBOX_MESSAGE;
+            } elseif ($closingState === 'verified') {
+                $fiscalSummary = 'Выдачу закрывающего чека подтвердил менеджер по данным кассы.';
+            } elseif ($closingSent) {
+                $fiscalSummary = 'Запрос на закрывающий чек принят. Фискальный документ можно проверить в кассе.';
+            }
             $row['hold_info']           = $holdInfo;
             $row['fiscal_summary']      = $fiscalSummary;
             $row['needs_closing']       = $needsClosing;

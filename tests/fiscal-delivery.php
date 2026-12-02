@@ -1,0 +1,77 @@
+<?php
+/** Uses a connection-local temporary MariaDB table. Same environment as tests/payment-attempts.php. */
+if (PHP_SAPI !== 'cli') exit(1);
+$core = rtrim((string)getenv('OC3_ROOT'), '/');
+if (!is_file($core . '/system/library/db/mysqli.php') || !getenv('TBANK_TEST_DATABASE')) {
+    fwrite(STDERR, "Set OC3_ROOT and TBANK_TEST_DATABASE.\n");
+    exit(2);
+}
+require $core . '/system/library/db.php';
+require $core . '/system/library/db/mysqli.php';
+require dirname(__DIR__) . '/upload/system/library/tbank/TbankClosingReceipt.php';
+define('DB_PREFIX', 'qa_fiscal_');
+$db = new DB('mysqli', getenv('TBANK_TEST_HOST') ?: 'localhost', getenv('TBANK_TEST_USER') ?: 'root',
+    (string)getenv('TBANK_TEST_PASSWORD'), getenv('TBANK_TEST_DATABASE'), (int)(getenv('TBANK_TEST_PORT') ?: 3306));
+$table = DB_PREFIX . 'tbank_transaction';
+$db->query("CREATE TEMPORARY TABLE `$table` (payment_id varchar(64) PRIMARY KEY,
+    closing_receipt_state varchar(64) NOT NULL DEFAULT '', closing_receipt_sent tinyint NOT NULL DEFAULT 0,
+    marking_data TEXT, date_modified DATETIME)");
+$gateway = new class {
+    public $calls = 0;
+    public $response;
+    public function sendClosingReceipt($id, $receipt) {
+        ++$this->calls;
+        if ($this->response instanceof Throwable) throw $this->response;
+        return $this->response;
+    }
+};
+function checkFiscalDelivery($test, $description) {
+    if (!$test) throw new RuntimeException($description);
+}
+$id = 0;
+foreach ([
+    [['Success' => true, 'ErrorCode' => '0'], 'accepted'],
+    [['Success' => false, 'ErrorCode' => '315'], 'cashbox_missing'],
+    [['Success' => false, 'ErrorCode' => '9999', 'Message' => 'receiptRequestDTOTmp: !rs.cashbox.not.found!'], 'cashbox_missing'],
+    [['Success' => false, 'ErrorCode' => '9999', 'Details' => 'rs.cashbox.not.found', '_http_status' => 500], 'cashbox_missing'],
+    [['Success' => false, 'ErrorCode' => '9999'], 'review'],
+    [['Success' => true, 'ErrorCode' => '0', '_http_status' => 502], 'review'],
+    [['Success' => true, 'ErrorCode' => '0', 'PaymentId' => 'other'], 'review'],
+    [['Success' => 'false', 'ErrorCode' => '0'], 'review'],
+    [['Success' => true], 'review'],
+    [['Success' => false, 'ErrorCode' => 'INVALID_JSON'], 'review'],
+    [new RuntimeException('Timeout'), 'review'],
+] as $case) {
+    list($gateway->response, $expected) = $case;
+    ++$id;
+    $db->query("INSERT INTO `$table` SET payment_id = '$id'");
+    $read = function () use ($db, $table, $id) {
+        return $db->query("SELECT * FROM `$table` WHERE payment_id = '$id'")->row;
+    };
+    $before = $read();
+    $calls = $gateway->calls;
+    $result = TbankClosingReceipt::deliver($db, $gateway, $before, [], true);
+    $after = $read();
+    $current = $after['closing_receipt_state'];
+    checkFiscalDelivery($expected === 'review' ? TbankClosingReceipt::needsReview($current) : $current === $expected, 'Wrong state in case '.$id);
+    checkFiscalDelivery((bool)$result['Success'] === ($expected === 'accepted'), 'Unexpected outcome');
+    TbankClosingReceipt::deliver($db, $gateway, $before, [], true);
+    TbankClosingReceipt::deliver($db, $gateway, $after, [], true);
+    checkFiscalDelivery($calls + 1 === $gateway->calls, 'Automatic or stale retry reached the cash register');
+    if ($expected === 'review') {
+        TbankClosingReceipt::deliver($db, $gateway, $after, [], false);
+        checkFiscalDelivery($calls + 1 === $gateway->calls, 'Manual retry before reconciliation');
+        $outcome = $id % 2 === 0 ? 'found' : 'absent';
+        checkFiscalDelivery(TbankClosingReceipt::resolve($db, $after, $current, $outcome), 'Reconciliation failed');
+        checkFiscalDelivery(!TbankClosingReceipt::resolve($db, $after, $current, 'absent'), 'Stale reconciliation succeeded');
+        TbankClosingReceipt::deliver($db, $gateway, $read(), [], true);
+        checkFiscalDelivery($calls + 1 === $gateway->calls, 'Reconciliation triggered an automatic send');
+        $expected = $outcome === 'found' ? 'verified' : 'manual_retry';
+    }
+    $retry = in_array($expected, ['cashbox_missing', 'manual_retry'], true);
+    $gateway->response = ['Success' => true, 'ErrorCode' => '0'];
+    TbankClosingReceipt::deliver($db, $gateway, $read(), [], false);
+    checkFiscalDelivery($calls + ($retry ? 2 : 1) === $gateway->calls, 'Wrong number of final attempts');
+    checkFiscalDelivery((int)$read()['closing_receipt_sent'] === 1, 'Completion not recorded');
+}
+echo "11 closing receipt delivery and reconciliation cases passed.\n";

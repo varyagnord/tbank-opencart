@@ -189,6 +189,9 @@
             {% if tx.marking_codes_count is defined and tx.marking_codes_count > 0 %}
             <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="view_marking" data-payment-id="{{ tx.payment_id }}" title="Посмотреть коды DataMatrix («Честный Знак»), переданные в закрывающем чеке"><i class="fa fa-qrcode"></i> ЧЗ: {{ tx.marking_codes_count }}</button>
             {% endif %}
+            {% elseif tx.closing_review %}
+            <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_receipt_state }}" data-outcome="found">Чек найден в кассе</button>
+            <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_receipt_state }}" data-outcome="absent">Касса подтвердила отсутствие</button>
             {% elseif tx.needs_closing %}
             <button type="button" class="btn btn-xs btn-info js-tbank-order-btn" data-action="closing_receipt" data-payment-id="{{ tx.payment_id }}">Закрывающий чек</button>
             {% endif %}
@@ -741,10 +744,7 @@
             '»). SendClosingReceipt закрывает только зачёт внесённого аванса (AdvancePayment) — если клиент доплачивал остаток при получении, полный закрывающий чек на всю стоимость заказа должен пробиваться на кассе при вручении.'
           );
         } else if (tx.refunded_kop > 0) {
-          $c.addClass('is-warn').text(
-            'По заказу был частичный возврат (' + fmtRub(tx.refunded_kop) + '). Отметьте галочками фактически переданные покупателю позиции (сумма к закрытию: ' +
-            fmtRub(tx.remaining_kop) + '). Закрывающий чек уйдёт со способом «Полный расчёт», прямой ставкой НДС (' + vatLabel + ') и зачётом предоплаты.'
-          );
+          $c.addClass('is-warn').text('По этому платежу оформлен возврат. Проверьте документы и оформите необходимый чек в кассе.');
         } else if (tx.is_partial_confirmed && tx.confirmed_items && tx.confirmed_items.mode === 'items') {
           $c.addClass('is-ok').text(
             'Состав позиций автоматически подставлен из частичного списания холда (' + fmtRub(tx.remaining_kop) +
@@ -1777,7 +1777,7 @@
         if (action === 'closing_receipt') {
           $('#' + MID + '-full-label').text(
             (tx.is_partial_confirmed || Number(tx.refunded_kop || 0) > 0)
-              ? 'Закрывающий чек на весь оплаченный остаток (пропорционально)'
+              ? 'Закрывающий чек по сохранённому составу подтверждённой оплаты'
               : 'Закрывающий чек на итоговую оплаченную сумму'
           );
           $('#' + MID + '-full-meta').text('Позиций в заказе: ' + items.length + itemsMetaSuffix);
@@ -1975,12 +1975,27 @@
     $(document).off('click.' + MID, '.js-tbank-order-btn').on('click.' + MID, '.js-tbank-order-btn', function() {
       var action = $(this).data('action');
       var paymentId = String($(this).data('payment-id') || '');
-      if (action === 'sync') {
+      if (action === 'sync' || action === 'resolve_closing_receipt') {
+        var requestData = { action: action, payment_id: paymentId };
+        if (action === 'resolve_closing_receipt') {
+          var $review = $(this);
+          if (!$review.data('armed')) {
+            var label = $review.text();
+            var confirmLabel = $review.data('outcome') === 'found'
+              ? 'Подтверждаю выдачу чека полного расчёта'
+              : 'Подтверждаю отсутствие чека и запроса в очереди';
+            $review.data('armed', true).text(confirmLabel).focus();
+            setTimeout(function() { $review.removeData('armed').text(label); }, 8000);
+            return;
+          }
+          requestData.receipt_attempt = $review.attr('data-attempt');
+          requestData.receipt_outcome = $review.attr('data-outcome');
+        }
         var $btn = $(this).prop('disabled', true);
         $.ajax({
           url: URL_ORDER_TX_ACTION,
           type: 'POST',
-          data: { action: 'sync', payment_id: paymentId },
+          data: requestData,
           dataType: 'json',
           timeout: 20000
         }).done(function(res) {

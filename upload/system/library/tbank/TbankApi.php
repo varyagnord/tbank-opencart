@@ -1,6 +1,6 @@
 <?php
 /**
- * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.0)
+ * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.1)
  *
  * Safeguards & Capabilities:
  * - Modern endpoints: securepay.tinkoff.ru/v2, securepay.tbank.ru/v2, rest-api-test.tinkoff.ru/v2
@@ -913,7 +913,10 @@ class TbankApi
             'PaymentId'   => $paymentId,
             'Receipt'     => $receipt,
         ];
-        return $this->request('POST', '../cashbox/SendClosingReceipt', $payload, true);
+        $meta = [];
+        $response = $this->request('POST', '../cashbox/SendClosingReceipt', $payload, true, $meta);
+        $response['_http_status'] = (int)($meta['http_code'] ?? 0);
+        return $response;
     }
 
     public function charge(string $paymentId, string $rebillId, ?string $ip = null): array
@@ -1216,7 +1219,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.0',
+            'User-Agent: OpenCart-TBank-Module/3.12.1',
         ];
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -1362,7 +1365,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.0',
+            'User-Agent: OpenCart-TBank-Module/3.12.1',
         ];
         $httpOpts = [
             'method'          => $httpMethod,
@@ -1523,7 +1526,7 @@ class TbankApi
             curl_setopt($ch, CURLOPT_TIMEOUT, 15);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.0)');
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.1)');
             if (defined('CURL_HTTP_VERSION_1_1')) {
                 curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             }
@@ -1547,7 +1550,7 @@ class TbankApi
                 'http' => [
                     'method'  => 'GET',
                     'timeout' => 12,
-                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.0)\r\n",
+                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.1)\r\n",
                 ],
                 'ssl' => [
                     'verify_peer'      => true,
@@ -1621,6 +1624,28 @@ class TbankApi
         }
     }
 
+    /** Fiscal identifiers must retain leading zeroes, including a 16-digit FN resembling a PAN. */
+    public static function fiscalNotificationLogContext(array $payload): array
+    {
+        $details = [];
+        $success = $payload['Success'] ?? null;
+        if (in_array($success, [true, false, 'true', 'false'], true)) {
+            $details['Success'] = $success === true || $success === 'true';
+        }
+        foreach ([
+            'ErrorCode'               => '/\A-?[0-9]{1,10}\z/',
+            'FnNumber'                => '/\A(?!0{16}\z)[0-9]{16}\z/',
+            'FiscalDocumentNumber'    => '/\A(?!0+\z)[0-9]{1,10}\z/',
+            'FiscalDocumentAttribute' => '/\A[0-9]{1,10}\z/',
+        ] as $key => $pattern) {
+            $value = $payload[$key] ?? null;
+            if ((is_int($value) || is_string($value)) && preg_match($pattern, (string)$value)) {
+                $details[$key] = (string)$value;
+            }
+        }
+        return $details;
+    }
+
     /**
      * Strict allowlist-based diagnostic log sanitizer shared by TbankApi, Catalog/Admin models, and CLI Cron.
      *
@@ -1670,7 +1695,7 @@ class TbankApi
             'success' => true, 'ok' => true, 'valid' => true, 'sent' => true,
             'errorcode' => true, 'error_code' => true, 'message' => true, 'details' => true,
             'error' => true, 'reason' => true, 'stage' => true, 'method' => true,
-            'http_code' => true, 'http_status' => true, 'curl_errno' => true, 'transport' => true,
+            'http' => true, 'http_code' => true, 'http_status' => true, 'curl_errno' => true, 'transport' => true,
             'attempts' => true, 'attempt' => true, 'channel' => true, 'payment_code' => true,
             'pay_type' => true, 'paytype' => true, 'amount_mode' => true,
             'source' => true, 'mode' => true, 'engine' => true, 'version' => true,

@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.12.0';
+    private const DB_SCHEMA_VERSION = '3.12.1';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -75,7 +75,9 @@ class ModelExtensionPaymentTbank extends Model
                 `rebill_id` VARCHAR(64) NULL,
                 `error_code` VARCHAR(32) NOT NULL DEFAULT '0',
                 `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0,
+                `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT '',
                 `confirmed_items_json` TEXT NULL,
+                `fiscal_receipt_json` MEDIUMTEXT NULL,
                 `marking_data` MEDIUMTEXT NULL,
                 `refunded_marking_data` MEDIUMTEXT NULL,
                 `date_added` DATETIME NOT NULL,
@@ -934,6 +936,12 @@ class ModelExtensionPaymentTbank extends Model
             if (!isset($cols['closing_receipt_sent'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0 AFTER `error_code`");
             }
+            if (!isset($cols['fiscal_receipt_json'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `fiscal_receipt_json` MEDIUMTEXT NULL");
+            }
+            if (!isset($cols['closing_receipt_state'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT ''");
+            }
             if (!isset($cols['confirmed_items_json'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` TEXT NULL AFTER `closing_receipt_sent`");
             }
@@ -1077,7 +1085,8 @@ class ModelExtensionPaymentTbank extends Model
             if (array_key_exists('can_send_closing', $filter) && empty($filter['can_send_closing'])) {
                 $where .= " AND 1=0";
             } else {
-                $where .= " AND t.`closing_receipt_sent` = '0' AND t.`status` IN ('CONFIRMED', 'PARTIAL_REFUNDED')";
+                $where .= " AND t.`closing_receipt_sent` = '0' AND t.`status` = 'CONFIRMED' "
+                    . "AND t.`refunded_amount` = 0 AND t.`reconcile_required` = 0 AND t.`fiscal_receipt_json` <> ''";
             }
         } elseif ($bucket === 'reconcile') {
             require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
@@ -1151,12 +1160,14 @@ class ModelExtensionPaymentTbank extends Model
     public function updateTransaction(string $paymentId, array $fields): void
     {
         $sets = [];
-        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'marking_data', 'refunded_marking_data'];
+        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'fiscal_receipt_json', 'marking_data', 'refunded_marking_data'];
 
         foreach ($allowed as $col) {
             if (array_key_exists($col, $fields)) {
                 if (in_array($col, ['confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'closing_receipt_sent', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'reconcile_attempts'], true)) {
                     $sets[] = "`" . $col . "` = '" . (int)$fields[$col] . "'";
+                } elseif ($col === 'fiscal_receipt_json' && $fields[$col] === null) {
+                    $sets[] = "`fiscal_receipt_json` = NULL";
                 } elseif ($col === 'next_reconcile_at' && ($fields[$col] === null || $fields[$col] === '')) {
                     $sets[] = "`next_reconcile_at` = NULL";
                 } else {

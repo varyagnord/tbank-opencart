@@ -63,6 +63,89 @@ class TbankReceiptBuilder
         return in_array($method, ['full_prepayment', 'prepayment', 'advance'], true);
     }
 
+    /** Store only the fiscal lines required for settlement. NULL in the DB means the source is unknown. */
+    public static function snapshotForClosing(?array $receipt, bool $partialPrepayment): string
+    {
+        if (!self::containsPrepayment($receipt['Items'] ?? [])) {
+            return '';
+        }
+        $json = json_encode([
+            'FfdVersion' => $receipt['FfdVersion'],
+            'Taxation' => $receipt['Taxation'],
+            'Items' => $receipt['Items'],
+            'partial_prepayment' => $partialPrepayment,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($json === false) {
+            throw new \RuntimeException('Не удалось сохранить состав исходного чека.');
+        }
+        return $json;
+    }
+
+    private static function containsPrepayment(array $items): bool
+    {
+        foreach ($items as $item) {
+            if (self::isPrepaymentMethod((string)($item['PaymentMethod'] ?? ''))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function snapshotAfterConfirm(array $tx, ?array $receipt): ?string
+    {
+        if ($receipt === null) {
+            return $tx['fiscal_receipt_json'] ?? null;
+        }
+        $init = json_decode((string)($tx['fiscal_receipt_json'] ?? ''), true);
+        $partial = isset($init['partial_prepayment']) ? $init['partial_prepayment'] : in_array($tx['amount_mode'] ?? '', ['percent', 'fixed'], true);
+        return self::snapshotForClosing($receipt, $partial);
+    }
+
+    public static function closingSource(array $tx, string $terminal): array
+    {
+        if (($tx['status'] ?? '') !== 'CONFIRMED' || (int)($tx['refunded_amount'] ?? 0) > 0) {
+            throw new \RuntimeException('Т-Банк принимает чек зачёта только по платежу в статусе CONFIRMED без возврата.');
+        }
+        if ($terminal === '' || !hash_equals((string)($tx['terminal_key'] ?? ''), $terminal)) {
+            throw new \RuntimeException('Терминал в настройках магазина отличается от терминала платежа. Проверьте терминал исходного платежа.');
+        }
+        if (!empty($tx['reconcile_required']) || ($tx['amount_mode'] ?? '') === 'unverified_webhook') {
+            throw new \RuntimeException('Сначала сверьте платёж с Т-Банком и завершите сверку заказа.');
+        }
+        if (($tx['fiscal_receipt_json'] ?? null) === '') {
+            throw new \RuntimeException('При оплате не передавался чек с предоплатой или авансом.');
+        }
+        $source = json_decode((string)($tx['fiscal_receipt_json'] ?? ''), true);
+        $confirmed = (int)($tx['confirmed_amount'] ?? 0);
+        $amount = $confirmed > 0 ? $confirmed : (int)($tx['amount'] ?? 0);
+        if (!is_array($source) || empty($source['Items']) || !is_array($source['Items'])
+            || !self::containsPrepayment($source['Items']) || empty($source['Taxation'])
+            || !in_array($source['FfdVersion'] ?? '', ['1.05', '1.2'], true)
+            || $amount <= 0 || $amount > (int)($tx['amount'] ?? 0)
+            || empty(self::validateReceiptTotals($source, $amount)['valid'])) {
+            throw new \RuntimeException('Состав исходного чека на подтверждённую сумму неизвестен. Сверьте чек в личном кабинете кассы и при необходимости оформите зачёт через кассу.');
+        }
+        return $source;
+    }
+
+    /** Use the fiscal details actually sent at Init/Confirm, even if the order or store settings changed. */
+    public function buildClosingFromSource(array $source, array $orderInfo, int $amount): array
+    {
+        $items = $source['Items'];
+        foreach ($items as &$item) {
+            $item['PaymentMethod'] = 'full_payment';
+            $item['Tax'] = self::toDirectVat($item['Tax']);
+        }
+        unset($item);
+        $receipt = $this->receiptWithContacts($source['FfdVersion'], $source['Taxation'], $items, $orderInfo);
+        $receipt['Payments'] = ['Electronic' => 0, 'AdvancePayment' => $amount];
+        $check = self::validateReceiptTotals($receipt, $amount);
+        if (!$check['valid']) {
+            throw new \RuntimeException($check['error']);
+        }
+        return $receipt;
+    }
+
     public static function isValidVat(string $vat): bool
     {
         return in_array($vat, self::ALLOWED_VATS, true);
@@ -351,30 +434,7 @@ class TbankReceiptBuilder
 
         $items = $this->reconcileKopekDelta($items, $targetKopeks);
 
-        $email = trim((string)($orderInfo['email'] ?? ''));
-        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $email = (string)$this->config['fallback_email'];
-        }
-
-        $receipt = [
-            'FfdVersion' => $ffdVersion,
-            'Email'      => $email,
-            'Taxation'   => (string)$this->config['taxation'],
-            'Items'      => $items,
-        ];
-
-        $emailCompany = $this->resolveEmailCompany();
-        if ($emailCompany !== null) {
-            $receipt['EmailCompany'] = $emailCompany;
-        }
-
-        $rawTel = trim((string)($orderInfo['telephone'] ?? ''));
-        $phone  = !empty($this->config['normalize_phone_e164'])
-            ? $this->normalizePhone($rawTel)
-            : ($rawTel !== '' ? $rawTel : null);
-        if ($phone !== null) {
-            $receipt['Phone'] = $phone;
-        }
+        $receipt = $this->receiptWithContacts($ffdVersion, (string)$this->config['taxation'], $items, $orderInfo);
 
         if ($isClosingReceipt) {
             // T-Bank SendClosingReceipt: offset 100% of prior prepayment via AdvancePayment (Electronic = 0)
@@ -884,30 +944,7 @@ class TbankReceiptBuilder
 
         $items = $this->reconcileKopekDelta($items, $totalKopeks);
 
-        $email = trim((string)($orderInfo['email'] ?? ''));
-        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $email = (string)$this->config['fallback_email'];
-        }
-
-        $receipt = [
-            'FfdVersion' => $ffdVersion,
-            'Email'      => $email,
-            'Taxation'   => (string)$this->config['taxation'],
-            'Items'      => $items,
-        ];
-
-        $emailCompany = $this->resolveEmailCompany();
-        if ($emailCompany !== null) {
-            $receipt['EmailCompany'] = $emailCompany;
-        }
-
-        $rawTel = trim((string)($orderInfo['telephone'] ?? ''));
-        $phone  = !empty($this->config['normalize_phone_e164'])
-            ? $this->normalizePhone($rawTel)
-            : ($rawTel !== '' ? $rawTel : null);
-        if ($phone !== null) {
-            $receipt['Phone'] = $phone;
-        }
+        $receipt = $this->receiptWithContacts($ffdVersion, (string)$this->config['taxation'], $items, $orderInfo);
 
         if ($isClosingReceipt) {
             $receipt['Payments'] = [
@@ -1410,6 +1447,36 @@ class TbankReceiptBuilder
         }
 
         return $out;
+    }
+
+    private function receiptWithContacts(string $ffdVersion, string $taxation, array $items, array $orderInfo): array
+    {
+        $email = trim((string)($orderInfo['email'] ?? ''));
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $email = (string)$this->config['fallback_email'];
+        }
+
+        $receipt = [
+            'FfdVersion' => $ffdVersion,
+            'Email'      => $email,
+            'Taxation'   => $taxation,
+            'Items'      => $items,
+        ];
+
+        $emailCompany = $this->resolveEmailCompany();
+        if ($emailCompany !== null) {
+            $receipt['EmailCompany'] = $emailCompany;
+        }
+
+        $rawTel = trim((string)($orderInfo['telephone'] ?? ''));
+        $phone  = !empty($this->config['normalize_phone_e164'])
+            ? $this->normalizePhone($rawTel)
+            : ($rawTel !== '' ? $rawTel : null);
+        if ($phone !== null) {
+            $receipt['Phone'] = $phone;
+        }
+
+        return $receipt;
     }
 
     private function resolveEmailCompany(): ?string

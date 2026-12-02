@@ -1,0 +1,81 @@
+<?php
+
+final class TbankClosingReceipt
+{
+    const REVIEW_MESSAGE = 'Результат отправки неизвестен. Сверьте закрывающий чек по этому платежу в кассе или у ОФД. Перед повтором касса должна подтвердить отсутствие документа и запроса в очереди.';
+    const CASHBOX_MESSAGE = 'Т-Банк не нашёл кассу для терминала этого платежа. Проверьте подключение в Т-Бизнесе в разделе «Интернет-эквайринг → Магазины → Онлайн-касса» и соответствие ФФД. После подключения отправьте закрывающий чек вручную по тому же платежу.';
+
+    public static function needsReview(string $state): bool
+    {
+        return preg_match('/^review:[0-9a-f]{32}$/D', $state) === 1;
+    }
+
+    // Both entry points hold the same payment lock. The conditional write also protects stale requests.
+    private static function transition($db, string $paymentId, string $from, string $to, bool $sent, $marking = null): bool
+    {
+        $sets = "`closing_receipt_state` = '" . $db->escape($to) . "', `closing_receipt_sent` = '" . (int)$sent . "', `date_modified` = NOW()";
+        if ($marking !== null) {
+            $sets .= ", `marking_data` = '" . $db->escape($marking) . "'";
+        }
+        $db->query("UPDATE `" . DB_PREFIX . "tbank_transaction` SET " . $sets
+            . " WHERE `payment_id` = '" . $db->escape($paymentId) . "' AND `closing_receipt_sent` = 0"
+            . " AND `closing_receipt_state` = '" . $db->escape($from) . "'");
+        return $db->countAffected() === 1;
+    }
+
+    public static function deliver($db, $api, array $tx, array $receipt, bool $automatic, array $marking = []): array
+    {
+        $state = (string)($tx['closing_receipt_state'] ?? '');
+        if (!empty($tx['closing_receipt_sent'])) {
+            return ['Success' => false, 'Message' => 'Закрывающий чек уже отправлен.'];
+        }
+        if (self::needsReview($state)) {
+            return ['Success' => false, 'Message' => self::REVIEW_MESSAGE];
+        }
+        if ($state !== '' && ($automatic || !in_array($state, ['cashbox_missing', 'manual_retry'], true))) {
+            return ['Success' => false, 'Message' => 'Для этого платежа требуется ручная проверка в карточке заказа.'];
+        }
+
+        $paymentId = (string)$tx['payment_id'];
+        $attempt = 'review:' . bin2hex(random_bytes(16));
+        $markingJson = $marking ? json_encode($marking, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '';
+        if ($markingJson === false || !self::transition($db, $paymentId, $state, $attempt, false, $markingJson)) {
+            return ['Success' => false, 'Message' => 'Состояние чека изменилось. Обновите карточку заказа и проверьте результат.'];
+        }
+
+        try {
+            $response = $api->sendClosingReceipt($paymentId, $receipt);
+        } catch (\Throwable $e) {
+            return ['Success' => false, 'Message' => self::REVIEW_MESSAGE];
+        }
+        $code = isset($response['ErrorCode']) && is_scalar($response['ErrorCode']) ? (string)$response['ErrorCode'] : '';
+        $identityMatches = !isset($response['PaymentId']) || (is_scalar($response['PaymentId']) && (string)$response['PaymentId'] === $paymentId);
+        $http = (int)($response['_http_status'] ?? 200);
+        $validResponse = empty($response['_transport_error']) && $identityMatches && $http >= 200 && $http < 600;
+        if ($validResponse && $http < 300 && ($response['Success'] ?? null) === true && $code === '0') {
+            if (self::transition($db, $paymentId, $attempt, 'accepted', true)) {
+                return ['Success' => true, 'ErrorCode' => '0'];
+            }
+        } elseif ($validResponse && ($http < 300 || $http >= 400) && ($response['Success'] ?? null) === false) {
+            $reason = (is_string($response['Message'] ?? null) ? $response['Message'] : '')
+                . ' ' . (is_string($response['Details'] ?? null) ? $response['Details'] : '');
+            if ($code === '315' || ($code === '9999' && stripos($reason, 'rs.cashbox.not.found') !== false)) {
+                if (self::transition($db, $paymentId, $attempt, 'cashbox_missing', false)) {
+                    return ['Success' => false, 'ErrorCode' => $code, 'Message' => self::CASHBOX_MESSAGE];
+                }
+            }
+        }
+        // A timeout, an unexpected answer, or a duplicate may follow acceptance. Keep the durable attempt for reconciliation.
+        return ['Success' => false, 'ErrorCode' => $code, 'Message' => self::REVIEW_MESSAGE];
+    }
+
+    public static function resolve($db, array $tx, string $attempt, string $outcome): bool
+    {
+        if (!self::needsReview($attempt) || $attempt !== (string)($tx['closing_receipt_state'] ?? '')
+            || !in_array($outcome, ['found', 'absent'], true)) {
+            return false;
+        }
+        $found = $outcome === 'found';
+        return self::transition($db, (string)$tx['payment_id'], $attempt, $found ? 'verified' : 'manual_retry', $found);
+    }
+}

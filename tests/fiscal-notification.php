@@ -1,0 +1,149 @@
+<?php
+/** Run with PHP CLI. TBANK_TEST_UPLOAD can point at a generated OpenCart installation tree. */
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+$upload = getenv('TBANK_TEST_UPLOAD') ?: dirname(__DIR__) . '/upload';
+define('VERSION', getenv('TBANK_TEST_OC_VERSION') ?: '3.0.3.8');
+define('DIR_SYSTEM', $upload . '/system/');
+define('DB_PREFIX', 'qa_');
+require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+
+class Controller {
+    public $model_checkout_order, $model_extension_payment_tbank, $model_payment_tbank, $model_extension_tbank_payment_tbank;
+    public $request, $response, $config, $load, $db;
+}
+class Model { public $config, $db; }
+
+class FiscalFixtureModel {
+    public $tx;
+    public $logs = [];
+    public function getTransactionByPaymentId($id) { return $this->tx; }
+    public function getOrder($id) { return ['store_id' => 0]; }
+    public function addLog($level, $method, $context, $order, $payment) {
+        $this->logs[] = [$level, $method, $context, $order, $payment];
+    }
+    public function model($route) {}
+    // The test fails immediately on any call that would change order, payment or stock.
+}
+
+class FiscalFixtureConfig {
+    public $values = ['config_store_id' => 0, 'payment_tbank_terminal_key' => 'DEMO-FIXTURE',
+        'payment_tbank_secret_key' => 'fixture-password', 'payment_tbank_ssl_mode' => 'system',
+        'payment_tbank_logging_enabled' => true];
+    public function get($key) {
+        $key = preg_replace('/^tbank_/', 'payment_tbank_', $key);
+        return isset($this->values[$key]) ? $this->values[$key] : null;
+    }
+    public function has($key) { return $this->get($key) !== null; }
+}
+
+class FiscalFixtureResponse {
+    public $body;
+    public function addHeader($header) {}
+    public function setOutput($body) { $this->body = $body; }
+}
+
+function expectFiscal($actual, $expected, $message) {
+    if ($actual !== $expected) {
+        throw new RuntimeException($message . ': ' . var_export($actual, true));
+    }
+}
+
+$route = 'extension/payment/tbank.php';
+$controllerClass = 'ControllerExtensionPaymentTbank';
+$modelClass = 'ModelExtensionPaymentTbank';
+if (version_compare(VERSION, '4.0', '>=')) {
+    define('DIR_EXTENSION', dirname($upload) . '/');
+    class_alias('Controller', 'Opencart\System\Engine\Controller');
+    class_alias('Model', 'Opencart\System\Engine\Model');
+    $route = 'payment/tbank.php';
+    $controllerClass = 'Opencart\Catalog\Controller\Extension\Tbank\Payment\Tbank';
+    $modelClass = 'Opencart\Catalog\Model\Extension\Tbank\Payment\Tbank';
+} elseif (!is_file($upload . '/catalog/controller/' . $route)) {
+    $route = 'payment/tbank.php';
+    $controllerClass = 'ControllerPaymentTbank';
+    $modelClass = 'ModelPaymentTbank';
+}
+require_once $upload . '/catalog/controller/' . $route;
+require_once $upload . '/catalog/model/' . $route;
+$handler = new $controllerClass();
+$model = new FiscalFixtureModel();
+$handler->model_extension_payment_tbank = $handler->model_payment_tbank = $handler->model_checkout_order = $handler->load = $model;
+$handler->model_extension_tbank_payment_tbank = $model;
+$handler->request = (object)['server' => ['REQUEST_METHOD' => 'POST']];
+$handler->response = new FiscalFixtureResponse();
+$handler->config = new FiscalFixtureConfig();
+$handler->db = new stdClass();
+
+$tx = ['payment_id' => '90000000001', 'order_id' => 42, 'terminal_key' => 'DEMO-FIXTURE',
+    'tbank_order_id' => '42_1700000000', 'amount' => 100000, 'amount_mode' => 'order',
+    'status' => 'CONFIRMED', 'closing_receipt_sent' => 0, 'confirmed_amount' => 100000, 'refunded_amount' => 0];
+$receipt = ['Items' => [['PaymentMethod' => 'full_payment']], 'Payments' => [['AdvancePayment' => 100000]],
+    'Email' => 'private@example.invalid'];
+$event = ['Amount' => 100000, 'TerminalKey' => 'DEMO-FIXTURE', 'OrderId' => '42_1700000000',
+    'Success' => true, 'Status' => 'RECEIPT', 'PaymentId' => '90000000001', 'ErrorCode' => '0',
+    'ErrorMessage' => '', 'FiscalNumber' => 18, 'ShiftNumber' => 7, 'ReceiptDatetime' => '2026-01-01T10:00:00',
+    'FnNumber' => '7281440501255111', 'EcrRegNumber' => '0007842449046123', 'FiscalDocumentNumber' => 24,
+    'FiscalDocumentAttribute' => '3891234567', 'Type' => 'sell', 'Ofd' => 'Sample OFD',
+    'Url' => 'https://example.invalid/private-receipt', 'QrCodeUrl' => 'https://example.invalid/private-qr',
+    'CalculationPlace' => 'example.invalid', 'CashierName' => 'Private name', 'SettlePlace' => 'Private place',
+    'Receipt' => $receipt];
+// Known independent SHA-256 vector over the root scalars, including URLs and bool, excluding Receipt.
+$event['Token'] = 'baa465be15c171c7481d57f8f9c927d641e5d1580f76ae5a59422a1b2dbb6b82';
+$api = new TbankApi(['terminal_key' => 'DEMO-FIXTURE', 'secret_key' => 'fixture-password', 'ssl_mode' => 'system']);
+$run = function ($payload, $local, $code, $body, $method) use ($handler, $model) {
+    $model->logs = [];
+    $model->tx = $local;
+    $handler->request->post = $payload;
+    $handler->webhook();
+    expectFiscal(http_response_code(), $code, 'HTTP status');
+    expectFiscal($handler->response->body, $body, 'Response');
+    expectFiscal($model->tx, $local, 'Payment unchanged');
+    expectFiscal(count($model->logs), 1, 'Only the intended event was logged');
+    expectFiscal($model->logs[0][1], $method, 'Event');
+    return $model->logs[0];
+};
+$details = ['Success' => true, 'ErrorCode' => '0', 'FnNumber' => '7281440501255111',
+    'FiscalDocumentNumber' => '24', 'FiscalDocumentAttribute' => '3891234567'];
+$good = ['INFO', 'WEBHOOK_RECEIPT', $details, 42, '90000000001'];
+expectFiscal($run($event, $tx, 200, 'OK', 'WEBHOOK_RECEIPT'), $good, 'Only signed fiscal evidence was retained');
+$altered = $event;
+$altered['Receipt'] = ['Email' => 'changed@example.invalid'];
+expectFiscal($run($altered, $tx, 200, 'OK', 'WEBHOOK_RECEIPT'), $good, 'Unsigned nested receipt is ignored on redelivery');
+$altered = $event;
+$altered['FiscalDocumentNumber']++;
+$run($altered, $tx, 403, 'INVALID_TOKEN', 'WEBHOOK_INVALID_TOKEN');
+$run($event, null, 503, 'PAYMENT_NOT_READY', 'WEBHOOK_RECEIPT_AWAITING_PAYMENT');
+$run($event, array_replace($tx, ['amount_mode' => 'unverified_webhook']), 503, 'PAYMENT_NOT_READY', 'WEBHOOK_RECEIPT_AWAITING_PAYMENT');
+$run($event, array_replace($tx, ['terminal_key' => 'ANOTHER']), 403, 'RECEIPT_IDENTITY_MISMATCH', 'WEBHOOK_RECEIPT_IDENTITY_MISMATCH');
+$run($event, array_replace($tx, ['tbank_order_id' => '42_different']), 403, 'RECEIPT_IDENTITY_MISMATCH', 'WEBHOOK_RECEIPT_IDENTITY_MISMATCH');
+$run($event, array_replace($tx, ['payment_id' => '90000000002']), 403, 'RECEIPT_IDENTITY_MISMATCH', 'WEBHOOK_RECEIPT_IDENTITY_MISMATCH');
+$failure = array_replace($event, ['Success' => false, 'ErrorCode' => '9999', 'FnNumber' => [],
+    'FiscalDocumentNumber' => 'private text', 'FiscalDocumentAttribute' => 1.5]);
+unset($failure['OrderId']);
+$failure['Token'] = $api->generateToken($failure);
+expectFiscal($run($failure, $tx, 200, 'OK', 'WEBHOOK_RECEIPT'),
+    ['WARNING', 'WEBHOOK_RECEIPT', ['Success' => false, 'ErrorCode' => '9999'], 42, '90000000001'],
+    'Failure without OrderId is recorded without invalid fiscal fields');
+// Exercise the real model's storage path with both masking settings. A normal PAN scrubber
+// would redact a valid 16-digit FN here and make the document impossible to look up.
+class FiscalFixtureDb {
+    public $lastPayload;
+    public function escape($value) { return addslashes($value); }
+    public function query($sql) {
+        if (preg_match("/`payload` = '([^']*)'/", $sql, $match)) {
+            $this->lastPayload = json_decode(stripslashes($match[1]), true);
+        }
+        return (object)['row' => []];
+    }
+}
+$storage = new $modelClass();
+$storage->config = $handler->config;
+$storage->db = new FiscalFixtureDb();
+foreach ([true, false] as $mask) {
+    $storage->config->values['payment_tbank_mask_sensitive'] = $mask;
+    $storage->addLog('INFO', 'WEBHOOK_RECEIPT', $event, 42, '90000000001');
+    expectFiscal($storage->db->lastPayload, $details, 'Persisted fields with masking=' . (int)$mask);
+}
+echo "Fiscal notification authentication, identity, redelivery and state isolation passed.\n";

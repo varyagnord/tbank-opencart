@@ -6,7 +6,7 @@
 class ModelExtensionPaymentTbank extends Model
 {
     /** @var string Current DB schema migration version */
-    private const DB_SCHEMA_VERSION = '3.12.0';
+    private const DB_SCHEMA_VERSION = '3.12.1';
     /** @var bool */
     private $closingColChecked = false;
     /** @var bool */
@@ -69,6 +69,12 @@ class ModelExtensionPaymentTbank extends Model
             }
             if (!isset($existingCols['closing_receipt_sent'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0 AFTER `error_code`");
+            }
+            if (!isset($existingCols['fiscal_receipt_json'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `fiscal_receipt_json` MEDIUMTEXT NULL");
+            }
+            if (!isset($existingCols['closing_receipt_state'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT ''");
             }
             if (!isset($existingCols['confirmed_items_json'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` TEXT NULL AFTER `closing_receipt_sent`");
@@ -658,13 +664,15 @@ class ModelExtensionPaymentTbank extends Model
         $incomingAmount = max(0, (int)($data['amount'] ?? 0));
         $incomingIsUnv  = ($amountMode === 'unverified_webhook' || $incomingAmount <= 0);
 
+        $receiptSql = isset($data['fiscal_receipt_json']) ? "'" . $this->db->escape($data['fiscal_receipt_json']) . "'" : "NULL";
+
         $lockKey       = 'tbank_wh_' . substr($paymentId, 0, 32);
         $acquiredLocal = false;
         if (!$alreadyLocked && $paymentId !== '') {
             $acquiredLocal = $this->acquireAdvisoryLock($lockKey, 5);
         }
 
-        $linkOrResolveExisting = function (array $existing) use ($data, $paymentId, $orderId, $terminalKey, $incomingAmount, $amountMode, $incomingIsUnv): string {
+        $linkOrResolveExisting = function (array $existing) use ($data, $paymentId, $orderId, $terminalKey, $incomingAmount, $amountMode, $incomingIsUnv, $receiptSql): string {
             $existingOrderId    = (int)($existing['order_id'] ?? 0);
             $existingTerm       = trim((string)($existing['terminal_key'] ?? ''));
             $existingAmount     = (int)($existing['amount'] ?? 0);
@@ -696,6 +704,7 @@ class ModelExtensionPaymentTbank extends Model
                     "`fee_amount` = '" . max(0, (int)($data['fee_amount'] ?? 0)) . "', " .
                     "`amount_mode` = '" . $this->db->escape($amountMode) . "', " .
                     "`payment_url` = '" . $this->db->escape((string)$data['payment_url']) . "', " .
+                    "`fiscal_receipt_json` = " . $receiptSql . ", " .
                     "`checkout_fingerprint` = '" . $this->db->escape((string)($data['checkout_fingerprint'] ?? '')) . "', " .
                     "`checkout_expires_at` = '" . (int)($data['checkout_expires_at'] ?? 0) . "', " .
                     "`reconcile_required` = '1', " .
@@ -754,6 +763,7 @@ class ModelExtensionPaymentTbank extends Model
                     "`amount_mode` = '" . $this->db->escape($amountMode) . "', " .
                     "`status` = '" . $this->db->escape((string)$data['status']) . "', " .
                     "`payment_url` = '" . $this->db->escape((string)$data['payment_url']) . "', " .
+                    "`fiscal_receipt_json` = " . $receiptSql . ", " .
                     "`checkout_fingerprint` = '" . $this->db->escape((string)($data['checkout_fingerprint'] ?? '')) . "', " .
                     "`checkout_expires_at` = '" . (int)($data['checkout_expires_at'] ?? 0) . "', " .
                     "`date_added` = NOW(), `date_modified` = NOW()"
@@ -1056,12 +1066,14 @@ class ModelExtensionPaymentTbank extends Model
     public function updateTransaction(string $paymentId, array $fields): void
     {
         $sets    = [];
-        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'marking_data'];
+        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'fiscal_receipt_json', 'marking_data'];
 
         foreach ($allowed as $col) {
             if (array_key_exists($col, $fields)) {
                 if (in_array($col, ['confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'closing_receipt_sent', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'reconcile_attempts'], true)) {
                     $sets[] = "`" . $col . "` = '" . (int)$fields[$col] . "'";
+                } elseif ($col === 'fiscal_receipt_json' && $fields[$col] === null) {
+                    $sets[] = "`fiscal_receipt_json` = NULL";
                 } elseif ($col === 'next_reconcile_at' && ($fields[$col] === null || $fields[$col] === '')) {
                     $sets[] = "`next_reconcile_at` = NULL";
                 } else {
@@ -1366,7 +1378,9 @@ class ModelExtensionPaymentTbank extends Model
             return;
         }
         $shouldMask  = !$this->config->has('payment_tbank_mask_sensitive') || (bool)$this->config->get('payment_tbank_mask_sensitive');
-        $safeContext = $this->maskLogValue($context, $shouldMask);
+        $safeContext = $method === 'WEBHOOK_RECEIPT'
+            ? TbankApi::fiscalNotificationLogContext($context)
+            : $this->maskLogValue($context, $shouldMask);
         $json = json_encode($safeContext, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $this->db->query(
             "INSERT INTO `" . DB_PREFIX . "tbank_log` SET " .

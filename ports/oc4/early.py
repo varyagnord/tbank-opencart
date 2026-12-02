@@ -28,7 +28,7 @@ use TbankPlatform4;
 
 require_once DIR_EXTENSION . 'tbank/system/library/tbank/TbankPlatform4.php';""")
             text = route_literal.sub(adapt_route, text)
-            for variable in ('$orderInfo', '$orderExists'):
+            for variable in ('$orderInfo', '$orderExists', '$orderInfoForStore'):
                 text = text.replace(f"({variable}['payment_method']['code'] ?? '')", f"{support}::orderPaymentCode({variable})")
             text = text.replace("!== 'tbank.tbank'", f'!== {support}::paymentCode()')
             text = text.replace("(string)($this->session->data['payment_method']['code'] ?? '')",
