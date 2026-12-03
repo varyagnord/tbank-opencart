@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.3)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.4)
  * Route: extension/payment/tbank
  */
 
@@ -430,7 +430,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.3';
+        $data['tbank_controller_version'] = '3.12.4';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);

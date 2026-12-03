@@ -655,7 +655,7 @@
 </style>
 {% macro help_tip(id, title, body, note, note_label, control_sel, cue) %}
 <em class="tbank-help-wrap">
-  <button type="button" class="tbank-help-btn" data-help-id="{{ id }}"{% if control_sel %} data-control="{{ control_sel }}"{% endif %} aria-label="Подсказка: {{ title }}" aria-expanded="false"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M4.1 4.15C4.1 2.95 5 2.15 6.05 2.15C7.15 2.15 7.95 2.9 7.95 3.9C7.95 4.8 7.4 5.3 6.6 5.75C6.1 6.05 5.95 6.4 5.95 7.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="6" cy="9.5" r="0.95" fill="currentColor"/></svg></button>
+  <button type="button" class="tbank-help-btn" data-help-id="{{ id|e('html') }}"{% if control_sel %} data-control="{{ control_sel|e('html') }}"{% endif %} aria-label="Подсказка: {{ title|e('html') }}" aria-expanded="false"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M4.1 4.15C4.1 2.95 5 2.15 6.05 2.15C7.15 2.15 7.95 2.9 7.95 3.9C7.95 4.8 7.4 5.3 6.6 5.75C6.1 6.05 5.95 6.4 5.95 7.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="6" cy="9.5" r="0.95" fill="currentColor"/></svg></button>
   <em class="tbank-help-card" role="tooltip">
     <strong class="tbank-help-title">{{ title }}</strong>
     <em class="tbank-help-body">{{ body }}</em>
@@ -694,11 +694,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.3' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.4' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.3), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.4), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -867,7 +867,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.3') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.4') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -2833,7 +2833,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.3') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.4') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -4863,7 +4863,12 @@
     for (var i = 0; i < parts.length; i++) {
       var part = $.trim(parts[i]);
       if (!part) continue;
-      var $el = $(part);
+      var $el;
+      try {
+        $el = $('#form-payment-tbank').find(part);
+      } catch (error) {
+        continue;
+      }
       if (!$el.length) continue;
       if ($el.is(':checkbox')) {
         vals.push($el.is(':checked') ? '1' : '0');

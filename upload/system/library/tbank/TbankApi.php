@@ -1,6 +1,6 @@
 <?php
 /**
- * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.3)
+ * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.4)
  *
  * Safeguards & Capabilities:
  * - Modern endpoints: securepay.tinkoff.ru/v2, securepay.tbank.ru/v2, rest-api-test.tinkoff.ru/v2
@@ -1219,7 +1219,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.3',
+            'User-Agent: OpenCart-TBank-Module/3.12.4',
         ];
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -1365,7 +1365,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.3',
+            'User-Agent: OpenCart-TBank-Module/3.12.4',
         ];
         $httpOpts = [
             'method'          => $httpMethod,
@@ -1526,7 +1526,7 @@ class TbankApi
             curl_setopt($ch, CURLOPT_TIMEOUT, 15);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.3)');
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.4)');
             if (defined('CURL_HTTP_VERSION_1_1')) {
                 curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             }
@@ -1550,7 +1550,7 @@ class TbankApi
                 'http' => [
                     'method'  => 'GET',
                     'timeout' => 12,
-                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.3)\r\n",
+                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.4)\r\n",
                 ],
                 'ssl' => [
                     'verify_peer'      => true,
