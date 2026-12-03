@@ -146,4 +146,54 @@ foreach ([true, false] as $mask) {
     $storage->addLog('INFO', 'WEBHOOK_RECEIPT', $event, 42, '90000000001');
     expectFiscal($storage->db->lastPayload, $details, 'Persisted fields with masking=' . (int)$mask);
 }
+
+class HoldNotificationFixtureModel extends FiscalFixtureModel {
+    public $checkpoints = 0;
+    public function acquireAdvisoryLock($key, $wait) { return true; }
+    public function releaseAdvisoryLock($key) {}
+    public function ensureClosingReceiptColumn() {}
+    public function updateTransaction($payment, $fields) { $this->tx = array_replace($this->tx, $fields); }
+    public function markOrderSyncCompleted($id, $status, $confirmed, $cancelled) {
+        $this->tx['order_sync_status'] = $status;
+        $this->tx['order_sync_confirmed'] = $confirmed;
+        $this->tx['order_sync_refunded'] = $cancelled;
+        $this->tx['reconcile_required'] = 0;
+        $this->checkpoints++;
+    }
+}
+$ledger = new HoldNotificationFixtureModel();
+$ledger->tx = array_replace($tx, ['pay_type' => 'T', 'status' => 'AUTHORIZED', 'amount' => 104000,
+    'confirmed_amount' => 0, 'released_amount' => 0, 'capture_receipt_review' => 0, 'sale_refund_receipt' => 'original']);
+$handler->model_extension_payment_tbank = $handler->model_payment_tbank = $handler->model_checkout_order = $handler->load = $ledger;
+$handler->model_extension_tbank_payment_tbank = $ledger;
+foreach (['confirmed', 'partial_refund', 'refunded', 'authorized'] as $setting) {
+    $handler->config->values['payment_tbank_order_status_' . $setting] = '0';
+}
+$notify = function ($status, $amount, $extra = [], $response = 'OK') use ($handler, $api) {
+    $payload = array_replace(['Success' => true, 'ErrorCode' => '0', 'TerminalKey' => 'DEMO-FIXTURE',
+        'PaymentId' => '90000000001', 'OrderId' => '42_1700000000', 'Status' => $status, 'Amount' => $amount], $extra);
+    $payload['Token'] = $api->generateToken($payload);
+    $handler->request->post = $payload;
+    $handler->webhook();
+    expectFiscal($handler->response->body, $response, $status . ' notification');
+};
+$notify('PARTIAL_REVERSED', 49000, ['NewAmount' => 55000]);
+$notify('PARTIAL_REVERSED', 49000, ['NewAmount' => 55000]);
+expectFiscal([$ledger->tx['released_amount'], $ledger->tx['refunded_amount'], $ledger->checkpoints],
+    [49000, 0, 1], 'Duplicate partial release updates one hold checkpoint');
+$ledger->tx['reconcile_required'] = 1;
+$notify('AUTHORIZED', 104000);
+expectFiscal($ledger->tx['reconcile_required'], 1, 'Stale hold delivery preserves pending reconciliation');
+$notify('CONFIRMED', 55000);
+expectFiscal([$ledger->tx['confirmed_amount'], $ledger->tx['released_amount'], $ledger->tx['refunded_amount'], $ledger->tx['capture_receipt_review']],
+    [55000, 49000, 0, 1], 'Actual signed external confirmation separates capture, release and fiscal review');
+$notify('REVERSED', 104000);
+expectFiscal($ledger->tx['status'], 'CONFIRMED', 'A delayed full hold reversal cannot cancel captured funds');
+$notify('PARTIAL_REFUNDED', 5000, ['NewAmount' => 50000, 'OrderId' => 'wrong'], 'PAYMENT_IDENTITY_MISMATCH');
+expectFiscal($ledger->tx['refunded_amount'], 0, 'Different order on a signed notification is rejected');
+$notify('PARTIAL_REFUNDED', 5000, ['NewAmount' => 50000]);
+$notify('PARTIAL_REFUNDED', 5000, ['NewAmount' => 50000]);
+expectFiscal([$ledger->tx['released_amount'], $ledger->tx['refunded_amount'], $ledger->checkpoints],
+    [49000, 5000, 3], 'Repeated actual refund is independent of the earlier release');
 echo "Fiscal notification authentication, identity, redelivery and state isolation passed.\n";
+echo "Hold notifications, redelivery, capture and subsequent refunds passed.\n";

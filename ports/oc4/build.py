@@ -51,7 +51,6 @@ def convert_mvc(text, side, layer):
         if changes != 1:
             raise ValueError(f'Unexpected Mail construction in {side}')
     if layer == 'model':
-        text = text.replace("(string)$cached === self::DB_SCHEMA_VERSION", "$cached === self::DB_SCHEMA_VERSION")
         # 4.0 supports vouchers. The 4.1 core removed the order_voucher table.
         entry = '    public function getOrderVouchers(int $orderId): array\n    {\n'
         check = '''        if (version_compare(VERSION, '4.1.0.0', '>=')) {

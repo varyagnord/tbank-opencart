@@ -86,6 +86,102 @@ final class TbankRefundItems
         return !$matches && self::total($available) === self::total($left) ? $available : null;
     }
 
+    /** The same stable representation is used by storefront Init, admin and order-history capture. */
+    public static function orderKey(array $order, array $products, array $totals, array $vouchers): string
+    {
+        $items = [];
+        foreach ($products as $row) {
+            $items[(int)$row['order_product_id']] = [TbankReceiptBuilder::orderProductIdentity($row), (float)$row['quantity'],
+                (float)$row['total'], (float)($row['tax'] ?? 0), (float)($row['price'] ?? 0)];
+        }
+        ksort($items);
+        $charges = [];
+        foreach ($totals as $row) {
+            $charges[] = [(string)$row['code'], (string)($row['title'] ?? ''), (float)$row['value']];
+        }
+        sort($charges);
+        $credits = [];
+        foreach ($vouchers as $row) {
+            $credits[(int)$row['order_voucher_id']] = [(string)($row['description'] ?? ''), (float)$row['amount']];
+        }
+        ksort($credits);
+        return hash('sha256', serialize([(float)$order['total'], (string)($order['currency_code'] ?? ''),
+            (float)($order['currency_value'] ?? 0), $items, $charges, $credits]));
+    }
+
+    /** Return only unchanged prices and identities present in both orders, bounded by the hold. */
+    public static function commonBasket(array $held, array $current): array
+    {
+        $rows = array_column($current['items'], null, 'order_product_id');
+        $selected = $held;
+        $selected['items'] = [];
+        foreach ($held['items'] as $row) {
+            $other = $rows[$row['order_product_id']] ?? null;
+            if ($other === null || $row['name'] !== $other['name'] || ($row['model'] ?? '') !== ($other['model'] ?? '')
+                || ($row['identity'] ?? '') !== ($other['identity'] ?? '')) {
+                continue;
+            }
+            $quantity = min((float)$row['quantity'], (float)$other['quantity']);
+            $heldAmount = (int)round($row['line_total_kop'] * $quantity / $row['quantity']);
+            $actual = (int)round($other['line_total_kop'] * $quantity / $other['quantity']);
+            if ($actual > 0 && $actual === $heldAmount) {
+                $row['quantity'] = $quantity;
+                $row['line_total_kop'] = $actual;
+                $row['unit_price_kop'] = max(1, (int)round($actual / $quantity));
+                $selected['items'][] = $row;
+            }
+        }
+        foreach (['shipping', 'fee'] as $key) {
+            if ($current[$key]['amount_kop'] !== $held[$key]['amount_kop'] || $current[$key]['title'] !== $held[$key]['title']) {
+                $selected[$key]['available'] = false;
+                $selected[$key]['amount_kop'] = 0;
+            }
+        }
+        return $selected;
+    }
+
+    /** The hold ledger is scoped to the original basket and the exact amount already released. */
+    public static function heldBasket(array $tx, array $original, int $remaining): ?array
+    {
+        $amount = (int)$tx['amount'];
+        if ($remaining <= 0 || $remaining > $amount || self::total($original) !== $amount
+            || ($remaining === $amount && ($tx['status'] ?? '') === 'PARTIAL_REVERSED')) {
+            return null;
+        }
+        return self::remaining($original, 'hold', $amount - $remaining, $tx['refund_balance_json'] ?? null);
+    }
+
+    /** Save the actual net line amounts, including the last kopek left after prior partial releases. */
+    public static function captureSnapshot(array $basket): string
+    {
+        $amounts = self::amounts($basket);
+        $items = array_column($basket['items'], 'quantity', 'order_product_id');
+        $snapshot = json_encode(['mode' => 'items', 'items' => $items, 'include_shipping' => $amounts['shipping'] > 0,
+            'include_fee' => $amounts['fee'] > 0, 'amount_kop' => self::total($basket), 'breakdown' => $basket],
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($snapshot === false) {
+            throw new \RuntimeException('Не удалось сохранить состав подтверждаемого холда.');
+        }
+        return $snapshot;
+    }
+
+    /** Older itemized captures have quantities only. Use them if they still reproduce the captured amount. */
+    public static function capturedBasket(array $tx, array $original): ?array
+    {
+        $saved = json_decode((string)($tx['confirmed_items_json'] ?? ''), true);
+        $captured = (int)($tx['confirmed_amount'] ?? 0);
+        if (($saved['mode'] ?? '') !== 'items' || !is_array($saved['items'] ?? null) || $captured <= 0) {
+            return null;
+        }
+        $basket = $saved['breakdown'] ?? null;
+        if ($basket === null) {
+            $basket = self::select($original, $saved['items'], !empty($saved['include_shipping']), !empty($saved['include_fee']));
+        }
+        return is_array($basket) && is_array($basket['items'] ?? null)
+            && isset($basket['shipping']['amount_kop'], $basket['fee']['amount_kop'])
+            && self::total($basket) === $captured ? $basket : null;
+    }
+
     public static function total(array $breakdown): int
     {
         return array_sum(array_column($breakdown['items'], 'line_total_kop'))

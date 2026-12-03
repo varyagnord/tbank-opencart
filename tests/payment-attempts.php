@@ -40,7 +40,7 @@ $db->query("CREATE TEMPORARY TABLE `$table` (
     reconcile_attempts INT NOT NULL DEFAULT 0,
     next_reconcile_at DATETIME NULL,
     tbank_order_id VARCHAR(64), terminal_key VARCHAR(64), pay_type CHAR(1), amount INT, fee_amount INT,
-    amount_mode VARCHAR(32), payment_url TEXT, fiscal_receipt_json TEXT, sale_refund_receipt MEDIUMTEXT,
+    amount_mode VARCHAR(32), payment_url TEXT, fiscal_receipt_json TEXT, sale_refund_receipt MEDIUMTEXT, confirmed_items_json MEDIUMTEXT,
     checkout_fingerprint VARCHAR(64), checkout_expires_at INT, date_added DATETIME, date_modified DATETIME NULL
 )");
 $config = new Config();
@@ -88,6 +88,10 @@ $saleSnapshot = json_encode(['FfdVersion' => '1.05', 'Taxation' => 'osn', 'Items
 $init = ['order_id' => 44, 'payment_id' => '4400', 'tbank_order_id' => 'fixture-44', 'pay_type' => 'O',
     'payment_channel' => 'card', 'terminal_key' => 'testDEMO', 'status' => 'NEW', 'payment_url' => '',
     'amount' => 1500, 'sale_refund_receipt' => $saleSnapshot];
+$holdBasis = '{"mode":"hold","key":"initial-order-key"}';
+$hold = array_replace($init, ['payment_id' => '4401', 'pay_type' => 'T', 'confirmed_items_json' => $holdBasis]);
+verify($model->createTransaction($hold) === 'created' && $model->getTransactionByPaymentId('4401')['confirmed_items_json'] === $holdBasis,
+    'Init persists the order identity until the hold is captured');
 verify($model->createTransaction($init) === 'created' && $model->getTransactionByPaymentId('4400')['sale_refund_receipt'] === $saleSnapshot,
     'Init persists the source receipt for refunds');
 verify($model->createTransaction(array_replace($init, ['sale_refund_receipt' => ''])) === 'exists'
@@ -146,3 +150,47 @@ foreach ([
     verify(($response->body['paid'] ?? null) === $paid && isset($response->body['redirect']) === $paid,
         'Checkout displays the recorded ' . $status . ' result with reconciliation flag ' . $reconcile);
 }
+
+$config->set('payment_tbank_pay_type', 'T');
+$config->set('payment_tbank_auto_confirm_mode', 'auto_on_status');
+$config->set('payment_tbank_auto_confirm_status_id', 7);
+$config->set('payment_tbank_terminal_key', 'fixtureDEMO');
+require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+require_once DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
+$event = new class {
+    public $order = ['order_id' => 87, 'store_id' => 0, 'order_status_id' => 7, 'payment_code' => 'tbank', 'total' => 1040];
+    public $products = [['order_product_id' => 11, 'product_id' => 4, 'name' => 'Деталь', 'quantity' => 1, 'price' => 550, 'total' => 550]];
+    public $totals = [['code' => 'shipping', 'title' => 'Почта', 'value' => 490]];
+    public $tx;
+    public $notes = [];
+    public $updates = 0;
+    public $locks = 0;
+    public function acquireAdvisoryLock($key, $seconds) { $this->locks++; return true; }
+    public function releaseAdvisoryLock($key) { $this->locks--; }
+    public function ensureClosingReceiptColumn() {}
+    public function getOrder($id) { return $this->order; }
+    public function getOrderProducts($id) { return $this->products; }
+    public function getOrderTotals($id) { return $this->totals; }
+    public function getOrderVouchers($id) { return []; }
+    public function getPrimaryTransactionByOrderId($id) { return $this->tx; }
+    public function getTransactionByPaymentId($id) { return $this->tx; }
+    public function addSilentOrderHistory($order, $status, $text) { $this->notes[] = $text; }
+    public function addLog($level, $method, $payload) {}
+    public function updateTransaction($id, $fields) {
+        $this->updates++;
+        throw new RuntimeException('Automatic capture attempted for an edited order');
+    }
+};
+$before = TbankRefundItems::orderKey($event->order, $event->products, $event->totals, []);
+$event->tx = ['payment_id' => '12341324', 'order_id' => 87, 'terminal_key' => 'fixtureDEMO',
+    'amount' => 104000, 'pay_type' => 'T', 'status' => 'AUTHORIZED', 'confirmed_items_json' => json_encode(['mode' => 'hold', 'key' => $before])];
+$event->order['total'] = 550;
+$event->totals = [];
+$registry->set('model_checkout_order', $event);
+$registry->set('model_extension_payment_tbank', $event);
+$route = 'checkout/order/addOrderHistory';
+$args = [87, 7];
+$controller = new ControllerExtensionPaymentTbank($registry);
+$controller->onOrderHistoryAfter($route, $args);
+verify($event->updates === 0 && $event->locks === 0 && count($event->notes) === 1 && strpos($event->notes[0], 'заказ изменён') !== false,
+    'Order-history auto capture skips edited basket under lock before any bank request');

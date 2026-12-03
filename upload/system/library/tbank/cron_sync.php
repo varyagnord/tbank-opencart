@@ -249,10 +249,18 @@ $resCols = @$db->query("SHOW COLUMNS FROM `" . $db->real_escape_string($prefix) 
 if ($resCols instanceof mysqli_result) {
     while ($cRow = $resCols->fetch_assoc()) {
         if (!empty($cRow['Field'])) {
-            $txTableCols[(string)$cRow['Field']] = true;
+            $txTableCols[(string)$cRow['Field']] = $cRow;
         }
     }
     $resCols->free();
+}
+// Migrate the payment ledger even when CLI cron is the first entry point after upgrading files.
+if (($txTableCols['released_amount']['Null'] ?? '') !== 'NO' || !isset($txTableCols['capture_receipt_review'])) {
+    TbankApi::migrateHoldAccounting(static function ($sql) use ($db) {
+        if (!$db->query($sql)) {
+            throw new \RuntimeException('Не удалось обновить учёт холдов в базе магазина.');
+        }
+    }, $db->real_escape_string($prefix), $txTableCols);
 }
 $hasOrderSyncCols = isset($txTableCols['order_sync_status']);
 $hasReconcileCol  = isset($txTableCols['reconcile_required']);
@@ -272,7 +280,7 @@ $selectSyncCols = ($hasOrderSyncCols ? ", t.`order_sync_status`, t.`order_sync_c
 
 $escPrefix = $db->real_escape_string($prefix);
 $escTerm   = $db->real_escape_string($terminalKey);
-$baseSql   = "SELECT t.`transaction_id`, t.`order_id`, t.`payment_id`, t.`pay_type`, t.`amount`, t.`confirmed_amount`, t.`refunded_amount`, t.`status`" . $selectSyncCols . " " .
+$baseSql   = "SELECT t.`transaction_id`, t.`order_id`, t.`payment_id`, t.`pay_type`, t.`amount`, t.`confirmed_amount`, t.`released_amount`, t.`refunded_amount`, t.`status`" . $selectSyncCols . " " .
     "FROM `" . $escPrefix . "tbank_transaction` t " .
     "INNER JOIN `" . $escPrefix . "order` o ON o.`order_id` = t.`order_id` " .
     "WHERE o.`store_id` = '" . (int)$storeId . "' " .
@@ -282,7 +290,7 @@ $baseSql   = "SELECT t.`transaction_id`, t.`order_id`, t.`payment_id`, t.`pay_ty
 $unsyncedCond = "";
 if ($hasOrderSyncCols) {
     $unsyncedCond = " OR (t.`status` IN ('AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED', 'REFUNDED', 'REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED') " .
-        "AND (t.`order_sync_status` <> t.`status` OR t.`order_sync_confirmed` <> t.`confirmed_amount` OR t.`order_sync_refunded` <> t.`refunded_amount`" .
+        "AND (t.`order_sync_status` <> t.`status` OR t.`order_sync_confirmed` <> t.`confirmed_amount` OR t.`order_sync_refunded` <> CASE WHEN t.`status` IN ('REVERSED','PARTIAL_REVERSED') THEN t.`released_amount` ELSE t.`refunded_amount` END" .
         ($hasProgressCol ? " OR COALESCE(t.`order_sync_progress`, '') <> ''" : "") . "))";
 }
 $notReconcileSql = $hasReconcileCol ? "AND t.`reconcile_required` = '0' " : "";
@@ -471,7 +479,7 @@ foreach ($pending as $tx) {
     try {
         // Re-read current DB row inside lock in case webhook or HTTP cron already transitioned this payment
         $resFresh = $db->query(
-            "SELECT `status`, `pay_type`, `amount`, `confirmed_amount`, `refunded_amount`"
+            "SELECT `status`, `pay_type`, `amount`, `confirmed_amount`, `refunded_amount`, `released_amount`, (`sale_refund_receipt` IS NOT NULL AND `sale_refund_receipt` = '') AS no_fiscal_receipt"
             . ($hasOrderSyncCols ? ", `order_sync_status`, `order_sync_confirmed`, `order_sync_refunded`" : "")
             . ($hasReconcileCol ? ", `reconcile_required`" : "")
             . ($hasProgressCol ? ", `order_sync_progress`" : "")
@@ -489,6 +497,8 @@ foreach ($pending as $tx) {
                 $tx['amount']           = (int)$freshRow['amount'];
                 $tx['confirmed_amount'] = (int)$freshRow['confirmed_amount'];
                 $tx['refunded_amount']  = (int)$freshRow['refunded_amount'];
+                $tx['released_amount']  = $freshRow['released_amount'];
+                $tx['sale_refund_receipt'] = !empty($freshRow['no_fiscal_receipt']) ? '' : null;
                 if ($hasOrderSyncCols) {
                     $tx['order_sync_status']    = (string)($freshRow['order_sync_status'] ?? '');
                     $tx['order_sync_confirmed'] = (int)($freshRow['order_sync_confirmed'] ?? 0);
@@ -513,7 +523,7 @@ foreach ($pending as $tx) {
         $txPayType       = strtoupper((string)($tx['pay_type'] ?? 'O'));
         $txAmountMode    = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
         $confirmedBefore = (int)($tx['confirmed_amount'] ?? 0);
-        $refundedBefore  = (int)($tx['refunded_amount'] ?? 0);
+        $refundedBefore  = TbankApi::cancelledAmount($tx, $rawBankStatus);
         $reconcileBefore = $hasReconcileCol ? (int)($tx['reconcile_required'] ?? 0) : 0;
         $hasPendingPlan  = $hasProgressCol && trim((string)($tx['order_sync_progress'] ?? '')) !== '';
         $effectiveBase   = ($confirmedBefore > 0 && $confirmedBefore <= $txAmount) ? $confirmedBefore : $txAmount;
@@ -534,7 +544,10 @@ foreach ($pending as $tx) {
         // Strict bank-confirmed amount verification on AUTHORIZED / CONFIRMED against saved local Init attempt
         // (missing, non-numeric, zero, or mismatched Amount MUST stay on reconciliation — NEVER substitute local $txAmount!)
         $stateAmtKop = TbankApi::extractGatewayAmountKop($state);
-        $amtCheck    = TbankApi::validateConfirmedGatewayAmount($rawBankStatus, $stateAmtKop, $txAmount, $txPayType);
+        $amtCheck    = TbankApi::validateTransactionAmount($tx, $rawBankStatus, $stateAmtKop);
+        if (TbankApi::unknownRefundBase($tx, $rawBankStatus)) {
+            $amtCheck = ['ok' => false, 'reason' => 'unknown_captured_amount'];
+        }
         if (empty($amtCheck['ok'])) {
             $logCode = (($amtCheck['code'] ?? '') === 'mismatch') ? 'CLI_CRON_AMOUNT_MISMATCH' : 'CLI_CRON_AMOUNT_MISSING';
             $logCallback('ERROR', $logCode, [
@@ -589,7 +602,7 @@ foreach ($pending as $tx) {
         if ($newStatus === 'CONFIRMED') {
             // $stateAmtKop is already strictly validated (> 0 and matched) by validateConfirmedGatewayAmount()
             $nextConfirmed = (int)$stateAmtKop;
-        } elseif ($newStatus === 'PARTIAL_REFUNDED' && $confirmedBefore <= 0 && $txAmount > 0) {
+        } elseif (in_array($newStatus, ['REFUNDED', 'PARTIAL_REFUNDED'], true) && $confirmedBefore <= 0 && $txAmount > 0) {
             $nextConfirmed = $txAmount;
         }
 
@@ -611,11 +624,15 @@ foreach ($pending as $tx) {
             "`status` = '" . $db->real_escape_string($newStatus) . "'",
             "`date_modified` = NOW()",
         ];
-        if ($nextConfirmed !== $confirmedBefore) {
+        if ($newStatus === 'CONFIRMED' && $nextConfirmed !== $confirmedBefore) {
+            foreach (TbankApi::captureAccounting($tx, $nextConfirmed) as $column => $value) {
+                $setParts[] = "`" . $column . "` = " . ($value === null ? 'NULL' : (string)(int)$value);
+            }
+        } elseif ($nextConfirmed !== $confirmedBefore) {
             $setParts[] = "`confirmed_amount` = '" . $nextConfirmed . "'";
         }
         if ($nextRefunded !== $refundedBefore) {
-            $setParts[] = "`refunded_amount` = '" . $nextRefunded . "'";
+            $setParts[] = "`" . TbankApi::cancellationColumn($newStatus) . "` = '" . $nextRefunded . "'";
         }
         if (in_array($newStatus, ['REFUNDED', 'REVERSED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true)) {
             $setParts[] = "`admin_refunded_pending` = '0'";

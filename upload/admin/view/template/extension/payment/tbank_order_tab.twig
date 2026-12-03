@@ -164,7 +164,7 @@
           <td><code>{{ tx.payment_id }}</code></td>
           <td>{{ tx.pay_type == 'T' ? 'Холдирование' : 'Одностадийная' }}</td>
           <td class="text-right">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
-          <td class="text-right">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}</td>
+          <td class="text-right">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
           <td>
             <strong>{{ tx.status }}</strong>
             {% if tx.reconcile_required or tx.has_pending_sync %}
@@ -194,7 +194,7 @@
             {% endif %}
             {% if tx.status in ['AUTHORIZED', 'PARTIAL_REVERSED'] %}
             <button type="button" class="btn btn-xs btn-success js-tbank-order-btn" data-action="confirm" data-payment-id="{{ tx.payment_id }}">Списать (Confirm)</button>
-            <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}" title="Отмена холда без чека возврата (средства размораживаются)">Отменить холд</button>
+            <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}" title="Снять резерв с карты покупателя">Отменить холд</button>
             {% elseif tx.status in ['CONFIRMED', 'PARTIAL_REFUNDED'] %}
             <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}">Возврат</button>
             {% endif %}
@@ -307,10 +307,10 @@
                 <span id="tbank-order-tx-modal-mark-partial-text"></span>
               </label>
             </div>
-            <div class="tbank-txm-mark-warn-box" id="tbank-order-tx-modal-reconcile-box" style="display:none;">
+            <div class="tbank-txm-mark-warn-box" id="tbank-order-tx-modal-verify-basket-box" style="display:none;">
               <label style="display:flex;align-items:flex-start;gap:7px;margin:0;cursor:pointer;font-weight:500;">
-                <input type="checkbox" id="tbank-order-tx-modal-reconcile-confirm" style="margin-top:2px;flex-shrink:0;" />
-                <span id="tbank-order-tx-modal-reconcile-text"></span>
+                <input type="checkbox" id="tbank-order-tx-modal-verify-basket" style="margin-top:2px;flex-shrink:0;" />
+                <span>Я сверил выбранные позиции и их цены с заказом после отмены.</span>
               </label>
             </div>
             <button type="button" class="tbank-txm-custom-toggle" id="tbank-order-tx-modal-btn-to-custom">Указать произвольную сумму (компенсация / скидка без возврата товара)</button>
@@ -556,7 +556,7 @@
       marking: {},
       returnMarking: {},
       markPartialConfirmed: false,
-      reconcileClosingConfirmed: false,
+      basketVerified: false,
       reconcileDecisions: {},
       submitting: false
     };
@@ -865,18 +865,23 @@
       }
 
       if (state.action === 'confirm') {
-        $c.addClass('is-ok').text(
-          'Средства будут списаны с карты покупателя, а Т-Касса пробьёт первый чек на подтверждённые позиции. ' +
-          'Если списать меньше суммы холда, невостребованный остаток автоматически разморозится без чека возврата.'
-        );
+        if (tx.confirm_order_changed) {
+          $c.addClass('is-warn').text('Заказ изменился после холдирования. Сверьте актуальный состав и отметьте позиции для списания.');
+        } else if (tx.confirm_requires_items) {
+          $c.addClass('is-warn').text('Состав остатка холда требует сверки. Отметьте позиции, за которые покупатель платит.');
+        } else if (Number(tx.released_kop) > 0) {
+          $c.addClass('is-ok').text('Ранее отменённые позиции исключены. Подтвердите оставшиеся позиции или выберите часть из них.');
+        } else {
+          $c.addClass('is-ok').text('Подтвердите всю сумму холда или выберите позиции для списания. При частичном подтверждении остаток высвобождается.');
+        }
         return;
       }
 
       // action === 'cancel'
       if (tx.is_hold) {
         $c.addClass('is-warn').text(
-          'Отмена холда (резерва): деньги разморозятся на карте покупателя. Чек «Возврат прихода» не требуется — при холдировании фискальный чек в ОФД ещё не отправлялся. ' +
-          'Если нужно списать часть заказа, а остаток разморозить — удобнее нажать «Списать (Confirm)».'
+          (state.mode === 'items' && fiscal.enabled ? 'В Т-Банк уйдут сумма отмены и выбранные позиции. ' : 'Банк освободит выбранную сумму на карте. ') +
+          'Если касса уже выдала чек предоплаты, сверьте оформление возврата этой предоплаты в кассе.'
         );
         return;
       }
@@ -959,7 +964,7 @@
               : 0;
             state.selectedQty[it.order_product_id] = nextQ;
             state.markPartialConfirmed = false;
-            state.reconcileClosingConfirmed = false;
+            state.basketVerified = false;
             if (isReturnMarkingActive()) {
               state.returnMarking[opKeyStr] = nextQ > 0 ? availList.slice(0, Math.max(1, Math.round(nextQ))) : [];
             }
@@ -1000,7 +1005,7 @@
             if (isIntQty) clamped = Math.round(clamped);
             state.selectedQty[it.order_product_id] = clamped;
             state.markPartialConfirmed = false;
-            state.reconcileClosingConfirmed = false;
+            state.basketVerified = false;
             if (isReturnMarkingActive()) {
               var opKeyStr = String(it.order_product_id);
               var availList = getAvailableReturnCodes(opKeyStr);
@@ -1162,6 +1167,7 @@
         var $sCb = $('<input/>', { 'type': 'checkbox', 'checked': state.includeShipping });
         $sCb.on('change', function() {
           state.includeShipping = $(this).is(':checked');
+          state.basketVerified = false;
           renderItemsTable();
           updateSummary();
         });
@@ -1187,6 +1193,7 @@
         var $fCb = $('<input/>', { 'type': 'checkbox', 'checked': state.includeFee });
         $fCb.on('change', function() {
           state.includeFee = $(this).is(':checked');
+          state.basketVerified = false;
           renderItemsTable();
           updateSummary();
         });
@@ -1271,7 +1278,9 @@
       var $submit = $('#' + MID + '-submit');
       var $note = $('#' + MID + '-footer-note');
       var $partialBox = $('#' + MID + '-mark-partial-box');
-      var $reconcileBox = $('#' + MID + '-reconcile-box');
+      var verifyBasket = state.action === 'confirm' && !!tx.confirm_requires_items;
+      $('#' + MID + '-verify-basket-box').toggle(verifyBasket);
+      $('#' + MID + '-verify-basket').prop('checked', state.basketVerified);
 
       var partialMsg = getPartialMarkingMessage();
       if (partialMsg) {
@@ -1287,41 +1296,16 @@
 
       if (state.action === 'closing_receipt') {
         var closingKop = (state.mode === 'items') ? totalKop : maxKop;
-        var hasPartialAdjust = (
-          Number(tx.refunded_kop || 0) > 0 ||
-          (Number(tx.confirmed_kop || 0) > 0 && Number(tx.confirmed_kop || 0) < Number(tx.amount_kop || 0))
-        );
-        var canReconcileClosing = (state.mode === 'items' && closingKop > 0 && maxKop > 0 && closingKop !== maxKop && hasPartialAdjust);
-        if (canReconcileClosing) {
-          var reasonText = Number(tx.refunded_kop || 0) > 0
-            ? 'из-за предыдущего частичного возврата/компенсации'
-            : 'из-за частичного списания холда на произвольную сумму';
-          $('#' + MID + '-reconcile-text').text(
-            'Сумма выбранных позиций (' + fmtRub(closingKop) + ') отличается от оплаченного остатка (' + fmtRub(maxKop) + ') ' + reasonText + '. Выровнять цены выбранных позиций пропорционально к ' + fmtRub(maxKop) + ' (с сохранением всех кодов DataMatrix)?'
-          );
-          $('#' + MID + '-reconcile-confirm').prop('checked', !!state.reconcileClosingConfirmed);
-          $reconcileBox.show();
-        } else {
-          state.reconcileClosingConfirmed = false;
-          $reconcileBox.hide();
-        }
-        var effectiveClosingKop = (canReconcileClosing && state.reconcileClosingConfirmed) ? maxKop : closingKop;
         var dupCheck = (state.mode === 'items' && isMarkingActive())
           ? analyzeMarkingDuplicates()
           : { hasDuplicates: false, hasCyrillicCodes: false, hasExcessCodes: false };
-        $main.text('Сумма закрывающего чека: ' + fmtRub(effectiveClosingKop));
+        $main.text('Сумма закрывающего чека: ' + fmtRub(closingKop));
         if (state.mode === 'items') {
           var partialBlocked = !!(partialMsg && !state.markPartialConfirmed);
-          var sumMismatch = (effectiveClosingKop < maxKop);
-          var sumOverBlocked = (closingKop > maxKop && !(canReconcileClosing && state.reconcileClosingConfirmed));
           if (closingKop <= 0) {
             $sub.addClass('is-error').text('Отметьте хотя бы одну переданную позицию');
-          } else if (sumOverBlocked) {
-            $sub.addClass('is-error').text(
-              canReconcileClosing
-                ? ('Превышает остаток (' + fmtRub(maxKop) + ') — отметьте выравнивание цен выше или снимите лишние позиции')
-                : ('Превышает оплаченный остаток (' + fmtRub(maxKop) + ')')
-            );
+          } else if (closingKop !== maxKop) {
+            $sub.addClass('is-error').text('Сумма переданных позиций должна совпадать с оплаченной суммой ' + fmtRub(maxKop) + '. Сверьте количество и состав.');
           } else if (dupCheck.hasCyrillicCodes) {
             $sub.addClass('is-error').text('Обнаружена кириллица в DataMatrix — переключите раскладку на EN и пересканируйте код');
           } else if (dupCheck.hasDuplicates) {
@@ -1330,21 +1314,12 @@
             $sub.addClass('is-error').text('Отсканировано больше кодов DataMatrix, чем количество товара — удалите лишние');
           } else if (partialBlocked) {
             $sub.addClass('is-error').text('Подтвердите неполное количество кодов DataMatrix выше');
-          } else if (sumMismatch) {
-            $sub.addClass('is-error').text(
-              canReconcileClosing
-                ? ('Сумма позиций меньше оплаченного остатка (' + fmtRub(maxKop) + ') — отметьте выравнивание цен выше или выберите все позиции')
-                : ('Сумма позиций меньше оплаченного остатка (' + fmtRub(maxKop) + ') — выберите все позиции или переключитесь на «Вся сумма остатка»')
-            );
-          } else if (canReconcileClosing && state.reconcileClosingConfirmed) {
-            $sub.text('Цены будут пропорционально выровнены к ' + fmtRub(maxKop) + ' · Коды DataMatrix сохранятся');
           } else {
             $sub.text('Точно совпадает с оплаченным остатком · Зачёт предоплаты 100%');
           }
           var closingItemsValid = (
-            effectiveClosingKop === maxKop &&
-            effectiveClosingKop > 0 &&
-            !sumOverBlocked &&
+            closingKop === maxKop &&
+            closingKop > 0 &&
             !dupCheck.hasCyrillicCodes &&
             !dupCheck.hasDuplicates &&
             !dupCheck.hasExcessCodes &&
@@ -1352,7 +1327,7 @@
           );
           $submit.removeClass('btn-danger btn-success btn-primary').addClass('btn-info')
             .prop('disabled', state.submitting || !closingItemsValid)
-            .text('Отправить закрывающий чек — ' + fmtRub(effectiveClosingKop));
+            .text('Отправить закрывающий чек — ' + fmtRub(closingKop));
         } else {
           $sub.text('Зачёт предоплаты 100%');
           $submit.removeClass('btn-danger btn-success btn-primary').addClass('btn-info')
@@ -1362,9 +1337,6 @@
         $note.text('Метод Т-Банк: /cashbox/SendClosingReceipt');
         return;
       }
-
-      state.reconcileClosingConfirmed = false;
-      $reconcileBox.hide();
 
       if (state.action === 'confirm') {
         $main.text('К списанию: ' + fmtRub(totalKop));
@@ -1377,7 +1349,7 @@
           $sub.text(releaseKop > 0 ? ('Разморозится клиенту: ' + fmtRub(releaseKop)) : 'Полное списание холда');
         }
         $submit.removeClass('btn-danger btn-info btn-primary').addClass('btn-success')
-          .prop('disabled', state.submitting || !isValid)
+          .prop('disabled', state.submitting || !isValid || (verifyBasket && !state.basketVerified))
           .text('Списать — ' + fmtRub(totalKop));
         $note.text('Метод Т-Банк: /v2/Confirm');
         return;
@@ -1395,12 +1367,12 @@
         } else if (totalKop > maxKop) {
           $sub.addClass('is-error').text('Превышает сумму холда (' + fmtRub(maxKop) + ')');
         } else {
-          $sub.text(totalKop < maxKop ? ('Останется в холде: ' + fmtRub(maxKop - totalKop)) : 'Полная отмена холда (без чека)');
+          $sub.text(totalKop < maxKop ? ('Останется в холде: ' + fmtRub(maxKop - totalKop)) : 'Полная отмена холда');
         }
         $submit.removeClass('btn-success btn-info btn-primary').addClass('btn-danger')
           .prop('disabled', state.submitting || !isValid)
           .text('Отменить холд — ' + fmtRub(totalKop));
-        $note.text('Метод Т-Банк: /v2/Cancel (без чека)');
+        $note.text('Снятие резерва с карты');
       } else {
         var retMarkCheck = analyzeReturnMarkingIssues();
         var retDeficitBlocked = !!(retMarkCheck.hasDeficit && !state.markPartialConfirmed);
@@ -1463,14 +1435,15 @@
       state.markPartialConfirmed = $(this).is(':checked');
       updateSummary();
     });
-    $('#' + MID + '-reconcile-confirm').on('change', function() {
-      state.reconcileClosingConfirmed = $(this).is(':checked');
+    $('#' + MID + '-verify-basket').on('change', function() {
+      state.basketVerified = $(this).is(':checked');
       updateSummary();
     });
 
     $('#' + MID + '-check-all').on('change', function() {
       if (!state.data) return;
       var checked = $(this).is(':checked');
+      state.basketVerified = false;
       var items = state.data.items || [];
       state.markPartialConfirmed = false;
       for (var i = 0; i < items.length; i++) {
@@ -1792,13 +1765,13 @@
       state.marking = {};
       state.returnMarking = {};
       state.markPartialConfirmed = false;
-      state.reconcileClosingConfirmed = false;
+      state.basketVerified = false;
       state.reconcileDecisions = {};
       state.submitting = false;
 
       showModalError('');
       $('#' + MID + '-custom-rub').val('');
-      $('#' + MID + '-reconcile-box').hide();
+      $('#' + MID + '-verify-basket-box').hide();
       $('#' + MID + '-pane-marking-view').hide().empty();
       $('#' + MID + '-pane-reconcile').hide().empty();
       $('#' + MID + '-loading').show();
@@ -1833,6 +1806,14 @@
         $('#' + MID + '-custom-curr').text(getCurrSymbol());
         var tx = res.transaction;
         var items = res.items || [];
+
+        if (action === 'confirm' && tx.confirm_blocked) {
+          $('#' + MID + '-loading').hide();
+          $('#' + MID + '-content').show();
+          $('#' + MID + '-submit, #' + MID + '-modes, #' + MID + '-pane-full, #' + MID + '-pane-items, #' + MID + '-pane-custom, #' + MID + '-summary, #' + MID + '-callout').hide();
+          showModalError(tx.confirm_blocked);
+          return;
+        }
 
         if (action === 'cancel' && tx.is_hold) {
           $('#' + MID + '-title').text('Отмена холда (разморозка средств)');
@@ -1881,7 +1862,7 @@
         var savedConf = (action === 'closing_receipt' && tx.confirmed_items && tx.confirmed_items.mode === 'items')
           ? tx.confirmed_items
           : null;
-        if (savedConf && Number(tx.refunded_kop || 0) === 0) {
+        if (savedConf && !tx.closing_exact_items && Number(tx.refunded_kop || 0) === 0) {
           var savedMap = savedConf.items || {};
           for (var sIdx = 0; sIdx < items.length; sIdx++) {
             var sId = items[sIdx].order_product_id;
@@ -1891,7 +1872,7 @@
           state.includeShipping = !!(savedConf.include_shipping && res.shipping && res.shipping.available);
           state.includeFee = !!(savedConf.include_fee && res.fee && res.fee.available);
         } else {
-          var preselectAll = (action === 'confirm') || (action === 'closing_receipt' && !tx.is_partial_confirmed && Number(tx.refunded_kop || 0) === 0);
+          var preselectAll = (action === 'confirm' && !tx.confirm_requires_items) || (action === 'closing_receipt' && (tx.closing_exact_items || !tx.is_partial_confirmed) && Number(tx.refunded_kop || 0) === 0);
           for (var i = 0; i < items.length; i++) {
             state.selectedQty[items[i].order_product_id] = preselectAll ? (Number(items[i].quantity) || 1) : 0;
           }
@@ -1912,11 +1893,18 @@
           );
           $('#' + MID + '-full-meta').text('Позиций в заказе: ' + items.length + itemsMetaSuffix);
         } else if (action === 'confirm') {
-          $('#' + MID + '-full-label').text(Number(tx.refunded_kop || 0) > 0 ? 'Списать оставшуюся сумму холда' : 'Списать всю захолдированную сумму');
-          $('#' + MID + '-full-meta').text(Number(tx.refunded_kop || 0) > 0 ? ('Уже отменено ранее: ' + fmtRub(tx.refunded_kop)) : ('Позиций в заказе: ' + items.length + itemsMetaSuffix));
+          $('#' + MID + '-full-label').text(Number(tx.released_kop) > 0 ? 'Списать остаток холда' : 'Списать всю сумму холда');
+          var description = 'Позиций в заказе: ' + items.length + itemsMetaSuffix;
+          if (Number(tx.released_kop) > 0) {
+            var lines = items.map(function(item) { return item.name + ' × ' + item.quantity + ' — ' + fmtRub(item.line_total_kop); });
+            if (res.shipping && res.shipping.available) lines.push(res.shipping.title + ' — ' + fmtRub(res.shipping.amount_kop));
+            if (res.fee && res.fee.available) lines.push(res.fee.title + ' — ' + fmtRub(res.fee.amount_kop));
+            description = lines.join(' · ');
+          }
+          $('#' + MID + '-full-meta').text(description);
         } else if (tx.is_hold) {
-          $('#' + MID + '-full-label').text(Number(tx.refunded_kop || 0) > 0 ? 'Отменить оставшуюся часть холда' : 'Отменить холд целиком');
-          $('#' + MID + '-full-meta').text(Number(tx.refunded_kop || 0) > 0 ? ('Уже разморожено ранее: ' + fmtRub(tx.refunded_kop)) : 'Средства полностью вернутся на баланс карты');
+          $('#' + MID + '-full-label').text(Number(tx.released_kop) > 0 ? 'Отменить оставшуюся часть холда' : 'Отменить холд целиком');
+          $('#' + MID + '-full-meta').text(Number(tx.released_kop) > 0 ? ('Уже снято с холда: ' + fmtRub(tx.released_kop)) : 'Средства станут доступны покупателю');
         } else {
           $('#' + MID + '-full-label').text(Number(tx.refunded_kop || 0) > 0 ? 'Вернуть весь оставшийся баланс' : 'Вернуть полную сумму заказа');
           if (hasMarkedReturn && Number(tx.refunded_kop || 0) === 0) {
@@ -1937,16 +1925,20 @@
           tx.refund_blocked || (refundItemsUnavailable && cancelNeedsItemsOnly && 'Для возврата маркированного товара сверьте состав прежних операций и коды DataMatrix.')
         );
         var showModes = (action !== 'closing_receipt' || closingNeedsItems)
-          && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked;
+          && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked && !(action === 'confirm' && tx.confirm_requires_items);
         $('#' + MID + '-modes').toggle(showModes);
-        $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && !hasMarkedReturn && !tx.refund_marked);
-        var allowRefundAmount = refundItemsUnavailable && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
+        $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && (action !== 'confirm' || (tx.confirm_custom_allowed && !tx.confirm_requires_items)) && (action !== 'cancel' || tx.refund_custom_allowed !== false) && !hasMarkedReturn && !tx.refund_marked);
+        var allowRefundAmount = refundItemsUnavailable && tx.refund_custom_allowed !== false && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
         $('#' + MID + '-btn-to-custom-from-full').toggle(allowRefundAmount);
         $('#' + MID + '-btn-to-items').text(refundItemsUnavailable ? '← Вернуться к возврату остатка' : '← Вернуться к выбору позиций заказа');
         if (refundBlocked) {
           $('#' + MID + '-full-meta').text(refundBlocked);
         } else if (refundItemsUnavailable) {
-          $('#' + MID + '-full-meta').text('По данным платежа доступен возврат по сумме. Состав остатка по позициям не подтверждён.');
+          var fullOnly = 'По данным платежа доступен возврат по сумме. Состав остатка по позициям не подтверждён.';
+          if (tx.capture_receipt_review) fullOnly = 'В старом чеке состав покупки расходится с отменёнными позициями. Проверьте его в кассе. Доступен полный возврат по исходному документу.';
+          else if (tx.status === 'NEW' || tx.status === 'FORM_SHOWED') fullOnly = 'Платёж ещё не авторизован. Его можно отменить целиком.';
+          else if (tx.is_hold && tx.refund_custom_allowed === false) fullOnly = 'Доступна полная отмена остатка. Для частичной отмены требуется исходный состав чека.';
+          $('#' + MID + '-full-meta').text(fullOnly);
         }
         $('#' + MID + '-mode-full').text(
           action === 'confirm' ? ('Списать всё (' + fmtRub(maxKop) + ')') :
@@ -1962,7 +1954,7 @@
         $('#' + MID + '-loading').hide();
         $('#' + MID + '-callout, #' + MID + '-summary, #' + MID + '-content').show();
         renderItemsTable();
-        setMode((closingNeedsItems || (cancelNeedsItemsOnly && !refundItemsUnavailable && !refundBlocked)) ? 'items' : 'full');
+        setMode(((action === 'confirm' && tx.confirm_requires_items) || closingNeedsItems || (cancelNeedsItemsOnly && !refundItemsUnavailable && !refundBlocked)) ? 'items' : 'full');
       }).fail(function(xhr, textStatus, errorThrown) {
         if (requestSequence !== txDetailsSequence) return;
         $('#' + MID + '-loading').hide();
@@ -1983,8 +1975,17 @@
         mode: state.mode,
         amount_rub: ''
       };
-      if (state.action === 'cancel') {
+      if (state.action === 'confirm' || state.action === 'cancel') {
         payload.expected_remaining_kop = state.data.transaction.remaining_kop;
+      }
+      if (state.action === 'confirm') {
+        payload.confirm_source = state.data.transaction.confirm_source;
+        if (state.data.transaction.confirm_requires_items) {
+          if (state.mode !== 'items' || !state.basketVerified) return;
+          payload.confirm_composition_verified = '1';
+        }
+      }
+      if (state.action === 'cancel') {
         payload.refund_source = state.data.transaction.refund_source || '';
       }
 
@@ -2083,9 +2084,6 @@
           if (state.markPartialConfirmed) {
             payload.allow_partial_marking_return = '1';
           }
-        }
-        if (state.action === 'closing_receipt' && state.reconcileClosingConfirmed) {
-          payload.reconcile_to_remaining = '1';
         }
       } else if (state.mode === 'custom') {
         payload.amount_rub = String($('#' + MID + '-custom-rub').val() || '').trim();

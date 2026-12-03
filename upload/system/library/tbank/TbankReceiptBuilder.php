@@ -12,6 +12,7 @@
 
 class TbankReceiptBuilder
 {
+    const CAPTURE_REVIEW_MESSAGE = 'Состав чека списания требует проверки. Сверьте сформированный документ в кассе с фактической продажей и при необходимости оформите исправление и зачёт через кассу.';
     const PARTIAL_REFUND_CLOSING_MESSAGE = 'После частичного возврата Т-Банк не принимает закрывающий чек через API. При передаче товара сверьте чеки и оформите зачёт оставшейся предоплаты через кассу.';
 
     private const DIRECT_TO_PREPAYMENT = [
@@ -137,6 +138,9 @@ class TbankReceiptBuilder
 
     public static function closingSource(array $tx, string $terminal): array
     {
+        if (!empty($tx['capture_receipt_review'])) {
+            throw new \RuntimeException(self::CAPTURE_REVIEW_MESSAGE);
+        }
         if (($tx['status'] ?? '') === 'PARTIAL_REFUNDED') {
             throw new \RuntimeException(self::PARTIAL_REFUND_CLOSING_MESSAGE);
         }
@@ -162,6 +166,9 @@ class TbankReceiptBuilder
             || empty(self::validateReceiptTotals($source, $amount)['valid'])) {
             throw new \RuntimeException('Состав исходного чека на подтверждённую сумму неизвестен. Сверьте чек в личном кабинете кассы и при необходимости оформите зачёт через кассу.');
         }
+        if (!empty($source['partial_prepayment'])) {
+            throw new \RuntimeException('Получена только часть стоимости заказа. При вручении оформите в кассе полный расчёт с фактической стоимостью товаров, зачётом аванса и доплатой покупателя.');
+        }
         return $source;
     }
 
@@ -181,6 +188,114 @@ class TbankReceiptBuilder
             throw new \RuntimeException($check['error']);
         }
         return $receipt;
+    }
+
+    /** Retain the exact Init document even when the seller edited the order or the tax settings later. */
+    public function fullCaptureReceipt(array $source, array $order, int $amount): array
+    {
+        if (!isset($source['FfdVersion'], $source['Taxation'], $source['Items']) ||
+            !self::validateReceiptTotals($source, $amount)['valid']) {
+            throw new \RuntimeException('Не удалось проверить сохранённый состав исходного чека.');
+        }
+        $receipt = $this->receiptWithContacts($source['FfdVersion'], $source['Taxation'], $source['Items'], $order);
+        if ($source['FfdVersion'] === '1.2') {
+            $receipt['Payments'] = ['Electronic' => $amount];
+        }
+        return $receipt;
+    }
+
+    /**
+     * Match the original order rows to the receipt sent to the bank. Adjacent fiscal lines may
+     * represent one order line split across two unit prices to allocate the final kopek.
+     */
+    public function buildCapturedReceipt(array $order, array $original, array $selected, ?array $source,
+        array $marking = [], bool $closing = false): array
+    {
+        $qtyMap = array_column($selected['items'], 'quantity', 'order_product_id');
+        if ($source === null) {
+            $built = $this->buildFromBreakdown($order, $selected, $qtyMap, !empty($selected['shipping']['available']),
+                $closing ? 'full_payment' : null, $closing, $marking, !empty($selected['fee']['available']));
+            if (empty($built['receipt'])) {
+                throw new \RuntimeException('Не удалось сформировать чек по выбранным позициям.');
+            }
+            return $built['receipt'];
+        }
+        $originalLines = $original['items'];
+        $chosen = array_column($selected['items'], null, 'order_product_id');
+        foreach (['shipping', 'fee'] as $key) {
+            if (empty($original[$key]['available'])) {
+                continue;
+            }
+            $row = ['name' => $original[$key]['title'], 'quantity' => 1,
+                'line_total_kop' => $original[$key]['amount_kop'], 'order_product_id' => $key];
+            $originalLines[] = $row;
+            if (!empty($selected[$key]['available'])) {
+                $row['line_total_kop'] = $selected[$key]['amount_kop'];
+                $chosen[$key] = $row;
+            }
+        }
+        $lines = $source['Items'] ?? [];
+        $cursor = 0;
+        $output = [];
+        $error = 'Исходный чек и состав заказа различаются. Сверьте позиции и суммы по кассовому чеку.';
+        foreach ($originalLines as $row) {
+            $id = $row['order_product_id'];
+            $quantity = 0.0;
+            $amount = 0;
+            $template = null;
+            $prototype = [];
+            while ($quantity + 0.0000001 < (float)$row['quantity']) {
+                $line = $lines[$cursor] ?? [];
+                $cursor++;
+                if (($line['Name'] ?? '') !== $row['name'] || (float)($line['Quantity'] ?? 0) <= 0
+                    || !isset($line['Price'], $line['Amount'], $line['Tax'], $line['PaymentMethod'])) {
+                    throw new \RuntimeException($error);
+                }
+                if ($template === null) {
+                    $prototype = $line;
+                }
+                $attributes = $line;
+                unset($attributes['Price'], $attributes['Quantity'], $attributes['Amount']);
+                if ($template !== null && $attributes != $template) {
+                    throw new \RuntimeException($error);
+                }
+                $template = $attributes;
+                $quantity += (float)$line['Quantity'];
+                $amount += (int)$line['Amount'];
+            }
+            if (abs($quantity - (float)$row['quantity']) > 0.0000001 || $amount !== (int)$row['line_total_kop']) {
+                throw new \RuntimeException($error);
+            }
+            if (!isset($chosen[$id])) {
+                continue;
+            }
+            $line = $prototype;
+            $line['Quantity'] = $chosen[$id]['quantity'];
+            $line['Amount'] = (int)$chosen[$id]['line_total_kop'];
+            if (isset($line['MarkCode']) && ((float)$line['Quantity'] !== $quantity || $line['Amount'] !== $amount)) {
+                throw new \RuntimeException('Для маркированной позиции подтвердите исходную единицу товара целиком.');
+            }
+            $line['Price'] = max(1, (int)round($line['Amount'] / $line['Quantity']));
+            if ($closing) {
+                $line['PaymentMethod'] = 'full_payment';
+                $line['Tax'] = self::toDirectVat($line['Tax']);
+            }
+            if (isset($marking[$id])) {
+                if ($source['FfdVersion'] !== '1.2' || isset($line['MarkCode'])) {
+                    throw new \RuntimeException($error);
+                }
+                $output = array_merge($output, self::expandItemWithMarking($line, $marking[$id]));
+                unset($marking[$id]);
+            } else {
+                $output[] = $line;
+            }
+            unset($chosen[$id]);
+        }
+        if ($cursor !== count($lines) || $chosen || $marking || !$output) {
+            throw new \RuntimeException($error);
+        }
+        return $this->finishSelectedReceipt($output, array_sum(array_column($output, 'Amount')), null,
+            $source['FfdVersion'], $source['Taxation'], $order, $closing)['receipt'];
     }
 
     public static function isValidVat(string $vat): bool
@@ -640,6 +755,16 @@ class TbankReceiptBuilder
         ];
     }
 
+    public static function orderProductIdentity(array $row): string
+    {
+        $options = [];
+        foreach ($row['options'] ?? [] as $option) {
+            $options[] = [(string)($option['type'] ?? ''), (string)($option['name'] ?? ''), (string)($option['value'] ?? '')];
+        }
+        return hash('sha256', serialize([(int)($row['product_id'] ?? 0), (string)($row['name'] ?? ''),
+            (string)($row['model'] ?? ''), $options]));
+    }
+
     /**
      * Computes discount-adjusted, kopek-reconciled line items and shipping for a paid order total.
      * Shared by both the admin itemized modal (UI preview) and buildFromSelection() (server-authoritative receipt).
@@ -708,6 +833,7 @@ class TbankReceiptBuilder
                 'order_product_id' => (int)($product['order_product_id'] ?? 0),
                 'product_id'       => (int)($product['product_id'] ?? 0),
                 'name'             => $this->formatProductName($product),
+                'identity'         => self::orderProductIdentity($product),
                 'model'            => $this->sanitizeName((string)($product['model'] ?? '')),
                 'quantity'         => $qty,
                 'gross_line_kop'   => $grossLine,
@@ -800,6 +926,7 @@ class TbankReceiptBuilder
                 'order_product_id' => $raw['order_product_id'],
                 'name'             => $raw['name'],
                 'model'            => $raw['model'],
+                'identity'         => $raw['identity'] ?? '',
                 'quantity'         => $raw['quantity'],
                 'unit_price_kop'   => $unitKop,
                 'line_total_kop'   => $lineKop,
@@ -807,6 +934,7 @@ class TbankReceiptBuilder
                 'vat_prepay'       => self::toPrepaymentVat($raw['vat_base']),
                 'vat_direct'       => self::toDirectVat($raw['vat_base']),
                 'is_voucher'       => !empty($raw['is_voucher']),
+                'measurement_unit' => !empty($raw['is_voucher']) ? 'шт' : (string)$this->config['measurement_unit'],
             ];
         }
 

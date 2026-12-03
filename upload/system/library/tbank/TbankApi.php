@@ -1,6 +1,6 @@
 <?php
 /**
- * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.8)
+ * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.9)
  *
  * Safeguards & Capabilities:
  * - Modern endpoints: securepay.tinkoff.ru/v2, securepay.tbank.ru/v2, rest-api-test.tinkoff.ru/v2
@@ -852,7 +852,17 @@ class TbankApi
         return $this->request('POST', 'Confirm', $payload, true);
     }
 
-    public function cancel(string $paymentId, ?int $amountKopeks = null, ?array $receipt = null): array
+    /** Identical retries at the same ledger balance refer to one bank operation. The 30-character form also fits AlfaPay. */
+    public static function cancellationRequestId(string $paymentId, bool $isHold, int $alreadyCancelled, int $amount, ?array $receipt): string
+    {
+        $items = json_encode($receipt['Items'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($items === false) {
+            throw new \RuntimeException('Не удалось подготовить состав операции для отправки в банк.');
+        }
+        return substr(hash('sha256', implode('|', [$paymentId, $isHold ? 'release' : 'refund', $alreadyCancelled, $amount, $items])), 0, 30);
+    }
+
+    public function cancel(string $paymentId, ?int $amountKopeks = null, ?array $receipt = null, ?string $externalRequestId = null): array
     {
         $payload = [
             'TerminalKey' => $this->terminalKey,
@@ -863,6 +873,9 @@ class TbankApi
         }
         if ($receipt !== null) {
             $payload['Receipt'] = $receipt;
+        }
+        if ($externalRequestId !== null) {
+            $payload['ExternalRequestId'] = $externalRequestId;
         }
         return $this->request('POST', 'Cancel', $payload, true);
     }
@@ -876,7 +889,12 @@ class TbankApi
         if ($ip !== null && filter_var($ip, FILTER_VALIDATE_IP)) {
             $payload['IP'] = $ip;
         }
-        return $this->request('POST', 'GetState', $payload, true);
+        $result = $this->request('POST', 'GetState', $payload, true);
+        if (!empty($result['Success']) && ((isset($result['PaymentId']) && (string)$result['PaymentId'] !== $paymentId)
+            || (isset($result['TerminalKey']) && (string)$result['TerminalKey'] !== (string)$this->terminalKey))) {
+            return ['Success' => false, 'ErrorCode' => 'STATE_IDENTITY_MISMATCH', 'Message' => 'Ответ банка относится к другому платежу или терминалу.'];
+        }
+        return $result;
     }
 
     public function getQr(string $paymentId, string $dataType = 'PAYLOAD'): array
@@ -1218,7 +1236,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.8',
+            'User-Agent: OpenCart-TBank-Module/3.12.9',
         ];
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -1356,7 +1374,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.8',
+            'User-Agent: OpenCart-TBank-Module/3.12.9',
         ];
         $httpOpts = [
             'method'          => $httpMethod,
@@ -1527,7 +1545,7 @@ class TbankApi
             curl_setopt($ch, CURLOPT_TIMEOUT, 15);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.8)');
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.9)');
             if (defined('CURL_HTTP_VERSION_1_1')) {
                 curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             }
@@ -1551,7 +1569,7 @@ class TbankApi
                 'http' => [
                     'method'  => 'GET',
                     'timeout' => 12,
-                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.8)\r\n",
+                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.9)\r\n",
                 ],
                 'ssl' => [
                     'verify_peer'      => true,
@@ -1798,6 +1816,103 @@ class TbankApi
         return self::sanitizeLogContext($data, true);
     }
 
+    public const HOLD_SCHEMA_MESSAGE = 'Учёт холдов ещё не обновлён. Проверьте права базы данных на обновление таблиц и откройте настройки модуля.';
+
+    public static function hasHoldAccounting(array $tx): bool
+    {
+        return isset($tx['released_amount'], $tx['capture_receipt_review']);
+    }
+
+    /** Releasing a card authorization and returning captured funds are different bank operations. */
+    public static function cancellationColumn(string $status): string
+    {
+        return in_array($status, ['AUTHORIZED', 'REVERSING', 'PARTIAL_REVERSED', 'REVERSED'], true)
+            ? 'released_amount' : 'refunded_amount';
+    }
+
+    /** Amount already cancelled within the requested phase, also used in order-sync checkpoints. */
+    public static function cancelledAmount(array $tx, string $status): int
+    {
+        $column = self::cancellationColumn($status);
+        return (int)($tx[$column] ?? 0);
+    }
+
+    /** Refund balances only describe money remaining. They cannot establish an unknown partial capture. */
+    public static function unknownRefundBase(array $tx, string $status): bool
+    {
+        return ($tx['pay_type'] ?? '') === 'T' && empty($tx['confirmed_amount'])
+            && in_array($status, ['REFUNDED', 'PARTIAL_REFUNDED'], true);
+    }
+
+    /** Validate bank-reported capture against the available hold and prior confirmed amount. */
+    public static function validateTransactionAmount(array $tx, string $status, ?int $bankAmount): array
+    {
+        $check = self::validateConfirmedGatewayAmount($status, $bankAmount, (int)($tx['amount'] ?? 0), (string)($tx['pay_type'] ?? 'O'));
+        if (!$check['ok'] || $status !== 'CONFIRMED' || ($tx['pay_type'] ?? '') !== 'T') {
+            return $check;
+        }
+        $captured = (int)($tx['confirmed_amount'] ?? 0);
+        if (($captured > 0 && $bankAmount !== $captured)
+            || $bankAmount > (int)$tx['amount'] - (int)($tx['released_amount'] ?? 0)) {
+            return ['ok' => false, 'code' => 'mismatch', 'reason' => 'capture_exceeds_hold_or_conflicts_with_prior_capture'];
+        }
+        return $check;
+    }
+
+    public static function captureAccounting(array $tx, int $captured, bool $localReceipt = false): array
+    {
+        $fields = ['confirmed_amount' => $captured];
+        if (($tx['pay_type'] ?? '') !== 'T') {
+            return $fields;
+        }
+        $fields['released_amount'] = max(0, (int)$tx['amount'] - $captured);
+        if ((int)($tx['confirmed_amount'] ?? 0) === 0) {
+            $fields['refund_balance_json'] = null;
+            $fields['admin_refunded_pending'] = 0;
+            // A capture in the bank dashboard may use a different basket than the stored Init receipt.
+            if (!$localReceipt && $fields['released_amount'] > 0 && ($tx['sale_refund_receipt'] ?? null) !== '') {
+                $fields['capture_receipt_review'] = 1;
+            }
+        }
+        return $fields;
+    }
+
+    /** A NULL release marks an existing row awaiting migration. New attempts receive zero. */
+    public static function migrateHoldAccounting(callable $query, string $escapedPrefix, array $columns): void
+    {
+        $table = "`" . $escapedPrefix . "tbank_transaction`";
+        if (isset($columns['confirmed_items_json']) && strtolower((string)$columns['confirmed_items_json']['Type']) === 'text') {
+            $query("ALTER TABLE " . $table . " MODIFY COLUMN `confirmed_items_json` MEDIUMTEXT NULL");
+        }
+        if (($columns['released_amount']['Null'] ?? '') === 'NO' && isset($columns['capture_receipt_review'])) {
+            return;
+        }
+        if (!isset($columns['capture_receipt_review'])) {
+            $query("ALTER TABLE " . $table . " ADD COLUMN `capture_receipt_review` TINYINT(1) NOT NULL DEFAULT 0");
+        }
+        if (!isset($columns['released_amount'])) {
+            $query("ALTER TABLE " . $table . " ADD COLUMN `released_amount` BIGINT(20) NULL DEFAULT NULL");
+        }
+        if (!isset($columns['released_amount']['Default'])) {
+            $query("ALTER TABLE " . $table . " ALTER COLUMN `released_amount` SET DEFAULT 0");
+        }
+        $partialCapture = "(`pay_type` = 'T' AND `confirmed_amount` > 0 AND `confirmed_amount` < `amount`)";
+        $hold = "(`status` IN ('AUTHORIZED','REVERSING','PARTIAL_REVERSED','REVERSED') AND `confirmed_amount` = 0)";
+        // Keep the original receipt and item balance as evidence. Mixed legacy partial refunds need GetState.
+        $query("UPDATE " . $table . " SET "
+            . "`capture_receipt_review` = IF(" . $partialCapture . " AND `refunded_amount` > 0 "
+                . "AND `status` IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND COALESCE(`sale_refund_receipt`, 'unknown') <> '', 1, `capture_receipt_review`), "
+            . "`reconcile_required` = IF(" . $partialCapture . " AND `status` = 'PARTIAL_REFUNDED', 1, `reconcile_required`), "
+            . "`order_sync_refunded` = IF(" . $partialCapture . " AND `status` = 'CONFIRMED' AND `order_sync_status` = 'CONFIRMED', 0, `order_sync_refunded`), "
+            . "`admin_refunded_pending` = IF(" . $partialCapture . " AND `status` = 'CONFIRMED', 0, `admin_refunded_pending`), "
+            . "`released_amount` = CASE WHEN " . $hold . " THEN `refunded_amount` WHEN " . $partialCapture . " THEN `amount` - `confirmed_amount` ELSE 0 END, "
+            . "`refunded_amount` = CASE WHEN " . $hold . " OR (" . $partialCapture . " AND `status` IN ('CONFIRMED','PARTIAL_REFUNDED')) THEN 0 "
+                . "WHEN " . $partialCapture . " AND `status` = 'REFUNDED' THEN `confirmed_amount` ELSE `refunded_amount` END "
+            . "WHERE `released_amount` IS NULL");
+        // The NOT NULL column records completion, including after an interrupted DDL/data upgrade.
+        $query("ALTER TABLE " . $table . " MODIFY COLUMN `released_amount` BIGINT(20) NOT NULL DEFAULT 0");
+    }
+
     /** Bank states in which the outcome of an attempted saved-card debit is known. */
     public const RESOLVED_CHARGE_STATUSES = [
         'AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'PARTIAL_REVERSED', 'REVERSED',
@@ -1831,7 +1946,7 @@ class TbankApi
 
         $failedStates = ['REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED'];
         $capturedStates = ['CONFIRMED', 'REFUNDING', 'PARTIAL_REFUNDED'];
-        if (in_array($cur, $capturedStates, true) && in_array($inc, $failedStates, true)) {
+        if (in_array($cur, $capturedStates, true) && ($inc === 'REVERSED' || in_array($inc, $failedStates, true))) {
             return true;
         }
 
@@ -1906,9 +2021,10 @@ class TbankApi
 
         $stateValid     = is_array($getStateRes) && !empty($getStateRes['Success']);
         $stateStatus    = $stateValid ? strtoupper(trim((string)($getStateRes['Status'] ?? ''))) : '';
-        $stateAmountKop = ($stateValid && isset($getStateRes['Amount']) && is_numeric($getStateRes['Amount']))
-            ? max(0, (int)$getStateRes['Amount'])
-            : null;
+        // A later capture or refund can already have occurred while its earlier webhook was in transit.
+        // Its amount describes a different operation and cannot establish the remaining hold.
+        $stateAmountKop = $stateValid && in_array($stateStatus, [$partialStatus, $fullStatus], true)
+            ? self::extractGatewayAmountKop($getStateRes) : null;
 
         // Extract authoritative remaining balance when strictly unambiguous.
         // Note: on full REFUNDED/REVERSED some T-Bank terminals echo GetState.Amount === OriginalAmount;
@@ -1924,8 +2040,6 @@ class TbankApi
         } elseif ($stateAmountKop !== null) {
             if ($stateAmountKop === 0 || ($stateAmountKop > 0 && $stateAmountKop < $baseKop)) {
                 $remainingKop = $stateAmountKop;
-            } elseif ($statusNorm === $partialStatus && $stateAmountKop >= $baseKop) {
-                $remainingKop = $baseKop;
             }
         }
 
@@ -2031,7 +2145,7 @@ class TbankApi
         }
 
         // PARTIAL_REFUNDED / PARTIAL_REVERSED
-        if ($remainingKop !== null) {
+        if ($remainingKop !== null && $remainingKop < $baseKop) {
             if ($remainingKop === 0 && $baseKop > 0) {
                 return [
                     'status'           => $fullStatus,
@@ -2050,7 +2164,7 @@ class TbankApi
                 'remaining_amount' => max(0, $baseKop - $refunded),
                 'conflict'         => $hasRemainingConflict,
                 'needs_reconcile'  => $hasRemainingConflict,
-                'hold_order_sync'  => false,
+                'hold_order_sync'  => $hasRemainingConflict,
                 'reason'           => $hasRemainingConflict ? 'Расхождение между NewAmount и GetState.Amount — использован консервативный остаток.' : '',
             ];
         }

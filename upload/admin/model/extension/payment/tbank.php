@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.12.8';
+    private const DB_SCHEMA_VERSION = '3.12.9';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -17,24 +17,12 @@ class ModelExtensionPaymentTbank extends Model
             return true;
         }
         try {
-            $cached = $this->cache->get('tbank.db_schema_version');
-            if ((string)$cached === self::DB_SCHEMA_VERSION) {
-                $this->config->set('payment_tbank_db_version', self::DB_SCHEMA_VERSION);
-                return true;
-            }
-        } catch (\Throwable $ignored) {
-        }
-        try {
             $q = $this->db->query(
                 "SELECT `value` FROM `" . DB_PREFIX . "setting` " .
                 "WHERE `store_id` = '0' AND `code` = 'payment_tbank_meta' AND `key` = 'payment_tbank_db_version' LIMIT 1"
             );
             if (!empty($q->num_rows) && (string)($q->row['value'] ?? '') === self::DB_SCHEMA_VERSION) {
                 $this->config->set('payment_tbank_db_version', self::DB_SCHEMA_VERSION);
-                try {
-                    $this->cache->set('tbank.db_schema_version', self::DB_SCHEMA_VERSION);
-                } catch (\Throwable $ignored) {
-                }
                 return true;
             }
         } catch (\Throwable $ignored) {
@@ -58,6 +46,8 @@ class ModelExtensionPaymentTbank extends Model
                 `amount_mode` VARCHAR(24) NOT NULL DEFAULT 'full',
                 `confirmed_amount` BIGINT(20) NOT NULL DEFAULT 0,
                 `refunded_amount` BIGINT(20) NOT NULL DEFAULT 0,
+                `released_amount` BIGINT(20) NOT NULL DEFAULT 0,
+                `capture_receipt_review` TINYINT(1) NOT NULL DEFAULT 0,
                 `admin_refunded_pending` BIGINT(20) NOT NULL DEFAULT 0,
                 `status` VARCHAR(32) NOT NULL DEFAULT 'NEW',
                 `order_sync_status` VARCHAR(32) NOT NULL DEFAULT '',
@@ -76,7 +66,7 @@ class ModelExtensionPaymentTbank extends Model
                 `error_code` VARCHAR(32) NOT NULL DEFAULT '0',
                 `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0,
                 `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT '',
-                `confirmed_items_json` TEXT NULL,
+                `confirmed_items_json` MEDIUMTEXT NULL,
                 `refund_balance_json` MEDIUMTEXT NULL,
                 `sale_refund_receipt` MEDIUMTEXT NULL,
                 `closing_refund_receipt` MEDIUMTEXT NULL,
@@ -915,20 +905,16 @@ class ModelExtensionPaymentTbank extends Model
     /**
      * Safe idempotent, version-cached schema migration for stores upgrading from earlier versions.
      */
-    public function ensureClosingReceiptColumn(): void
+    public function ensureClosingReceiptColumn(): bool
     {
-        if ($this->closingColChecked) {
-            return;
-        }
-        $this->closingColChecked = true;
-        if ($this->isDbSchemaCurrent()) {
-            return;
+        if ($this->closingColChecked || $this->isDbSchemaCurrent()) {
+            return true;
         }
         try {
             $colsQ = $this->db->query("SHOW COLUMNS FROM `" . DB_PREFIX . "tbank_transaction`");
             $cols  = [];
             foreach ($colsQ->rows as $cRow) {
-                $cols[(string)($cRow['Field'] ?? '')] = true;
+                $cols[(string)($cRow['Field'] ?? '')] = $cRow;
             }
             if (!isset($cols['checkout_fingerprint'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `checkout_fingerprint` CHAR(64) NOT NULL DEFAULT ''");
@@ -946,7 +932,7 @@ class ModelExtensionPaymentTbank extends Model
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT ''");
             }
             if (!isset($cols['confirmed_items_json'])) {
-                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` TEXT NULL AFTER `closing_receipt_sent`");
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` MEDIUMTEXT NULL AFTER `closing_receipt_sent`");
             }
             foreach (['sale_refund_receipt', 'closing_refund_receipt'] as $column) {
                 if (!isset($cols[$column])) {
@@ -1002,6 +988,8 @@ class ModelExtensionPaymentTbank extends Model
             // Always run version-driven order-sync checkpoint audit on schema upgrade (even if columns already existed
             // from v3.11.11/v3.11.12) so any erroneously closed orders are reopened for Cron reconciliation.
             $this->ensureStockMoveTable();
+            require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+            TbankApi::migrateHoldAccounting([$this->db, 'query'], $this->db->escape(DB_PREFIX), $cols);
             $this->backfillOrderSyncCheckpoints($addedOrderSyncCols);
 
             $txIdxQ = $this->db->query("SHOW INDEX FROM `" . DB_PREFIX . "tbank_transaction`");
@@ -1036,12 +1024,10 @@ class ModelExtensionPaymentTbank extends Model
                 "`key` = 'payment_tbank_db_version', `value` = '" . $this->db->escape(self::DB_SCHEMA_VERSION) . "', `serialized` = '0'"
             );
             $this->config->set('payment_tbank_db_version', self::DB_SCHEMA_VERSION);
-            try {
-                $this->cache->set('tbank.db_schema_version', self::DB_SCHEMA_VERSION);
-            } catch (\Throwable $ignored) {
-            }
+            $this->closingColChecked = true;
+            return true;
         } catch (\Throwable $e) {
-            // Do not break admin UI if table doesn't exist yet or ALTER is restricted
+            return false;
         }
     }
 
@@ -1051,7 +1037,7 @@ class ModelExtensionPaymentTbank extends Model
             $q = $this->db->query("SELECT GET_LOCK('" . $this->db->escape(substr($name, 0, 60)) . "', " . max(1, min(30, $timeoutSec)) . ") AS lck");
             return !empty($q->row) && (int)($q->row['lck'] ?? 0) === 1;
         } catch (\Throwable $e) {
-            return true;
+            return false;
         }
     }
 
@@ -1170,11 +1156,11 @@ class ModelExtensionPaymentTbank extends Model
     public function updateTransaction(string $paymentId, array $fields): void
     {
         $sets = [];
-        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'refund_balance_json', 'sale_refund_receipt', 'fiscal_receipt_json', 'marking_data', 'refunded_marking_data'];
+        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'released_amount', 'capture_receipt_review', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'refund_balance_json', 'sale_refund_receipt', 'fiscal_receipt_json', 'marking_data', 'refunded_marking_data'];
 
         foreach ($allowed as $col) {
             if (array_key_exists($col, $fields)) {
-                if (in_array($col, ['confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'closing_receipt_sent', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'reconcile_attempts'], true)) {
+                if (in_array($col, ['confirmed_amount', 'refunded_amount', 'released_amount', 'capture_receipt_review', 'admin_refunded_pending', 'closing_receipt_sent', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'reconcile_attempts'], true)) {
                     $sets[] = "`" . $col . "` = '" . (int)$fields[$col] . "'";
                 } elseif (in_array($col, ['fiscal_receipt_json', 'refund_balance_json', 'sale_refund_receipt'], true) && $fields[$col] === null) {
                     $sets[] = "`" . $col . "` = NULL";
@@ -1260,7 +1246,7 @@ class ModelExtensionPaymentTbank extends Model
             };
 
             $txQ = $this->db->query(
-                "SELECT t.`payment_id`, t.`order_id`, t.`status`, t.`confirmed_amount`, t.`refunded_amount`, t.`order_sync_status`, " .
+                "SELECT t.`payment_id`, t.`order_id`, t.`status`, t.`confirmed_amount`, t.`refunded_amount`, t.`released_amount`, t.`order_sync_status`, " .
                 "o.`store_id`, o.`order_status_id` " .
                 "FROM `" . DB_PREFIX . "tbank_transaction` t " .
                 "INNER JOIN `" . DB_PREFIX . "order` o ON (o.`order_id` = t.`order_id`) " .
@@ -1311,7 +1297,7 @@ class ModelExtensionPaymentTbank extends Model
                             "UPDATE `" . DB_PREFIX . "tbank_transaction` SET " .
                             "`order_sync_status` = '" . $this->db->escape($st) . "', " .
                             "`order_sync_confirmed` = '" . (int)$row['confirmed_amount'] . "', " .
-                            "`order_sync_refunded` = '" . (int)$row['refunded_amount'] . "' " .
+                            "`order_sync_refunded` = '" . TbankApi::cancelledAmount($row, $row['status']) . "' " .
                             "WHERE `payment_id` = '" . $this->db->escape($pid) . "'"
                         );
                     }
