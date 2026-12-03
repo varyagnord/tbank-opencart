@@ -17,8 +17,8 @@ PORTS = ('oc21', 'oc23', 'oc4')
 
 
 def package_version():
-    model = ROOT / 'upload/admin/model/extension/payment/tbank.php'
-    return re.search(r"DB_SCHEMA_VERSION = '([\d.]+)'", model.read_text()).group(1)
+    api = ROOT / 'upload/system/library/tbank/TbankApi.php'
+    return re.search(r"MODULE_VERSION = '([\d.]+)'", api.read_text()).group(1)
 
 
 def apply_port(port, stage):

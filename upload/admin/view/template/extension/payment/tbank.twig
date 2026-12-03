@@ -697,11 +697,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.9' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.10' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.9), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.10), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -842,7 +842,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.9') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.10') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -1013,6 +1013,7 @@
                       При каком статусе заказа автоматически списывать холд (<code>/v2/Confirm</code>)
                     </label>
                     <select name="payment_tbank_auto_confirm_status_id" id="input-tbank-auto-confirm-status-id" class="form-control js-tbank-order-status-select">
+                      <option value="" {% if not payment_tbank_auto_confirm_status_id %}selected{% endif %}>Выберите статус списания холда</option>
                       {% for os in order_statuses %}
                       <option value="{{ os.order_status_id }}" {% if os.order_status_id == payment_tbank_auto_confirm_status_id %}selected{% endif %}>{{ os.name }}</option>
                       {% endfor %}
@@ -1027,7 +1028,7 @@
                     </div>
                     <div id="tbank-auto-confirm-same-closing-warn" class="alert alert-info" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
                       <i class="fa fa-info-circle"></i>
-                      <strong>Обратите внимание:</strong> статус автосписания холда совпадает со статусом автоотправки закрывающего чека (вкладка «54-ФЗ и Чеки»). Модуль последовательно выполнит <code>Confirm</code> и сразу отправит закрывающий чек; выбирайте один статус только при списании в момент передачи товара покупателю. Для почтовой доставки привяжите закрывающий чек к вручению.
+                      Модуль спишет холд и затем отправит закрывающий чек по одному статусу. Если вы списываете деньги при отправке, а товар передаёте покупателю при вручении, выберите статус вручения для второго чека во вкладке «54-ФЗ и Чеки».
                     </div>
                   </div>
                 </div>
@@ -1744,14 +1745,16 @@
 
                     <div id="tbank-closing-status-wrap" style="{% if not payment_tbank_fiscal_enabled or payment_tbank_closing_receipt_mode != 'auto_on_status' %}display:none;{% endif %} margin-top:10px; border:1px solid #dfe5ec; border-radius:8px; padding:12px 14px; background:#f9fafb;">
                       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-                        <strong style="font-size:12.5px; color:#111317;">Статус заказа для автоотправки закрывающего чека</strong>
+                        <label for="input-tbank-closing-status-id" style="font-size:12.5px; color:#111317; margin:0;">Статус заказа для автоотправки закрывающего чека</label>
                         <a href="{{ url_order_statuses }}" target="_blank" style="font-size:12px;"><i class="fa fa-external-link"></i> Управление статусами</a>
                       </div>
                       <select id="input-tbank-closing-status-id" name="payment_tbank_closing_receipt_status_id" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                        <option value="" {% if not payment_tbank_closing_receipt_status_id %}selected{% endif %}>Выберите статус передачи товара</option>
                         {% for status in order_statuses %}
                         <option value="{{ status.order_status_id }}" {% if status.order_status_id == payment_tbank_closing_receipt_status_id %}selected{% endif %}>{{ status.name }}</option>
                         {% endfor %}
                       </select>
+                      <p class="help-block">Если магазин доставляет заказ в отделение или ПВЗ, выберите статус выдачи покупателю. «Отправлен» подходит, если сдача перевозчику по условиям продажи исполняет обязанность магазина передать товар.</p>
                       <div id="tbank-closing-same-status-warn" class="alert alert-warning" style="display:none; margin-top:8px; margin-bottom:0; padding:8px 10px; font-size:12px;">
                         <i class="fa fa-exclamation-triangle"></i> Выбран тот же статус, который модуль ставит сразу после оплаты (CONFIRMED). Для предоплаты обычно выбирают статус вручения (например, «Доставлен» или «Сделка завершена»), чтобы второй чек уходил именно при передаче товара.
                       </div>
@@ -2207,6 +2210,10 @@
     }
 
     var $form = $('#form-payment-tbank');
+    $('#input-tbank-closing-status-id, #input-tbank-auto-confirm-status-id').on('invalid', function() {
+      var tab = $(this).closest('.tab-pane').attr('id');
+      $('.tbank-admin-nav a[href="#' + tab + '"]').tab('show');
+    });
     var applying = false;
     $('#btn-tbank-apply').on('click', function() {
       if (applying || ($form[0].reportValidity && !$form[0].reportValidity())) return;
@@ -2536,6 +2543,7 @@
     if (enabled) $closingMode.val(savedClosingMode);
     var activeClosingMode = String($closingMode.val() || 'disabled');
     $('#tbank-closing-status-wrap').toggle(closingAllowed && activeClosingMode === 'auto_on_status');
+    $('#input-tbank-closing-status-id').prop('required', closingAllowed && activeClosingMode === 'auto_on_status');
     $('#tbank-closing-disabled-reason').toggle(enabled && !isPrepay);
 
     var ffdVersion = String($('#input-tbank-ffd-version').val() || '1.2');
@@ -2581,6 +2589,7 @@
     $('#tbank-hold-receipt-note').toggle($('#input-tbank-pay-type').val() === 'T');
     $('#group-tbank-auto-confirm').toggle(isHold);
     var showConfirmStatus = isHold && autoConfirmMode === 'auto_on_status';
+    $('#input-tbank-auto-confirm-status-id').prop('required', showConfirmStatus);
     $('#tbank-auto-confirm-status-wrap').toggle(showConfirmStatus);
 
     var statusNew = String($('select[name="payment_tbank_order_status_new"]').val() || '');
@@ -2816,7 +2825,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.9') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.10') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {

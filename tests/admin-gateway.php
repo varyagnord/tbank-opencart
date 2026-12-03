@@ -6,7 +6,7 @@ define('DB_PREFIX', 'qa_');
 
 class Controller {
     public $config, $db, $document, $language, $load, $model_extension_payment_tbank;
-    public $model_setting_setting, $model_setting_store, $request, $response, $session, $url, $user;
+    public $model_localisation_order_status, $model_setting_setting, $model_setting_store, $request, $response, $session, $url, $user;
 }
 require DIR_SYSTEM . '../admin/controller/extension/payment/tbank.php';
 
@@ -19,6 +19,7 @@ class GatewayFixture {
     public function has($key) { return isset($this->stores[0][$key]); }
     public function getSetting($code, $id) { return $this->stores[$id]; }
     public function editSetting($code, $data, $id) { $this->stores[$id] = $data; }
+    public function getOrderStatuses() { return [['order_status_id' => '40', 'name' => 'Отправлен']]; }
     public function getStores() { return [['store_id' => 1]]; }
     public function escape($value) { return $value; }
     public function query($sql) {
@@ -53,7 +54,7 @@ function gatewayController($storeZero, $post, $storeId = 0, $child = []) {
     $fixture = new GatewayFixture();
     $fixture->stores = [0 => $storeZero, 1 => $child];
     foreach (['config', 'db', 'document', 'language', 'load', 'model_extension_payment_tbank',
-              'model_setting_setting', 'model_setting_store', 'response', 'url', 'user'] as $name) {
+              'model_setting_setting', 'model_setting_store', 'model_localisation_order_status', 'response', 'url', 'user'] as $name) {
         $controller->$name = $fixture;
     }
     $controller->session = (object)['data' => ['user_token' => 'fixture']];
@@ -156,4 +157,22 @@ $controller = gatewayController($production, ['apply' => 'inline'], 9);
 $controller->index();
 expectGateway($controller->response->output['success'] === false && !empty($controller->response->output['errors']), 'Inline Apply did not report a deleted store');
 expectGateway($controller->model_setting_setting->stores[0] === $production, 'Inline Apply changed the default store after a missing store');
+foreach ([
+    ['payment_tbank_closing_receipt_status_id', ['payment_tbank_fiscal_enabled' => 1, 'payment_tbank_closing_receipt_mode' => 'auto_on_status']],
+    ['payment_tbank_auto_confirm_status_id', ['payment_tbank_pay_type' => 'T', 'payment_tbank_auto_confirm_mode' => 'auto_on_status']],
+] as list($statusKey, $mode)) {
+    foreach (['', 0, 99, '40x', ['40']] as $invalid) {
+        $saved = $production + [$statusKey => 40];
+        $controller = gatewayController($saved, $mode + [$statusKey => $invalid, 'apply' => 'inline']);
+        $controller->index();
+        expectGateway($controller->response->output['success'] === false && $controller->model_setting_setting->stores[0] === $saved,
+            'Invalid automatic status changed the settings');
+    }
+    foreach ([[$production, [$statusKey => '40']], [$production + [$statusKey => 40], []]] as list($saved, $submitted)) {
+        $controller = gatewayController($saved, $mode + $submitted + ['apply' => 'inline']);
+        $controller->index();
+        expectGateway($controller->response->output['success'] === true && $controller->model_setting_setting->stores[0][$statusKey] === 40,
+            'Explicit or previously saved shipping status was lost');
+    }
+}
 echo "Admin gateway validation, connection diagnostics and partial saves passed.\n";

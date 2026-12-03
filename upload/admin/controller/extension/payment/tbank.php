@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.9)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.10)
  * Route: extension/payment/tbank
  */
 
@@ -309,11 +309,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 if (!in_array($closingModePost, ['disabled', 'manual', 'auto_on_status'], true)) {
                     $closingModePost = 'manual';
                 }
-                $closingStatusPost = (int)($post['payment_tbank_closing_receipt_status_id'] ?? 0);
-                if ($closingStatusPost <= 0 && $hasStoreCfg('payment_tbank_closing_receipt_status_id')) {
-                    $closingStatusPost = (int)$getStoreCfg('payment_tbank_closing_receipt_status_id');
-                }
-                $post['payment_tbank_closing_receipt_status_id'] = $closingStatusPost;
+                $post['payment_tbank_closing_receipt_status_id'] = (int)($post['payment_tbank_closing_receipt_status_id']
+                    ?? $getStoreCfg('payment_tbank_closing_receipt_status_id'));
 
                 $post['payment_tbank_closing_receipt_mode'] = $closingModePost;
                 $post['payment_tbank_auto_closing_receipt'] = ($closingModePost !== 'disabled') ? 1 : 0;
@@ -325,11 +322,8 @@ class ControllerExtensionPaymentTbank extends Controller
             if (!in_array($autoConfirmModePost, ['manual', 'auto_on_status'], true)) {
                 $autoConfirmModePost = 'manual';
             }
-            $autoConfirmStatusPost = (int)($post['payment_tbank_auto_confirm_status_id'] ?? 0);
-            if ($autoConfirmStatusPost <= 0 && $hasStoreCfg('payment_tbank_auto_confirm_status_id')) {
-                $autoConfirmStatusPost = (int)$getStoreCfg('payment_tbank_auto_confirm_status_id');
-            }
-            $post['payment_tbank_auto_confirm_status_id'] = $autoConfirmStatusPost;
+            $post['payment_tbank_auto_confirm_status_id'] = (int)($post['payment_tbank_auto_confirm_status_id']
+                ?? $getStoreCfg('payment_tbank_auto_confirm_status_id'));
             $post['payment_tbank_auto_confirm_mode']      = ($payTypePost === 'T') ? $autoConfirmModePost : 'manual';
 
             if (empty(trim((string)($post['payment_tbank_ssl_mode'] ?? '')))) {
@@ -391,7 +385,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['tab_logs']         = $this->lang('tab_logs', 'Журнал отладки');
         $data['tab_guide']        = $this->lang('tab_guide', 'Инструкция и подключение Т-Банк');
 
-        $data['error_warning']        = $this->error['warning'] ?? '';
+        $data['error_warning']        = $this->error['warning'] ?? $this->error['auto_status'] ?? '';
         $data['error_terminal_key']   = $this->error['terminal_key'] ?? '';
         $data['error_secret_key']     = $this->error['secret_key'] ?? '';
         $data['error_environment']    = $this->error['environment'] ?? '';
@@ -428,7 +422,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.9';
+        $data['tbank_controller_version'] = '3.12.10';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -495,8 +489,6 @@ class ControllerExtensionPaymentTbank extends Controller
             'partial_refund'  => 11,
             'refunded'        => 11,
             'rejected'        => 10,
-            'closing'         => 5,
-            'confirm_trigger' => 2,
         ]);
 
         $validOrderStatusIds = [];
@@ -648,7 +640,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     if ($savedInt === 0 && in_array($key, $zeroAllowedStatusKeys, true)) {
                         $data[$key] = 0;
                     } elseif (!isset($validStatusIdSet[$savedInt])) {
-                        $data[$key] = $defaultVal;
+                        $data[$key] = in_array($key, ['payment_tbank_closing_receipt_status_id', 'payment_tbank_auto_confirm_status_id'], true) ? 0 : $defaultVal;
                     } else {
                         $data[$key] = $savedInt;
                     }
@@ -2731,7 +2723,25 @@ class ControllerExtensionPaymentTbank extends Controller
             }
         }
 
-        if (!empty($this->request->post['payment_tbank_fiscal_enabled'])) {
+        $autoStatuses = [];
+        if (($post['payment_tbank_pay_type'] ?? '') === 'T' && ($post['payment_tbank_auto_confirm_mode'] ?? '') === 'auto_on_status') {
+            $autoStatuses['payment_tbank_auto_confirm_status_id'] = 'Во вкладке «Детали и способы оплаты» выберите статус заказа для автоматического списания холда.';
+        }
+        if (!empty($post['payment_tbank_fiscal_enabled']) && ($post['payment_tbank_closing_receipt_mode'] ?? '') === 'auto_on_status') {
+            $autoStatuses['payment_tbank_closing_receipt_status_id'] = 'Во вкладке «54-ФЗ и Чеки» выберите статус передачи товара для автоматической отправки второго чека.';
+        }
+        if ($autoStatuses) {
+            $knownStatuses = array_column($this->model_localisation_order_status->getOrderStatuses(), null, 'order_status_id');
+            foreach ($autoStatuses as $key => $message) {
+                $id = $post[$key] ?? $this->getStoreSettingValue($storeId, $key, 0);
+                if (!is_scalar($id) || !ctype_digit((string)$id) || (int)$id <= 0 || !isset($knownStatuses[(int)$id])) {
+                    $this->error['auto_status'] = $message;
+                    break;
+                }
+            }
+        }
+
+        if (!empty($post['payment_tbank_fiscal_enabled'])) {
             $emailCompany = trim((string)($this->request->post['payment_tbank_email_company'] ?? ''));
             if ($emailCompany !== '' && filter_var($emailCompany, FILTER_VALIDATE_EMAIL) === false) {
                 $this->error['email_company'] = 'Укажите корректный Email компании для поля EmailCompany в чеке 54-ФЗ (или оставьте поле пустым — подставится e-mail магазина).';
@@ -2775,8 +2785,7 @@ class ControllerExtensionPaymentTbank extends Controller
             if ($id <= 0) {
                 continue;
             }
-            $name = trim((string)($row['name'] ?? ''));
-            $byId[$id] = function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
+            $byId[$id] = trim((string)($row['name'] ?? ''));
         }
 
         reset($byId);
@@ -2786,13 +2795,10 @@ class ControllerExtensionPaymentTbank extends Controller
             $storeDefault = $firstId;
         }
 
-        $pick = static function (array $keywords, array $fallbackIds, int $finalFallback) use ($byId): int {
-            foreach ($keywords as $needle) {
-                foreach ($byId as $id => $lowerName) {
-                    $pos = function_exists('mb_strpos')
-                        ? mb_strpos($lowerName, $needle, 0, 'UTF-8')
-                        : strpos($lowerName, $needle);
-                    if ($pos !== false) {
+        $pick = static function (array $patterns, array $fallbackIds, int $finalFallback) use ($byId): int {
+            foreach ($patterns as $pattern) {
+                foreach ($byId as $id => $name) {
+                    if (preg_match('~' . $pattern . '~iu', $name)) {
                         return (int)$id;
                     }
                 }
@@ -2843,15 +2849,21 @@ class ControllerExtensionPaymentTbank extends Controller
         );
 
         $statusClosing = $pick(
-            ['доставлен', 'сделка завершена', 'выполнен', 'выдан', 'отгружен', 'завершен', 'завершён', 'delivered', 'complete', 'shipped'],
-            [(int)($preferredIds['closing'] ?? 5), 5, $statusConfirmed],
-            $statusConfirmed
+            ['^(?:заказ\s+)?вруч[её]н(?:\s+(?:покупателю|получателю|клиенту))?$',
+                '^(?:заказ\s+)?(?:выдан|доставлен)\s+(?:покупателю|получателю|клиенту)$',
+                '^(?:заказ\s+)?получен\s+(?:покупателем|получателем|клиентом)$',
+                '^(?:заказ\s+)?(?:доставлен|выдан)$', '^delivered(?: to (?:the )?(?:customer|recipient))?$',
+                '^picked up by (?:the )?customer$'],
+            [],
+            0
         );
 
         $statusConfirmTrigger = $pick(
-            ['собран', 'передан в доставку', 'в доставке', 'отгружен', 'в обработке', 'обработка', 'shipped', 'processing'],
-            [(int)($preferredIds['confirm_trigger'] ?? 2), 2, 3, $statusConfirmed],
-            $statusConfirmed
+            ['^(?:заказ\s+)?собран(?: и готов к отправке)?$', '^(?:заказ\s+)?передан в доставку$', '^в доставке$', '^(?:заказ\s+)?отгружен$',
+                '^(?:заказ\s+)?отправлен(?:\s+(?:покупателю|клиенту|почтой(?:\s+россии)?))?$',
+                '^в обработке$', '^обработка$', '^shipped$', '^processing$'],
+            [],
+            0
         );
 
         return [

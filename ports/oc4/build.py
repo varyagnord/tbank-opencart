@@ -199,7 +199,7 @@ def apply(stage: Path):
 
     cron = library / 'cron_sync.php'
     cron.write_text(cron.read_text().replace("$configCandidates[] = dirname(__DIR__, 3)", "$configCandidates[] = dirname(__DIR__, 5) . '/config.php';\n$configCandidates[] = dirname(__DIR__, 3)"))
-    version = re.search(r"DB_SCHEMA_VERSION = '([^']+)'", (stage/'admin/model/payment/tbank.php').read_text()).group(1)
+    version = re.search(r"MODULE_VERSION = '([^']+)'", (library / 'TbankApi.php').read_text()).group(1)
     manifest = dict(name='Т-Банк Эквайринг', description='Оплата банковскими картами и СБП через Т-Банк', version=version, author='Varyag Nord', link='https://github.com/varyagnord/tbank-opencart')
     (stage / 'install.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
     runpy.run_path(str(PORT / 'early.py'))['apply'](stage)
