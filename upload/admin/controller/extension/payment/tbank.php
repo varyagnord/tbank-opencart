@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.7)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.8)
  * Route: extension/payment/tbank
  */
 
@@ -428,7 +428,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.7';
+        $data['tbank_controller_version'] = '3.12.8';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -1309,6 +1309,12 @@ class ControllerExtensionPaymentTbank extends Controller
         $remainingKop    = max(0, $effectiveBase - $alreadyRefunded);
         $isHold          = in_array($txStatus, ['NEW', 'FORM_SHOWED', 'AUTHORIZED', 'PARTIAL_REVERSED'], true);
 
+        if (($this->request->post['operation'] ?? '') === 'closing_receipt' && $txStatus === 'PARTIAL_REFUNDED') {
+            require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+            $this->sendJson(['success' => false, 'error' => TbankReceiptBuilder::PARTIAL_REFUND_CLOSING_MESSAGE]);
+            return;
+        }
+
         $orderInfo    = $this->model_sale_order->getOrder($orderId) ?: [];
         $orderStoreId = (int)($orderInfo['store_id'] ?? 0);
         $rubRate   = $this->resolveOrderBankRate($orderInfo, [], $orderStoreId);
@@ -1437,6 +1443,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 'refund_blocked'        => $refundBlocked,
                 'remaining_kop'         => $remainingKop,
                 'closing_receipt_sent'  => !empty($tx['closing_receipt_sent']),
+                'open_prepayment'       => empty($tx['closing_receipt_sent']) && TbankReceiptBuilder::recordedPrepayment($tx) === true,
                 'reconcile_required'    => !empty($tx['reconcile_required']),
                 'is_hold'               => $isHold,
                 'is_partial_confirmed'  => $isPartialConfirmed,
@@ -1713,7 +1720,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     }
                     $note = $outcome === 'found'
                         ? 'Менеджер сверил закрывающий чек с кассой и подтвердил его выдачу.'
-                        : 'Менеджер подтвердил по данным кассы отсутствие чека и запроса в очереди. Доступна ручная отправка.';
+                        : 'Менеджер подтвердил по данным кассы отсутствие чека и запроса в очереди.';
                     $this->model_extension_payment_tbank->addSilentOrderHistoryNote((int)$tx['order_id'], $note);
                     $this->model_extension_payment_tbank->addLog('INFO', 'SendClosingReceipt:Reconciled', [
                         'outcome' => $outcome,
@@ -3256,7 +3263,6 @@ class ControllerExtensionPaymentTbank extends Controller
                     $closingReview = $error->getMessage();
                 }
             }
-            unset($row['fiscal_receipt_json'], $row['sale_refund_receipt'], $row['closing_refund_receipt'], $row['refund_balance_json']);
 
             $markingCodesCount = 0;
             $rawMarkData = trim((string)($row['marking_data'] ?? ''));
@@ -3304,6 +3310,25 @@ class ControllerExtensionPaymentTbank extends Controller
                 $fiscalSummary = 'Запрос на закрывающий чек принят. Фискальный документ можно проверить в кассе.';
             }
             $row['hold_info']           = $holdInfo;
+            $row['closing_help'] = '';
+            if ($status === 'PARTIAL_REFUNDED' && !$closingSent && !$row['closing_review'] && $closingState !== 'verified') {
+                require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+                $prepayment = TbankReceiptBuilder::recordedPrepayment($row);
+                if ($prepayment !== false) {
+                    $confirmed = (int)($row['confirmed_amount'] ?? 0);
+                    $refunded = (int)($row['refunded_amount'] ?? 0);
+                    $knownBalance = $prepayment === true && !$reconcileReq && empty($row['admin_refunded_pending'])
+                        && $txAmtModeUi !== 'unverified_webhook' && $refunded > 0 && $refunded < $confirmed && $confirmed <= (int)$row['amount'];
+                    $fiscalSummary = $knownBalance
+                        ? 'Остаток платежа после возврата — ' . number_format(($confirmed - $refunded) / 100, 2, ',', ' ') . ' ' . $this->resolveStoreBankCurrencySymbol($rowStoreId) . '.'
+                        : 'Сверьте исходный чек, сумму возврата и остаток предоплаты.';
+                    $demo = strcasecmp(substr((string)($row['terminal_key'] ?? ''), -4), 'DEMO') === 0;
+                    $row['closing_help'] = $demo
+                        ? 'Это DEMO-платёж. Реальный чек для него не требуется. После частичного возврата API Т-Банка недоступен для зачёта. В рабочем заказе проверьте чеки в кассе и при передаче товара оформите зачёт фактически использованной предоплаты.'
+                        : 'API Т-Банка принимает закрывающий чек только в статусе CONFIRMED. Если товар передаётся в счёт оставшейся предоплаты, проверьте ранее выданные чеки. Если зачёт ещё не оформлен, проведите его по фактически переданным позициям через кассу. В сервисе «Чеки» проверьте доступные действия в Т-Бизнесе. Если отправка недоступна, обратитесь в поддержку сервиса.';
+                }
+            }
+            unset($row['fiscal_receipt_json'], $row['sale_refund_receipt'], $row['closing_refund_receipt'], $row['refund_balance_json']);
             $row['fiscal_summary']      = $fiscalSummary;
             $row['needs_closing']       = $needsClosing;
             $row['is_error_canceled']   = $isErrorOrCancel;

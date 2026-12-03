@@ -52,7 +52,7 @@ checkFiscal(count($close['Items']) === 1 && $close['Items'][0]['Name'] === $conf
 checkFiscal(blockedFiscal($tx, 'different-terminal'), 'Changed terminal blocks sending');
 foreach ([
     ['status' => 'AUTHORIZED'], ['status' => 'PARTIAL_REFUNDED'], ['refunded_amount' => 1],
-    ['amount_mode' => 'unverified_webhook'], ['reconcile_required' => 1],
+    ['amount_mode' => 'unverified_webhook'], ['reconcile_required' => 1], ['admin_refunded_pending' => 100],
     ['confirmed_amount' => 10000], ['fiscal_receipt_json' => null], ['fiscal_receipt_json' => ''],
     ['fiscal_receipt_json' => 'malformed'],
 ] as $difference) {
@@ -60,3 +60,12 @@ foreach ([
 }
 $partial = TbankReceiptBuilder::snapshotForClosing($init, true);
 checkFiscal(!empty(json_decode(TbankReceiptBuilder::snapshotAfterConfirm(['fiscal_receipt_json' => $partial], $confirmed['receipt']), true)['partial_prepayment']), 'Partial-prepayment intent survives the hold capture');
+
+foreach ([
+    [[], null], [['fiscal_receipt_json' => 'malformed'], null],
+    [['fiscal_receipt_json' => ''], false], [['fiscal_receipt_json' => $snapshot], true],
+    [['sale_refund_receipt' => TbankReceiptBuilder::refundSnapshot($close)], false],
+    [['sale_refund_receipt' => TbankReceiptBuilder::refundSnapshot($init)], true],
+] as list($documents, $expected)) {
+    checkFiscal(TbankReceiptBuilder::recordedPrepayment($documents) === $expected, 'Classify stored payment terms for post-refund guidance');
+}

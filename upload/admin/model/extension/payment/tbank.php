@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.12.7';
+    private const DB_SCHEMA_VERSION = '3.12.8';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -1093,12 +1093,11 @@ class ModelExtensionPaymentTbank extends Model
         if ($bucket === 'hold') {
             $where .= " AND t.`status` IN ('AUTHORIZED', 'PARTIAL_REVERSED')";
         } elseif ($bucket === 'need_closing') {
-            if (array_key_exists('can_send_closing', $filter) && empty($filter['can_send_closing'])) {
-                $where .= " AND 1=0";
-            } else {
-                $where .= " AND t.`closing_receipt_sent` = '0' AND t.`status` = 'CONFIRMED' "
-                    . "AND t.`refunded_amount` = 0 AND t.`reconcile_required` = 0 AND t.`fiscal_receipt_json` <> ''";
-            }
+            $confirmed = !array_key_exists('can_send_closing', $filter) || !empty($filter['can_send_closing'])
+                ? "(t.`status` = 'CONFIRMED' AND t.`refunded_amount` = 0 AND t.`reconcile_required` = 0) OR "
+                : '';
+            $where .= " AND t.`closing_receipt_sent` = 0 AND t.`fiscal_receipt_json` <> '' AND (" . $confirmed
+                . "(t.`status` = 'PARTIAL_REFUNDED' AND t.`refunded_amount` > 0 AND t.`confirmed_amount` > t.`refunded_amount`))";
         } elseif ($bucket === 'reconcile') {
             require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
             $settled = implode("','", TbankApi::RESOLVED_CHARGE_STATUSES);

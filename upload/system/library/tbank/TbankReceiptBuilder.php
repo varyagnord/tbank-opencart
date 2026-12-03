@@ -12,6 +12,8 @@
 
 class TbankReceiptBuilder
 {
+    const PARTIAL_REFUND_CLOSING_MESSAGE = 'После частичного возврата Т-Банк не принимает закрывающий чек через API. При передаче товара сверьте чеки и оформите зачёт оставшейся предоплаты через кассу.';
+
     private const DIRECT_TO_PREPAYMENT = [
         'vat5'  => 'vat105',
         'vat7'  => 'vat107',
@@ -104,6 +106,25 @@ class TbankReceiptBuilder
         return false;
     }
 
+    /** NULL means the original fiscal document is unavailable. Do not infer it from today's store settings. */
+    public static function recordedPrepayment(array $tx): ?bool
+    {
+        $raw = $tx['fiscal_receipt_json'] ?? $tx['sale_refund_receipt'] ?? null;
+        if ($raw === '') {
+            return false;
+        }
+        $receipt = json_decode((string)$raw, true);
+        if (empty($receipt['Items']) || !is_array($receipt['Items'])) {
+            return null;
+        }
+        foreach ($receipt['Items'] as $item) {
+            if (empty($item['PaymentMethod'])) {
+                return null;
+            }
+        }
+        return self::containsPrepayment($receipt['Items']);
+    }
+
     public static function snapshotAfterConfirm(array $tx, ?array $receipt): ?string
     {
         if ($receipt === null) {
@@ -116,13 +137,16 @@ class TbankReceiptBuilder
 
     public static function closingSource(array $tx, string $terminal): array
     {
+        if (($tx['status'] ?? '') === 'PARTIAL_REFUNDED') {
+            throw new \RuntimeException(self::PARTIAL_REFUND_CLOSING_MESSAGE);
+        }
         if (($tx['status'] ?? '') !== 'CONFIRMED' || (int)($tx['refunded_amount'] ?? 0) > 0) {
             throw new \RuntimeException('Т-Банк принимает чек зачёта только по платежу в статусе CONFIRMED без возврата.');
         }
         if ($terminal === '' || !hash_equals((string)($tx['terminal_key'] ?? ''), $terminal)) {
             throw new \RuntimeException('Терминал в настройках магазина отличается от терминала платежа. Проверьте терминал исходного платежа.');
         }
-        if (!empty($tx['reconcile_required']) || ($tx['amount_mode'] ?? '') === 'unverified_webhook') {
+        if (!empty($tx['reconcile_required']) || !empty($tx['admin_refunded_pending']) || ($tx['amount_mode'] ?? '') === 'unverified_webhook') {
             throw new \RuntimeException('Сначала сверьте платёж с Т-Банком и завершите сверку заказа.');
         }
         if (($tx['fiscal_receipt_json'] ?? null) === '') {

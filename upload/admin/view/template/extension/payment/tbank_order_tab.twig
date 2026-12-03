@@ -1,5 +1,8 @@
 {% if not fragment_only %}
 <style>
+  .tbank-closing-help { max-width: 38em; margin-top: 4px; white-space: normal; }
+  .tbank-closing-help summary { color: #245580; cursor: pointer; }
+
 
   .tbank-txm .modal-dialog { max-width: 660px; width: 94%; }
   .tbank-txm .modal-content { border: 1px solid #d9e0e7; border-radius: 10px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2); overflow: hidden; }
@@ -173,7 +176,14 @@
             </div>
             {% endif %}
             {% if tx.fiscal_summary %}
-            <div class="text-muted" style="font-size:11.5px; margin-top:2px;">{{ tx.fiscal_summary }}</div>
+            <div class="text-muted" style="font-size:11.5px; margin-top:2px;">{{ tx.fiscal_summary|e('html') }}</div>
+            {% endif %}
+            {% if tx.closing_help %}
+            <details class="tbank-closing-help">
+              <summary>Как оформить зачёт предоплаты</summary>
+              <div>{{ tx.closing_help|e('html') }}</div>
+              <a href="https://developer.tbank.ru/eacq/scenarios/fiscalization/" target="_blank" rel="noopener noreferrer">Условия Т-Банка</a>
+            </details>
             {% endif %}
           </td>
           <td>{{ tx.pan ?: '—' }}</td>
@@ -1409,7 +1419,13 @@
         $submit.removeClass('btn-success btn-info btn-primary').addClass('btn-danger')
           .prop('disabled', state.submitting || !isValid || retMarkCheck.hasExcess || retDeficitBlocked)
           .text('Оформить возврат — ' + fmtRub(totalKop));
-        $note.text('Метод Т-Банк: /v2/Cancel');
+        if (tx.open_prepayment && tx.status === 'PARTIAL_REFUNDED') {
+          $note.text('Если зачёт уже оформлен вне модуля, сверьтесь с кассой перед новым возвратом. В модуле сохранён чек предоплаты.');
+        } else if (tx.open_prepayment && totalKop > 0 && totalKop < maxKop) {
+          $note.text('После частичного возврата API Т-Банка не примет закрывающий чек. При передаче товара зачёт остатка оформляют через кассу.');
+        } else {
+          $note.text('Метод Т-Банк: /v2/Cancel');
+        }
       }
     }
 

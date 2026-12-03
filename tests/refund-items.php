@@ -63,7 +63,7 @@ final class RefundOrderFixture
             'config_store_id' => 0, 'config_currency' => 'RUB',
             'payment_tbank_terminal_key' => '12345DEMO', 'payment_tbank_secret_key' => 'fixture',
             'payment_tbank_environment' => 'production_tbank', 'payment_tbank_ssl_mode' => 'system',
-            'payment_tbank_fiscal_enabled' => $this->fiscal,
+            'payment_tbank_fiscal_enabled' => $this->fiscal, 'payment_tbank_closing_receipt_mode' => 'manual',
         ][$key] ?? null;
     }
     public function has($key) { return $this->get($key) !== null; }
@@ -86,7 +86,7 @@ final class RefundOrderFixture
         verifyRefund($this->locked, 'Refund balance updated outside payment lock');
         $this->transaction = array_replace($this->transaction, $values);
     }
-    public function getOrder($id) { return ['store_id' => 0, 'total' => 1040, 'email' => 'buyer@example.invalid']; }
+    public function getOrder($id) { return ['store_id' => 0, 'payment_code' => 'tbank', 'total' => 1040, 'email' => 'buyer@example.invalid']; }
     public function getOrderProductsWithTaxClass($id)
     {
         return [['order_product_id' => 89, 'product_id' => 1855, 'name' => 'Товар', 'quantity' => 1, 'price' => 550, 'total' => 550]];
@@ -153,6 +153,14 @@ try {
     $source = ['FfdVersion' => '1.2', 'Taxation' => 'osn', 'Items' => [$line, $shipping], 'Email' => 'old@example.invalid'];
     $fixture->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($source);
     verifyRefund(strpos($fixture->transaction['sale_refund_receipt'], 'old@example.invalid') === false, 'Snapshot contains customer contacts');
+    $partial = clone $fixture;
+    $partial->transaction['status'] = 'PARTIAL_REFUNDED';
+    $partial->transaction['refunded_amount'] = 49000;
+    $beforeCalls = count(RefundBankFixture::$requests);
+    $preview = refundRequest($partial, 'transactionItems', ['operation' => 'closing_receipt']);
+    $send = refundRequest($partial, 'transactionAction', ['action' => 'closing_receipt', 'mode' => 'full']);
+    verifyRefund(!$preview['success'] && !$send['Success'] && $preview['error'] === TbankReceiptBuilder::PARTIAL_REFUND_CLOSING_MESSAGE
+        && $send['error'] === $preview['error'] && $beforeCalls === count(RefundBankFixture::$requests), 'Stale closing form must stop before calling the bank');
     $fixture->fiscal = false; // The sale had a receipt; disabling the store setting later must not suppress a refund receipt.
     $initial = refundRequest($fixture, 'transactionItems');
     verifyRefund($initial['transaction']['refund_itemized'] && $initial['items'][1]['line_total_kop'] === 49000, 'Initial shipping is not available');
