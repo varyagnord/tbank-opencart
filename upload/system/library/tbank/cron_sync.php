@@ -224,11 +224,6 @@ if ($terminalKey === '' || $secretKey === '') {
     exit(0);
 }
 
-$httpTransport = trim((string)($settings['payment_tbank_http_transport'] ?? 'auto'));
-if (!in_array($httpTransport, ['auto', 'curl', 'stream'], true)) {
-    $httpTransport = 'auto';
-}
-
 $api = new TbankApi([
     'terminal_key'    => $terminalKey,
     'secret_key'      => $secretKey,
@@ -236,7 +231,6 @@ $api = new TbankApi([
     'custom_api_url'  => (string)($settings['payment_tbank_custom_api_url'] ?? ''),
     'ssl_mode'        => $sslMode,
     'custom_pem_path' => (string)($settings['payment_tbank_custom_pem_path'] ?? ''),
-    'http_transport'  => $httpTransport,
     'logging_enabled' => $loggingEnabled,
     'mask_sensitive'  => !isset($settings['payment_tbank_mask_sensitive']) || !empty($settings['payment_tbank_mask_sensitive']),
 ], $logCallback);

@@ -1,6 +1,6 @@
 <?php
 /**
- * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.6)
+ * T-Bank Acquiring API v2 Client for OpenCart 3.0.x (Security-Hardened v3.12.7)
  *
  * Safeguards & Capabilities:
  * - Modern endpoints: securepay.tinkoff.ru/v2, securepay.tbank.ru/v2, rest-api-test.tinkoff.ru/v2
@@ -16,7 +16,6 @@
 class TbankApi
 {
     public const ENDPOINT_PROD_TINKOFF = 'https://securepay.tinkoff.ru/v2/';
-    public const ENDPOINT_PROD_TBANK   = 'https://securepay.tbank.ru/v2/';
     public const ENDPOINT_TEST         = 'https://rest-api-test.tinkoff.ru/v2/';
 
     public const MINCIFRY_ROOT_PEM_URL = 'https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt';
@@ -48,9 +47,6 @@ class TbankApi
     /** @var string mincifry_bundle|system|custom_pem */
     private $sslMode;
 
-    /** @var string auto|curl|stream */
-    private $httpTransport;
-
     /** @var string */
     private $customPemPath;
 
@@ -75,8 +71,6 @@ class TbankApi
         $this->terminalKey    = trim((string)($options['terminal_key'] ?? ''));
         $this->secretKey      = trim((string)($options['secret_key'] ?? ''));
         $this->sslMode        = (string)($options['ssl_mode'] ?? 'mincifry_bundle');
-        $transport            = (string)($options['http_transport'] ?? 'auto');
-        $this->httpTransport  = in_array($transport, ['auto', 'curl', 'stream'], true) ? $transport : 'auto';
         $this->customPemPath  = trim((string)($options['custom_pem_path'] ?? ''));
         $this->loggingEnabled = !empty($options['logging_enabled']);
         $this->maskSensitive  = !isset($options['mask_sensitive']) || !empty($options['mask_sensitive']);
@@ -93,8 +87,6 @@ class TbankApi
     public function resolveBaseUrl(string $environment, string $customUrl = ''): string
     {
         switch ($environment) {
-            case 'production_tbank':
-                return self::ENDPOINT_PROD_TBANK;
             case 'test':
                 return self::ENDPOINT_TEST;
             case 'custom':
@@ -102,10 +94,13 @@ class TbankApi
                 if ($validated !== null) {
                     return rtrim($validated, '/') . '/';
                 }
-                return self::ENDPOINT_PROD_TINKOFF;
+                return '';
+            case '':
+            case 'production_tbank':
             case 'production_tinkoff':
-            default:
                 return self::ENDPOINT_PROD_TINKOFF;
+            default:
+                return '';
         }
     }
 
@@ -1131,7 +1126,7 @@ class TbankApi
             'operation_note'       => $operationNote,
             'endpoint'             => $this->baseUrl,
             'ssl_mode'             => $this->sslMode,
-            'http_transport'       => $meta['transport'] ?? $this->httpTransport,
+            'http_transport'       => $meta['transport'] ?? '',
             'ca_bundle_used'       => $meta['ca_bundle'] ?? 'system',
             'mincifry_ready'       => $certReady,
             'terminal_key_filled'  => trim($this->terminalKey) !== '',
@@ -1172,6 +1167,13 @@ class TbankApi
      */
     private function request(string $httpMethod, string $endpoint, array $payload, bool $sign, array &$meta = [], bool $isSslRetry = false): array
     {
+        if ($this->baseUrl === '' || (strcasecmp(substr($this->terminalKey, -4), 'DEMO') === 0
+            && strcasecmp(rtrim((string)parse_url($this->baseUrl, PHP_URL_HOST), '.'), 'rest-api-test.tinkoff.ru') === 0)) {
+            return ['Success' => false, 'ErrorCode' => 'GATEWAY_CONFIGURATION',
+                'Message' => 'Проверьте сохранённый адрес подключения или выберите стандартное подключение Т-Банка.',
+                '_transport_error' => true];
+        }
+
         if ($sign && !$isSslRetry) {
             $payload['Token'] = $this->generateToken($payload);
         }
@@ -1209,17 +1211,14 @@ class TbankApi
             }
         }
 
-        $useStream = ($this->httpTransport === 'stream')
-            || ($this->httpTransport === 'auto' && !function_exists('curl_init'));
-        if ($useStream) {
+        $ch = function_exists('curl_init') ? curl_init() : false;
+        if ($ch === false) {
             return $this->requestViaStream($httpMethod, $endpoint, $url, $payload, $caBundleUsed, $meta, $isSslRetry);
         }
 
-        $ch = curl_init();
-
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.6',
+            'User-Agent: OpenCart-TBank-Module/3.12.7',
         ];
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -1252,11 +1251,12 @@ class TbankApi
         $curlErrno   = curl_errno($ch);
         $curlError   = curl_error($ch);
         $httpCode    = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $sentBytes   = curl_getinfo($ch, CURLINFO_REQUEST_SIZE);
         $certInfo    = curl_getinfo($ch, CURLINFO_CERTINFO);
         unset($ch);
 
         // One-shot automatic SSL self-recovery if T-Bank rotated certs or local bundle became invalid
-        if (!$isSslRetry && $this->sslMode === 'mincifry_bundle' && in_array($curlErrno, [60, 77, 51, 35], true)) {
+        if (!$isSslRetry && $sentBytes === 0 && $this->sslMode === 'mincifry_bundle' && in_array($curlErrno, [60, 77, 51, 35], true)) {
             self::logCertEvent('WARNING', 'TLS_CERT_AUTO_RECOVERY', [
                 'endpoint'   => $endpoint,
                 'curl_errno' => $curlErrno,
@@ -1283,19 +1283,10 @@ class TbankApi
         ];
 
         if ($curlErrno !== 0 || $rawResponse === false) {
-            // Safe stream fallback: ONLY on pre-request/connect/TLS-init failures (never on timeout/mid-read
-            // errors like CURLE_OPERATION_TIMEDOUT=28, 52, 56 for mutating POSTs to avoid double charges/refunds).
-            $preRequestCurlErrors = [2, 3, 6, 7, 35, 51, 58, 59, 60, 77];
-            $isReadOnlyEndpoint   = (strtoupper($httpMethod) === 'GET')
-                || in_array($endpoint, ['GetState', 'GetCardList', 'GetQr', 'GetTinkoffPayLink', 'CheckOrder'], true);
-            $canFallbackToStream  = ($this->httpTransport === 'auto' && ini_get('allow_url_fopen'))
-                && ($isReadOnlyEndpoint || in_array($curlErrno, $preRequestCurlErrors, true));
-
-            if ($canFallbackToStream) {
-                $streamRes = $this->requestViaStream($httpMethod, $endpoint, $url, $payload, $caBundleUsed, $meta, $isSslRetry);
-                if (empty($streamRes['_transport_error'])) {
-                    return $streamRes;
-                }
+            // Retry writes only when cURL positively reports failure before sending any HTTP request.
+            $beforeSend = $sentBytes === 0 && in_array($curlErrno, [2, 5, 6, 7], true);
+            if (ini_get('allow_url_fopen') && ($beforeSend || self::isStatusLookup($httpMethod, $endpoint))) {
+                return $this->requestViaStream($httpMethod, $endpoint, $url, $payload, $caBundleUsed, $meta, $isSslRetry);
             }
 
             $result = [
@@ -1313,15 +1304,7 @@ class TbankApi
             return $result;
         }
 
-        $decoded = json_decode($rawResponse, true, 512, JSON_BIGINT_AS_STRING);
-        if (!is_array($decoded)) {
-            $decoded = [
-                'Success'   => false,
-                'ErrorCode' => 'INVALID_JSON',
-                'Message'   => 'Unexpected non-JSON response (HTTP ' . $httpCode . ')',
-                'Raw'       => substr($rawResponse, 0, 500),
-            ];
-        }
+        $decoded = self::decodeBankResponse((string)$rawResponse, $httpCode);
 
         $level = (!empty($decoded['Success']) || ($httpCode >= 200 && $httpCode < 300 && !isset($decoded['Success'])))
             ? 'INFO'
@@ -1335,6 +1318,14 @@ class TbankApi
         ]);
 
         return $decoded;
+    }
+
+    private static function isStatusLookup(string $method, string $endpoint): bool
+    {
+        if ($method === 'GET') {
+            return preg_match('#^TinkoffPay/terminals/[^/]+/status$#D', $endpoint) === 1;
+        }
+        return $method === 'POST' && in_array($endpoint, ['GetState', 'GetCardList', 'CheckOrder'], true);
     }
 
     private function requestViaStream(
@@ -1365,7 +1356,7 @@ class TbankApi
 
         $headers = [
             'Accept: application/json',
-            'User-Agent: OpenCart-TBank-Module/3.12.6',
+            'User-Agent: OpenCart-TBank-Module/3.12.7',
         ];
         $httpOpts = [
             'method'          => $httpMethod,
@@ -1380,6 +1371,8 @@ class TbankApi
         $httpOpts['header'] = implode("\r\n", $headers);
 
         $sslOpts = [
+            'crypto_method'    => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT
+                | (defined('STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT') ? STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT : 0),
             'verify_peer'      => true,
             'verify_peer_name' => true,
         ];
@@ -1419,7 +1412,7 @@ class TbankApi
 
         // Only auto-retry on explicit SSL/TLS certificate/handshake failure — never retry mutating POSTs on read timeouts or transient network drops
         $isStreamSslError = ($streamErr !== '' && (bool)preg_match('/(ssl|tls|certificate|verify|crypto|handshake|cafile)/i', $streamErr));
-        if ($rawResponse === false && !$isSslRetry && $isStreamSslError && $this->sslMode === 'mincifry_bundle') {
+        if ($rawResponse === false && !$isSslRetry && self::isStatusLookup($httpMethod, $endpoint) && $isStreamSslError && $this->sslMode === 'mincifry_bundle') {
             self::logCertEvent('WARNING', 'TLS_STREAM_AUTO_RECOVERY', [
                 'endpoint' => $endpoint,
                 'error'    => $streamErr,
@@ -1459,15 +1452,7 @@ class TbankApi
             return $result;
         }
 
-        $decoded = json_decode((string)$rawResponse, true, 512, JSON_BIGINT_AS_STRING);
-        if (!is_array($decoded)) {
-            $decoded = [
-                'Success'   => false,
-                'ErrorCode' => 'INVALID_JSON',
-                'Message'   => 'Unexpected non-JSON response (HTTP ' . $httpCode . ')',
-                'Raw'       => substr((string)$rawResponse, 0, 500),
-            ];
-        }
+        $decoded = self::decodeBankResponse((string)$rawResponse, $httpCode);
 
         $level = (!empty($decoded['Success']) || ($httpCode >= 200 && $httpCode < 300 && !isset($decoded['Success'])))
             ? 'INFO'
@@ -1479,6 +1464,22 @@ class TbankApi
             'response' => $decoded,
         ]);
 
+        return $decoded;
+    }
+
+    private static function decodeBankResponse(string $body, int $httpCode): array
+    {
+        $decoded = json_decode($body, true, 512, JSON_BIGINT_AS_STRING);
+        if (!is_array($decoded)) {
+            return ['Success' => false, 'ErrorCode' => 'INVALID_JSON',
+                'Message' => 'Unexpected non-JSON response (HTTP ' . $httpCode . ')', 'Raw' => substr($body, 0, 500)];
+        }
+        // A redirect or proxy/server failure cannot acknowledge a banking operation.
+        if (($httpCode >= 300 && $httpCode < 400) || $httpCode >= 500
+            || ($httpCode >= 400 && !empty($decoded['Success']))) {
+            return ['Success' => false, 'ErrorCode' => 'HTTP_' . $httpCode,
+                'Message' => 'Unexpected API response (HTTP ' . $httpCode . ')', '_transport_error' => true];
+        }
         return $decoded;
     }
 
@@ -1526,7 +1527,7 @@ class TbankApi
             curl_setopt($ch, CURLOPT_TIMEOUT, 15);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.6)');
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.7)');
             if (defined('CURL_HTTP_VERSION_1_1')) {
                 curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             }
@@ -1550,7 +1551,7 @@ class TbankApi
                 'http' => [
                     'method'  => 'GET',
                     'timeout' => 12,
-                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.6)\r\n",
+                    'header'  => "User-Agent: Mozilla/5.0 (compatible; OpenCart-TBank-Module/3.12.7)\r\n",
                 ],
                 'ssl' => [
                     'verify_peer'      => true,

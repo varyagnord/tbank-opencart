@@ -78,8 +78,11 @@ foreach ([
     [$dedicated, [$terminal => ' 54321demo '], false],
     [$production, [$env => 'custom', $url => 'https://REST-API-TEST.tinkoff.ru:443/v2/'], false],
     [$production, [$env => 'custom', $url => 'https://127.0.0.1/'], false],
-    [$production, [$env => 'custom', $url => 'https://securepay.tinkoff.ru/v2/rest-api-test.tinkoff.ru'], true],
-    [$production, [$env => 'production_tbank'], true],
+    [$production, [$env => 'custom', $url => 'https://securepay.tinkoff.ru/v2/rest-api-test.tinkoff.ru'], false],
+    [$production, [$env => 'production_tbank'], false],
+    [[$env => 'custom', $url => 'https://securepay.tinkoff.ru/v2/'], [$url => 'https://securepay.tbank.ru/v2/'], false],
+    [$dedicated, [$env => 'production_tinkoff'], true],
+    [$legacyDemo, [$env => 'production_tinkoff'], true],
     [$production, [], true],
     [$dedicated, [], true],
     [$dedicated, [$terminal => 'DEMO12345'], true],
@@ -91,7 +94,7 @@ foreach ([
         $controller->index();
         $reply = $controller->response->output;
         expectGateway($reply['ok'] === false && !empty($reply['configuration_error']), 'Connection test must stop at local validation');
-        $expectedText = isset($post[$url]) && strpos($post[$url], '127.0.0.1') !== false ? 'HTTPS' : 'securepay.tinkoff.ru';
+        $expectedText = 'securepay.tinkoff.ru';
         expectGateway(strpos($reply['configuration_error'], $expectedText) !== false, 'Missing gateway correction');
     }
 }

@@ -15,7 +15,7 @@ $methods = ['card', 'sbp_qr', 'tpay'];
 $contexts = [[], [
     'header'=>'<header>Магазин</header>', 'column_left'=>'<aside></aside>',
     'tbank_controller_version'=>'3.12.0', 'payment_tbank_fiscal_enabled'=>true,
-    'payment_tbank_environment'=>'test', 'legacy_test_gateway_saved'=>true,
+    'payment_tbank_environment'=>'test', 'saved_gateway'=>'test',
     'checkout_instruction'=>"первая строка & <условие>\nвторая", 'text_confirm'=>"Купить 🛒 ' \" < & /",
     'url_pay'=>'https://example.invalid/?p=1&x=2', 'csrf_token'=>'token', 'default_selected_card_id'=>5,
     'effective_flow_mode'=>'immediate', 'enable_card'=>true, 'enable_saved_cards'=>true,
@@ -33,6 +33,8 @@ $contexts = [[], [
 foreach ($methods as $channel) $contexts[] = array_merge($contexts[1], ['default_channel'=>$channel, 'tbank_referral_url'=>'https://example.invalid/']);
 $contexts[] = array_merge($contexts[1], ['effective_flow_mode'=>'deferred','deferred_reason'=>'stock_check',
     'stock_shortages'=>[['name'=>'Запчасть','quantity'=>2]], 'tx_page'=>0,'cards'=>[],'allow_pay_later'=>true]);
+$contexts[] = array_merge($contexts[1], ['saved_gateway'=>'custom','payment_tbank_environment'=>'custom']);
+$contexts[] = array_merge($contexts[1], ['saved_gateway'=>'production_tbank','payment_tbank_environment'=>'production_tbank']);
 $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($argv[2]));
 $count = 0;
 foreach ($iterator as $file) {
@@ -43,12 +45,18 @@ foreach ($iterator as $file) {
         $reference = $twig->render($name, $context);
         $native = nativeTemplate(substr($file->getPathname(), 0, -5) . '.tpl', $context);
         if ($name === 'tbank.twig' && strpos($file->getPathname(), '/admin/') !== false) {
-            $legacy = !empty($context['legacy_test_gateway_saved']);
-            $expected = $legacy ? 'test' : 'production_tinkoff';
-            if (!preg_match('/<select\b[^>]*\bid="input-tbank-environment"[^>]*>(.*?)<\/select>/s', $reference, $select)
-                || !preg_match('/<option value="' . $expected . '"\s+selected\b/', $select[1])
-                || (strpos($select[1], 'value="test"') !== false) !== $legacy) {
-                throw new RuntimeException("Unexpected gateway options or selection in context $i");
+            $saved = $context['saved_gateway'] ?? '';
+            $legacy = in_array($saved, ['test', 'custom'], true);
+            $found = preg_match('/<select\b[^>]*\bid="input-tbank-environment"[^>]*>(.*?)<\/select>/s', $reference, $select);
+            if ((bool)$found !== $legacy || ($legacy && (!preg_match('/<option value="' . $saved . '" selected/', $select[1])
+                || substr_count($select[1], '<option ') !== 2))
+                || strpos($reference, 'name="payment_tbank_custom_api_url"') !== false
+                || strpos($reference, 'name="payment_tbank_http_transport"') !== false
+                || strpos($reference, 'name="payment_tbank_bank_currency"') === false
+                || strpos($reference, 'id="btn-tbank-test-api"') === false
+                || strpos($reference, 'HTTPS-запрос · рекомендуется') === false
+                || strpos($reference, 'CLI-команда (рекомендуется)') !== false) {
+                throw new RuntimeException("Unexpected connection or Cron controls in context $i");
             }
         }
         if ($native !== $reference) {
@@ -69,5 +77,5 @@ foreach ($iterator as $file) {
         $count++;
     }
 }
-if ($count !== 24) throw new RuntimeException("Unexpected rendering count $count");
+if ($count !== 4 * count($contexts)) throw new RuntimeException("Unexpected rendering count $count");
 echo "$count byte-identical template renders\n";

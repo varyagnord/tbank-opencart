@@ -1,5 +1,10 @@
 <?php
 /** Exercises the refund controller and bank payloads with an in-process HTTPS fixture. */
+// The in-process HTTPS fixture must receive every request, including on hosts with cURL installed.
+if (function_exists('curl_init')) {
+    passthru(escapeshellarg(PHP_BINARY) . ' -d disable_functions=curl_init ' . escapeshellarg(__FILE__), $status);
+    exit($status);
+}
 define('DIR_SYSTEM', dirname(__DIR__) . '/upload/system/');
 define('DB_PREFIX', 'qa_');
 
@@ -58,7 +63,7 @@ final class RefundOrderFixture
             'config_store_id' => 0, 'config_currency' => 'RUB',
             'payment_tbank_terminal_key' => '12345DEMO', 'payment_tbank_secret_key' => 'fixture',
             'payment_tbank_environment' => 'production_tbank', 'payment_tbank_ssl_mode' => 'system',
-            'payment_tbank_http_transport' => 'stream', 'payment_tbank_fiscal_enabled' => $this->fiscal,
+            'payment_tbank_fiscal_enabled' => $this->fiscal,
         ][$key] ?? null;
     }
     public function has($key) { return $this->get($key) !== null; }

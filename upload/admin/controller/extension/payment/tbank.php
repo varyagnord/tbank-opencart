@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.6)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.7)
  * Route: extension/payment/tbank
  */
 
@@ -233,11 +233,10 @@ class ControllerExtensionPaymentTbank extends Controller
             $post['payment_tbank_success_text']         = trim((string)($post['payment_tbank_success_text'] ?? ''));
             $post['payment_tbank_fail_text']            = trim((string)($post['payment_tbank_fail_text'] ?? ''));
 
-            // Currency Mode & HTTP Transport
+            // Currency is merchant-configurable. The client always negotiates transport.
             $bankCurrPost = (string)($post['payment_tbank_bank_currency'] ?? 'RUB');
             $post['payment_tbank_bank_currency']  = in_array($bankCurrPost, ['RUB', 'store'], true) ? $bankCurrPost : 'RUB';
-            $httpTransPost = (string)($post['payment_tbank_http_transport'] ?? 'auto');
-            $post['payment_tbank_http_transport'] = in_array($httpTransPost, ['auto', 'curl', 'stream'], true) ? $httpTransPost : 'auto';
+            unset($post['payment_tbank_http_transport']);
 
             // Normalize receipt summary/shipping labels
             $post['payment_tbank_order_summary_name']    = trim((string)($post['payment_tbank_order_summary_name'] ?? ''));
@@ -396,8 +395,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['error_terminal_key']   = $this->error['terminal_key'] ?? '';
         $data['error_secret_key']     = $this->error['secret_key'] ?? '';
         $data['error_environment']    = $this->error['environment'] ?? '';
-        $data['legacy_test_gateway_saved'] = $getStoreCfg('payment_tbank_environment') === 'test';
-        $data['error_custom_api_url'] = $this->error['custom_api_url'] ?? '';
+        $data['saved_gateway'] = (string)$getStoreCfg('payment_tbank_environment');
         $data['error_custom_pem']     = $this->error['custom_pem_path'] ?? '';
         $data['error_email_company']  = $this->error['email_company'] ?? '';
         $data['success']              = $this->session->data['success'] ?? '';
@@ -430,7 +428,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.6';
+        $data['tbank_controller_version'] = '3.12.7';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -540,7 +538,6 @@ class ControllerExtensionPaymentTbank extends Controller
             'payment_tbank_custom_api_url'               => '',
             'payment_tbank_ssl_mode'                     => 'mincifry_bundle',
             'payment_tbank_custom_pem_path'              => '',
-            'payment_tbank_http_transport'               => 'auto',
             'payment_tbank_bank_currency'                => 'RUB',
             'payment_tbank_pay_type'                     => 'O',
             'payment_tbank_flow_mode'                    => 'immediate',
@@ -2502,12 +2499,19 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function gatewayErrors(int $storeId, array $post): array
     {
-        $env = (string)($post['payment_tbank_environment'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''));
+        $saved = (string)$this->getStoreSettingValue($storeId, 'payment_tbank_environment', '');
+        $env = (string)($post['payment_tbank_environment'] ?? $saved);
+        if ($env !== $saved && $env !== 'production_tinkoff') {
+            return ['environment' => 'Выберите стандартное подключение Т-Банка (securepay.tinkoff.ru).'];
+        }
+        $customUrl = (string)$this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', '');
+        if (isset($post['payment_tbank_custom_api_url']) && $post['payment_tbank_custom_api_url'] !== $customUrl) {
+            return ['environment' => 'Для новых подключений используется securepay.tinkoff.ru.'];
+        }
         $testGateway = $env === 'test';
         if ($env === 'custom') {
-            $customUrl = (string)($post['payment_tbank_custom_api_url'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''));
             if (TbankApi::validateHttpsEndpoint($customUrl) === null) {
-                return ['custom_api_url' => 'Укажите корректный публичный HTTPS URL (например, https://securepay.tbank.ru/v2/).'];
+                return ['environment' => 'Сохранённый адрес недоступен. Выберите стандартное подключение Т-Банка (securepay.tinkoff.ru).'];
             }
             $host = rtrim((string)parse_url(trim($customUrl), PHP_URL_HOST), '.');
             $testGateway = strcasecmp($host, (string)parse_url(TbankApi::ENDPOINT_TEST, PHP_URL_HOST)) === 0;
@@ -2543,6 +2547,8 @@ class ControllerExtensionPaymentTbank extends Controller
         $gatewayErrors = $this->gatewayErrors($storeId, $post);
         // An existing DEMO/stand mismatch must not prevent switching checkout off.
         if (isset($gatewayErrors['environment']) && (string)($post['payment_tbank_status'] ?? '') === '0'
+            && !isset($post['payment_tbank_custom_api_url'])
+            && (!isset($post['payment_tbank_environment']) || $post['payment_tbank_environment'] === $this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''))
             && isset($this->gatewayErrors($storeId, [])['environment'])) {
             unset($gatewayErrors['environment']);
         }
@@ -2858,10 +2864,9 @@ class ControllerExtensionPaymentTbank extends Controller
             'terminal_key'    => $terminal,
             'secret_key'      => $secret,
             'environment'     => $overrides['payment_tbank_environment'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''),
-            'custom_api_url'  => $overrides['payment_tbank_custom_api_url'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''),
+            'custom_api_url'  => $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''),
             'ssl_mode'        => $overrides['payment_tbank_ssl_mode'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_ssl_mode', ''),
             'custom_pem_path' => $overrides['payment_tbank_custom_pem_path'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_custom_pem_path', ''),
-            'http_transport'  => $overrides['payment_tbank_http_transport'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_http_transport', 'auto') ?: 'auto'),
             'logging_enabled' => (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_logging_enabled', false),
             'mask_sensitive'  => (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_mask_sensitive', true),
         ];

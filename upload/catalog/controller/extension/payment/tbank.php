@@ -4436,11 +4436,6 @@ class ControllerExtensionPaymentTbank extends Controller
         if ($sslMode === '') {
             $sslMode = 'mincifry_bundle';
         }
-        $httpTransport = trim((string)$this->getStoreSettingValue($storeId, 'payment_tbank_http_transport', ''));
-        if (!in_array($httpTransport, ['auto', 'curl', 'stream'], true)) {
-            $httpTransport = 'auto';
-        }
-
         return new TbankApi([
             'terminal_key'    => $terminal,
             'secret_key'      => $secret,
@@ -4448,7 +4443,6 @@ class ControllerExtensionPaymentTbank extends Controller
             'custom_api_url'  => $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''),
             'ssl_mode'        => $sslMode,
             'custom_pem_path' => $this->getStoreSettingValue($storeId, 'payment_tbank_custom_pem_path', ''),
-            'http_transport'  => $httpTransport,
             'logging_enabled' => (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_logging_enabled', false),
             'mask_sensitive'  => (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_mask_sensitive', true),
         ], function (string $level, string $method, array $context) {
