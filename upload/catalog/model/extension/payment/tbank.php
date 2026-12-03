@@ -6,7 +6,7 @@
 class ModelExtensionPaymentTbank extends Model
 {
     /** @var string Current DB schema migration version */
-    private const DB_SCHEMA_VERSION = '3.12.1';
+    private const DB_SCHEMA_VERSION = '3.12.2';
     /** @var bool */
     private $closingColChecked = false;
     /** @var bool */

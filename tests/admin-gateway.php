@@ -1,0 +1,131 @@
+<?php
+/** Run with php tests/admin-gateway.php. Uses the OpenCart 3 admin save and AJAX entry points. */
+define('DIR_SYSTEM', dirname(__DIR__) . '/upload/system/');
+define('HTTP_CATALOG', 'https://store.example/');
+define('DB_PREFIX', 'qa_');
+
+class Controller {
+    public $config, $db, $document, $language, $load, $model_extension_payment_tbank;
+    public $model_setting_setting, $model_setting_store, $request, $response, $session, $url, $user;
+}
+require DIR_SYSTEM . '../admin/controller/extension/payment/tbank.php';
+
+class GatewayRedirect extends RuntimeException {}
+
+class GatewayFixture {
+    public $stores;
+    public $output;
+    public function get($key) { return $this->stores[0][$key] ?? null; }
+    public function has($key) { return isset($this->stores[0][$key]); }
+    public function getSetting($code, $id) { return $this->stores[$id]; }
+    public function editSetting($code, $data, $id) { $this->stores[$id] = $data; }
+    public function getStores() { return [['store_id' => 1]]; }
+    public function escape($value) { return $value; }
+    public function query($sql) {
+        if (!preg_match("/WHERE `store_id` = '(\\d+)' AND `code` = 'payment_tbank'/", $sql, $match)) {
+            throw new RuntimeException('Unexpected settings query');
+        }
+        $rows = [];
+        foreach ($this->stores[(int)$match[1]] as $key => $value) {
+            $rows[] = ['key' => $key, 'value' => $value, 'serialized' => 0];
+        }
+        return (object)['rows' => $rows];
+    }
+    public function hasPermission($permission, $route) { return true; }
+    public function language($route) {}
+    public function model($route) {}
+    public function setTitle($title) {}
+    public function ensureEvents() {}
+    public function addHeader($header) {}
+    public function setOutput($output) { $this->output = json_decode($output, true); }
+    public function link($route, $args, $ssl) { return $route; }
+    public function redirect($url) { throw new GatewayRedirect($url); }
+}
+
+function expectGateway($condition, $case) {
+    if (!$condition) {
+        throw new RuntimeException($case);
+    }
+}
+
+function gatewayController($storeZero, $post, $storeId = 0, $child = []) {
+    $controller = new ControllerExtensionPaymentTbank();
+    $fixture = new GatewayFixture();
+    $fixture->stores = [0 => $storeZero, 1 => $child];
+    foreach (['config', 'db', 'document', 'language', 'load', 'model_extension_payment_tbank',
+              'model_setting_setting', 'model_setting_store', 'response', 'url', 'user'] as $name) {
+        $controller->$name = $fixture;
+    }
+    $controller->session = (object)['data' => ['user_token' => 'fixture']];
+    $controller->request = (object)['server' => ['REQUEST_METHOD' => 'POST'], 'get' => ['store_id' => $storeId], 'post' => $post];
+    return $controller;
+}
+
+$env = 'payment_tbank_environment';
+$url = 'payment_tbank_custom_api_url';
+$terminal = 'payment_tbank_terminal_key';
+$production = [$terminal => '12345DEMO', $env => 'production_tinkoff'];
+$dedicated = [$terminal => '12345', $env => 'test'];
+$legacyDemo = [$terminal => '12345DEMO', $env => 'test', 'payment_tbank_status' => 1, 'payment_tbank_secret_key' => 'fixture'];
+$validate = new ReflectionMethod(ControllerExtensionPaymentTbank::class, 'validate');
+if (PHP_VERSION_ID < 80100) {
+    $validate->setAccessible(true);
+}
+foreach ([
+    [$production, [$env => 'test'], false],
+    [$production, [$env => 'test', 'payment_tbank_status' => '0'], false],
+    [$legacyDemo, [$terminal => '12345DEMO', 'payment_tbank_status' => '1'], false],
+    [$dedicated, [$terminal => ' 54321demo '], false],
+    [$production, [$env => 'custom', $url => 'https://REST-API-TEST.tinkoff.ru:443/v2/'], false],
+    [$production, [$env => 'custom', $url => 'https://127.0.0.1/'], false],
+    [$production, [$env => 'custom', $url => 'https://securepay.tinkoff.ru/v2/rest-api-test.tinkoff.ru'], true],
+    [$production, [$env => 'production_tbank'], true],
+    [$production, [], true],
+    [$dedicated, [], true],
+    [$dedicated, [$terminal => 'DEMO12345'], true],
+] as list($saved, $post, $valid)) {
+    $controller = gatewayController($saved, $post);
+    expectGateway($validate->invoke($controller, 0) === $valid, 'Unexpected save validation result');
+    if (!$valid) {
+        $controller->request->get['tbank_ajax'] = 'test_connection';
+        $controller->index();
+        $reply = $controller->response->output;
+        expectGateway($reply['ok'] === false && !empty($reply['configuration_error']), 'Connection test must stop at local validation');
+        $expectedText = isset($post[$url]) && strpos($post[$url], '127.0.0.1') !== false ? 'HTTPS' : 'securepay.tinkoff.ru';
+        expectGateway(strpos($reply['configuration_error'], $expectedText) !== false, 'Missing gateway correction');
+    }
+}
+
+$controller = gatewayController($legacyDemo, ['payment_tbank_status' => '0']);
+$controller->request->get['tbank_ajax'] = 'test_connection';
+$controller->index();
+expectGateway(!empty($controller->response->output['configuration_error']), 'Disabling must not permit an outbound DEMO/stand test');
+unset($controller->request->get['tbank_ajax']);
+try {
+    $controller->index();
+    throw new RuntimeException('Expected redirect after disabling');
+} catch (GatewayRedirect $redirect) {}
+$disabled = $controller->model_setting_setting->stores[0];
+expectGateway($disabled['payment_tbank_status'] === '0' && $disabled[$env] === 'test' && $disabled[$terminal] === '12345DEMO',
+    'An existing DEMO/stand store must be able to disable checkout without switching gateways');
+
+// editSetting replaces one store's rows. A partial save keeps existing local choices
+// and leaves an inherited gateway unset so it still follows later parent changes.
+foreach ([
+    [$dedicated, [], 0],
+    [$production, $dedicated, 1],
+    [$dedicated, ['payment_tbank_status' => 0], 1],
+    [[$terminal => '12345', $env => 'custom', $url => 'https://securepay.tbank.ru/v2/'], [], 0],
+] as list($base, $child, $id)) {
+    $controller = gatewayController($base, [], $id, $child);
+    try {
+        $controller->index();
+        throw new RuntimeException('Expected redirect after save');
+    } catch (GatewayRedirect $redirect) {}
+    $before = $id ? $child : $base;
+    $after = $controller->model_setting_setting->stores[$id];
+    foreach ([$env, $url] as $key) {
+        expectGateway(($after[$key] ?? null) === ($before[$key] ?? null), 'Partial save changed local gateway selection');
+    }
+}
+echo "Admin gateway validation, connection diagnostics and partial saves passed.\n";

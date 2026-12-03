@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.12.1';
+    private const DB_SCHEMA_VERSION = '3.12.2';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;

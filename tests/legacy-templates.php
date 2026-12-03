@@ -15,6 +15,7 @@ $methods = ['card', 'sbp_qr', 'tpay'];
 $contexts = [[], [
     'header'=>'<header>Магазин</header>', 'column_left'=>'<aside></aside>',
     'tbank_controller_version'=>'3.12.0', 'payment_tbank_fiscal_enabled'=>true,
+    'payment_tbank_environment'=>'test', 'legacy_test_gateway_saved'=>true,
     'checkout_instruction'=>"первая строка & <условие>\nвторая", 'text_confirm'=>"Купить 🛒 ' \" < & /",
     'url_pay'=>'https://example.invalid/?p=1&x=2', 'csrf_token'=>'token', 'default_selected_card_id'=>5,
     'effective_flow_mode'=>'immediate', 'enable_card'=>true, 'enable_saved_cards'=>true,
@@ -41,6 +42,15 @@ foreach ($iterator as $file) {
     foreach ($contexts as $i=>$context) {
         $reference = $twig->render($name, $context);
         $native = nativeTemplate(substr($file->getPathname(), 0, -5) . '.tpl', $context);
+        if ($name === 'tbank.twig' && strpos($file->getPathname(), '/admin/') !== false) {
+            $legacy = !empty($context['legacy_test_gateway_saved']);
+            $expected = $legacy ? 'test' : 'production_tinkoff';
+            if (!preg_match('/<select\b[^>]*\bid="input-tbank-environment"[^>]*>(.*?)<\/select>/s', $reference, $select)
+                || !preg_match('/<option value="' . $expected . '"\s+selected\b/', $select[1])
+                || (strpos($select[1], 'value="test"') !== false) !== $legacy) {
+                throw new RuntimeException("Unexpected gateway options or selection in context $i");
+            }
+        }
         if ($native !== $reference) {
             for ($offset=0; $offset < min(strlen($native), strlen($reference)) && $native[$offset] === $reference[$offset]; $offset++) {}
             throw new RuntimeException("$name, context $i, offset $offset: " . json_encode([substr($reference,$offset,80),substr($native,$offset,80)], JSON_UNESCAPED_UNICODE));
