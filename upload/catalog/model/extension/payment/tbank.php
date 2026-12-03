@@ -6,7 +6,7 @@
 class ModelExtensionPaymentTbank extends Model
 {
     /** @var string Current DB schema migration version */
-    private const DB_SCHEMA_VERSION = '3.12.2';
+    private const DB_SCHEMA_VERSION = '3.12.3';
     /** @var bool */
     private $closingColChecked = false;
     /** @var bool */
@@ -350,12 +350,13 @@ class ModelExtensionPaymentTbank extends Model
         }
         $term = trim($terminalKey !== '' ? $terminalKey : (string)$this->config->get('payment_tbank_terminal_key'));
         $termEsc = $this->db->escape(substr($term, 0, 64));
+        $table = "`" . DB_PREFIX . "tbank_card`";
         $this->db->query(
-            "UPDATE `" . DB_PREFIX . "tbank_card` SET `is_default` = '0', `date_modified` = NOW() WHERE `customer_id` = '" . $customerId . "' AND `terminal_key` = '" . $termEsc . "'"
-        );
-        $this->db->query(
-            "UPDATE `" . DB_PREFIX . "tbank_card` SET `is_default` = '1', `date_modified` = NOW() " .
-            "WHERE `card_id` = '" . $cardId . "' AND `customer_id` = '" . $customerId . "' AND `terminal_key` = '" . $termEsc . "'"
+            "UPDATE " . $table . " card JOIN " . $table . " chosen " .
+            "ON chosen.`customer_id` = card.`customer_id` AND chosen.`terminal_key` = card.`terminal_key` " .
+            "SET card.`is_default` = (card.`card_id` = chosen.`card_id`), card.`date_modified` = NOW() " .
+            "WHERE card.`customer_id` = '" . $customerId . "' AND card.`terminal_key` = '" . $termEsc . "' " .
+            "AND chosen.`card_id` = '" . $cardId . "' AND chosen.`status` = 'A'"
         );
     }
 

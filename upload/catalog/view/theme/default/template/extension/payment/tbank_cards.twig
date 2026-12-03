@@ -19,7 +19,7 @@
         Здесь отображаются банковские карты, привязанные вами для быстрой оплаты заказов в 1 клик через Т-Банк. Полные реквизиты карт хранятся исключительно на защищённой стороне банка.
       </p>
 
-      <div id="tbank-cards-alert" style="display:none;margin-bottom:14px;"></div>
+      <div id="tbank-cards-alert" role="status" style="display:none;margin-bottom:14px;"></div>
 
       {% if cards %}
       <div class="list-group" id="tbank-cards-list">
@@ -34,13 +34,13 @@
             {% if card.is_expired %}
             <span class="label label-danger">Срок истёк</span>
             {% endif %}
-            {% if card.is_default and not card.is_expired %}
-            <span class="label label-success js-tbank-default-badge">Основная карта</span>
+            {% if not card.is_expired %}
+            <span class="label label-success js-tbank-default-badge" {% if not card.is_default %}style="display:none;"{% endif %}>Основная карта</span>
             {% endif %}
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
-            {% if not card.is_default and not card.is_expired %}
-            <button type="button" class="btn btn-default btn-sm js-tbank-set-default" data-card-id="{{ card.card_id }}">Сделать основной</button>
+            {% if not card.is_expired %}
+            <button type="button" class="btn btn-default btn-sm js-tbank-set-default" data-card-id="{{ card.card_id }}" {% if card.is_default %}style="display:none;"{% endif %}>Сделать основной</button>
             {% endif %}
             <button type="button" class="btn btn-danger btn-sm js-tbank-remove-card" data-card-id="{{ card.card_id }}">Отвязать карту</button>
           </div>
@@ -73,6 +73,8 @@
   var URL_REMOVE      = decodeOcUrl('{{ url_remove_card|e("js") }}');
   var URL_SET_DEFAULT = decodeOcUrl('{{ url_set_default_card|e("js") }}');
   var CSRF_TOKEN      = '{{ csrf_token|e("js") }}';
+  var $list = $('#tbank-cards-list');
+  var busy = false;
 
   function showCardAlert(type, message) {
     $('#tbank-cards-alert')
@@ -81,33 +83,51 @@
       .show();
   }
 
-  $(document).on('click', '.js-tbank-set-default', function() {
+  function setCardControlsBusy(value) {
+    busy = value;
+    $list.attr('aria-busy', value ? 'true' : 'false')
+      .find('.js-tbank-set-default, .js-tbank-remove-card').prop('disabled', value);
+  }
+
+  function renderDefaultCard(cardId) {
+    $list.find('.js-tbank-card-row').each(function() {
+      var $row = $(this);
+      var isDefault = Number($row.attr('data-card-id')) === cardId;
+      $row.find('.js-tbank-default-badge').toggle(isDefault);
+      $row.find('.js-tbank-set-default').toggle(!isDefault);
+    });
+  }
+
+  $list.on('click', '.js-tbank-set-default', function() {
     var $btn = $(this);
     var cardId = parseInt($btn.attr('data-card-id'), 10) || 0;
-    if (!cardId) return;
-    $btn.prop('disabled', true);
+    if (!cardId || busy) return;
+    setCardControlsBusy(true);
     $.ajax({
       url: URL_SET_DEFAULT,
       type: 'POST',
       dataType: 'json',
+      timeout: 15000,
       data: { card_id: cardId, csrf_token: CSRF_TOKEN }
     }).done(function(res) {
-      if (res && res.success) {
-        window.location.reload();
+      if (res && res.success && Number(res.default_card_id) === cardId) {
+        renderDefaultCard(cardId);
+        showCardAlert('success', 'Основная карта обновлена.');
       } else {
-        $btn.prop('disabled', false);
         showCardAlert('danger', (res && res.error) ? res.error : 'Не удалось обновить основную карту.');
       }
     }).fail(function() {
-      $btn.prop('disabled', false);
       showCardAlert('danger', 'Ошибка соединения с сервером.');
+    }).always(function() {
+      setCardControlsBusy(false);
+      if (!$btn.is(':visible')) $btn.closest('.js-tbank-card-row').find('.js-tbank-remove-card').focus();
     });
   });
 
-  $(document).on('click', '.js-tbank-remove-card', function() {
+  $list.on('click', '.js-tbank-remove-card', function() {
     var $btn = $(this);
     var cardId = parseInt($btn.attr('data-card-id'), 10) || 0;
-    if (!cardId) return;
+    if (!cardId || busy) return;
 
     if ($btn.attr('data-confirm') !== '1') {
       $btn.attr('data-confirm', '1').text('Подтвердить удаление?');
@@ -119,24 +139,20 @@
       return;
     }
 
-    $btn.prop('disabled', true).text('Удаление...');
+    setCardControlsBusy(true);
+    $btn.text('Удаление...');
     $.ajax({
       url: URL_REMOVE,
       type: 'POST',
       dataType: 'json',
+      timeout: 15000,
       data: { card_id: cardId, csrf_token: CSRF_TOKEN }
     }).done(function(res) {
       if (res && res.success) {
         $btn.closest('.js-tbank-card-row').remove();
         var promotedId = parseInt(res.new_default_card_id, 10) || 0;
         if (promotedId > 0) {
-          var $promotedRow = $('.js-tbank-card-row[data-card-id="' + promotedId + '"]');
-          if ($promotedRow.length) {
-            $promotedRow.find('.js-tbank-set-default').remove();
-            if (!$promotedRow.find('.js-tbank-default-badge').length) {
-              $promotedRow.children('div').first().append(' <span class="label label-success js-tbank-default-badge">Основная карта</span>');
-            }
-          }
+          renderDefaultCard(promotedId);
         }
         showCardAlert('success', 'Карта успешно отвязана.');
         if (!$('.js-tbank-card-row').length) {
@@ -144,12 +160,14 @@
           $('#tbank-cards-empty').show();
         }
       } else {
-        $btn.prop('disabled', false).removeAttr('data-confirm').text('Отвязать карту');
+        $btn.removeAttr('data-confirm').text('Отвязать карту');
         showCardAlert('danger', (res && res.error) ? res.error : 'Не удалось отвязать карту.');
       }
     }).fail(function() {
-      $btn.prop('disabled', false).removeAttr('data-confirm').text('Отвязать карту');
+      $btn.removeAttr('data-confirm').text('Отвязать карту');
       showCardAlert('danger', 'Ошибка соединения с сервером.');
+    }).always(function() {
+      setCardControlsBusy(false);
     });
   });
 })(jQuery);

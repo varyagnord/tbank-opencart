@@ -128,4 +128,29 @@ foreach ([
         expectGateway(($after[$key] ?? null) === ($before[$key] ?? null), 'Partial save changed local gateway selection');
     }
 }
+// Inline Apply persists the same canonical settings and keeps the password server-side.
+$secret = 'fixture&updated';
+$controller = gatewayController($production, [
+    'apply' => 'inline',
+    $terminal => ' 54321DEMO ',
+    $env => 'production_tinkoff',
+    'payment_tbank_secret_key' => $secret,
+    'payment_tbank_checkout_instruction' => '  Подсказка  ',
+]);
+$controller->index();
+$reply = $controller->response->output;
+expectGateway($reply['success'] && $reply['has_secret_saved'], 'Inline Apply did not acknowledge save');
+expectGateway($reply['settings'][$terminal] === '54321DEMO' && $reply['settings']['payment_tbank_checkout_instruction'] === 'Подсказка', 'Inline Apply did not return normalized fields');
+expectGateway(!array_key_exists('payment_tbank_secret_key', $reply['settings']) && strpos(json_encode($reply), $secret) === false, 'Inline Apply echoed the terminal password');
+expectGateway($controller->model_setting_setting->stores[0]['payment_tbank_secret_key'] === $secret, 'Inline Apply did not persist the new password');
+
+$controller = gatewayController($production, ['apply' => 'inline', $env => 'test']);
+$controller->index();
+expectGateway($controller->response->output['success'] === false && !empty($controller->response->output['errors']), 'Invalid inline settings do not report errors');
+expectGateway($controller->model_setting_setting->stores[0] === $production, 'Invalid inline settings changed the store');
+
+$controller = gatewayController($production, ['apply' => 'inline'], 9);
+$controller->index();
+expectGateway($controller->response->output['success'] === false && !empty($controller->response->output['errors']), 'Inline Apply did not report a deleted store');
+expectGateway($controller->model_setting_setting->stores[0] === $production, 'Inline Apply changed the default store after a missing store');
 echo "Admin gateway validation, connection diagnostics and partial saves passed.\n";

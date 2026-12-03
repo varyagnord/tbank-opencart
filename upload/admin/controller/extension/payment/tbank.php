@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.2)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.3)
  * Route: extension/payment/tbank
  */
 
@@ -36,6 +36,9 @@ class ControllerExtensionPaymentTbank extends Controller
                     return;
                 case 'tx_action':
                     $this->transactionAction();
+                    return;
+                case 'order_panel':
+                    $this->refreshOrderPanel();
                     return;
                 case 'send_pay_link':
                     $this->sendPayLink();
@@ -92,12 +95,18 @@ class ControllerExtensionPaymentTbank extends Controller
             // Keep default store only if store table is unavailable
         }
 
+        $applyInline = ($this->request->server['REQUEST_METHOD'] ?? '') === 'POST'
+            && ($this->request->post['apply'] ?? '') === 'inline';
         $requestedStore = $this->request->get['store_id'] ?? $this->request->post['store_id'] ?? '0';
         $validId = is_scalar($requestedStore) && ctype_digit((string)$requestedStore);
         $storeId = $validId ? (int)$requestedStore : 0;
         if (!$validId || !isset($validStoreIds[$storeId])) {
             if ($this->request->server['REQUEST_METHOD'] === 'POST') {
                 $this->response->addHeader('HTTP/1.1 400 Bad Request');
+                if ($applyInline) {
+                    $this->sendJson(['success' => false, 'errors' => ['Магазин не найден. Выберите действующую витрину.']]);
+                    return;
+                }
                 $this->response->addHeader('Content-Type: text/plain; charset=utf-8');
                 $this->response->setOutput('Магазин не найден. Откройте настройки заново и выберите действующую витрину.');
                 return;
@@ -132,6 +141,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $postedTerminal = trim((string)($post['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key')));
             $post['payment_tbank_terminal_key'] = $postedTerminal;
             $post['payment_tbank_secret_key'] = $settings->secretForTerminal($storeId, $postedTerminal, $submittedSecret);
+            $hasSavedSecret = $post['payment_tbank_secret_key'] !== '';
             // Keep a child that uses the default terminal linked to future password rotations.
             if ($storeId > 0 && $submittedSecret === '' && $settings->inheritsCredentials($storeId)
                 && $postedTerminal === (string)$this->getStoreSettingValue(0, 'payment_tbank_terminal_key', '')) {
@@ -329,14 +339,30 @@ class ControllerExtensionPaymentTbank extends Controller
 
             $this->model_setting_setting->editSetting('payment_tbank', $post, $storeId);
             $this->model_extension_payment_tbank->ensureEvents();
-            $this->session->data['success'] = $this->lang('text_success', 'Настройки модуля Т-Банк успешно сохранены!');
+            $message = $this->lang('text_success', 'Настройки модуля Т-Банк успешно сохранены!');
+            if ($applyInline) {
+                unset($post['payment_tbank_secret_key']);
+                $post['payment_tbank_terminal_key'] = $postedTerminal;
+                $post['payment_tbank_environment'] = $post['payment_tbank_environment'] ?? $getStoreCfg('payment_tbank_environment');
+                $this->sendJson([
+                    'success' => true,
+                    'message' => $message,
+                    'settings' => array_filter($post, static function ($key): bool {
+                        return strpos((string)$key, 'payment_tbank_') === 0;
+                    }, ARRAY_FILTER_USE_KEY),
+                    'has_secret_saved' => $hasSavedSecret,
+                ]);
+                return;
+            }
 
+            $this->session->data['success'] = $message;
             if ($isApplyAction) {
                 $this->response->redirect($this->url->link(
                     'extension/payment/tbank',
                     'user_token=' . $this->session->data['user_token'] . ($storeId > 0 ? '&store_id=' . $storeId : ''),
                     true
                 ));
+                return;
             }
 
             $this->response->redirect($this->url->link(
@@ -344,6 +370,12 @@ class ControllerExtensionPaymentTbank extends Controller
                 'user_token=' . $this->session->data['user_token'] . '&type=payment',
                 true
             ));
+            return;
+        }
+
+        if ($applyInline) {
+            $this->sendJson(['success' => false, 'errors' => array_values(array_filter($this->error))]);
+            return;
         }
 
         // Explicit UI labels with guaranteed Russian fallbacks (prevents blank tabs on partial/cached lang files)
@@ -398,7 +430,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.2';
+        $data['tbank_controller_version'] = '3.12.3';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -762,6 +794,9 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->model_extension_payment_tbank->ensureClosingReceiptColumn();
 
         $orderInfo       = $this->model_sale_order->getOrder($orderId);
+        if (!$orderInfo || ($orderInfo['payment_code'] ?? '') !== 'tbank') {
+            return '';
+        }
         $orderStoreId    = (int)($orderInfo['store_id'] ?? 0);
         $rawTransactions = $this->model_extension_payment_tbank->getTransactionsByOrderId($orderId);
         $canSendClosing  = $this->isClosingReceiptAllowed($orderStoreId);
@@ -837,6 +872,8 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $data = [
             'order_id'                 => $orderId,
+            'order_status_id'          => (int)($orderInfo['order_status_id'] ?? 0),
+            'fragment_only'            => !empty($args['fragment_only']),
             'transactions'             => $transactions,
             'is_order_paid'            => $isOrderPaid,
             'pay_link_url'             => $payLinkUrl,
@@ -847,6 +884,16 @@ class ControllerExtensionPaymentTbank extends Controller
             'pay_link_email_body'      => $payLinkEmailBody,
             'last_pay_link_sent'       => $lastPayLinkSent,
             'can_send_closing_receipt' => $canSendClosing,
+            'url_order_panel'          => $this->url->link(
+                'extension/payment/tbank',
+                'user_token=' . $this->session->data['user_token'] . '&tbank_ajax=order_panel',
+                true
+            ),
+            'url_order_history'        => $this->url->link(
+                'sale/order/history',
+                'user_token=' . $this->session->data['user_token'] . '&order_id=' . $orderId,
+                true
+            ),
             'url_tx_items'             => $this->url->link(
                 'extension/payment/tbank',
                 'user_token=' . $this->session->data['user_token'] . '&tbank_ajax=tx_items',
@@ -865,6 +912,24 @@ class ControllerExtensionPaymentTbank extends Controller
         ];
 
         return $this->load->view('extension/payment/tbank_order_tab', $data);
+    }
+
+    public function refreshOrderPanel(): void
+    {
+        if (!$this->requirePostAndPermission()) {
+            return;
+        }
+        if (!$this->user->hasPermission('access', 'sale/order')) {
+            $this->response->addHeader($this->request->server['SERVER_PROTOCOL'] . ' 403 Forbidden');
+            $this->sendJson(['success' => false, 'error' => 'Недостаточно прав для просмотра заказа.']);
+            return;
+        }
+
+        $orderId = (int)($this->request->post['order_id'] ?? 0);
+        $html = $this->orderTab(['order_id' => $orderId, 'fragment_only' => true]);
+        $this->sendJson($html !== ''
+            ? ['success' => true, 'html' => $html]
+            : ['success' => false, 'error' => 'Заказ Т-Банка недоступен.']);
     }
 
     /**
@@ -2290,14 +2355,16 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->model_extension_payment_tbank->clearLogs();
 
         $logFile = DIR_LOGS . 'tbank_acquiring.log';
-        if (is_file($logFile)) {
-            @file_put_contents($logFile, '');
-        }
-        if (is_file($logFile . '.1')) {
-            @unlink($logFile . '.1');
-        }
-
-        $this->sendJson(['success' => true]);
+        $clearedFile = !is_file($logFile) || @file_put_contents($logFile, '', LOCK_EX) !== false;
+        $clearedRotation = !is_file($logFile . '.1') || @unlink($logFile . '.1');
+        $success = $clearedFile && $clearedRotation;
+        $this->sendJson([
+            'success' => $success,
+            'error' => $success ? '' : 'Записи в базе очищены. Не удалось очистить один из файлов журнала.',
+            'logs' => array_map(static function (array $row): array {
+                return array_intersect_key($row, array_flip(['date_added', 'level', 'method', 'payload']));
+            }, $this->model_extension_payment_tbank->getLogs(60)),
+        ]);
     }
 
     public function install(): void

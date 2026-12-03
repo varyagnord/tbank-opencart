@@ -5,7 +5,8 @@ declare(strict_types=1);
  * Run with PHP CLI and mysqli against a test database, for example:
  * OC3_ROOT=/path/to/opencart/upload TBANK_TEST_DATABASE=opencart_test TBANK_TEST_USER=test php tests/payment-attempts.php
  * Optional connection settings: TBANK_TEST_HOST, TBANK_TEST_PORT and TBANK_TEST_PASSWORD.
- * All tables are temporary for the lifetime of this connection. No bank credentials are used.
+ * The test uses isolated table names and cleans up the card table after its self-join tests.
+ * No bank credentials are used.
  */
 if (PHP_SAPI !== 'cli') {
     exit(1);
@@ -78,6 +79,29 @@ $nextRequest->updateTransaction('2001', ['status' => 'REJECTED']);
 $nextRequest->markOrderSyncCompleted('2001', 'REJECTED', 0, 0);
 verify($nextRequest->getBlockingUnsettledTransaction(20) === null, 'A verified decline releases the order for another attempt');
 verify($nextRequest->getOpenCheckoutAttempts(20) === [], 'A verified decline closes the previous checkout attempt');
+
+$cardTable = DB_PREFIX . 'tbank_card';
+$db->query("CREATE TABLE `$cardTable` (
+    card_id INT PRIMARY KEY, customer_id INT NOT NULL, terminal_key VARCHAR(64) NOT NULL,
+    is_default TINYINT NOT NULL, status CHAR(1) NOT NULL, date_modified DATETIME
+)");
+try {
+    $db->query("INSERT INTO `$cardTable` VALUES
+        (1, 10, 'first', 1, 'A', NOW()), (2, 10, 'first', 0, 'A', NOW()),
+        (3, 10, 'first', 0, 'D', NOW()), (4, 10, 'second', 1, 'A', NOW()),
+        (5, 20, 'first', 1, 'A', NOW())");
+    $model->setDefaultCustomerCard(2, 10, 'first');
+    verify(array_map('intval', array_column($model->getCustomerCards(10, 'first'), 'is_default')) === [1, 0]
+        && (int)$model->getCustomerCards(10, 'first')[0]['card_id'] === 2, 'The same statement changes both default flags');
+    $model->setDefaultCustomerCard(3, 10, 'first');
+    $model->setDefaultCustomerCard(99, 10, 'first');
+    verify((int)$model->getCustomerCards(10, 'first')[0]['card_id'] === 2
+        && (int)$model->getCustomerCards(10, 'first')[0]['is_default'] === 1, 'An inactive or missing card leaves the current default in place');
+    verify((int)$model->getCustomerCards(10, 'second')[0]['is_default'] === 1
+        && (int)$model->getCustomerCards(20, 'first')[0]['is_default'] === 1, 'Other customers and terminals keep their default cards');
+} finally {
+    $db->query("DROP TABLE `$cardTable`");
+}
 
 require_once dirname(__DIR__) . '/upload/catalog/controller/extension/payment/tbank.php';
 $registry->set('model_extension_payment_tbank', $model);

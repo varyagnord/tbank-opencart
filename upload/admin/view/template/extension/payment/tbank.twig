@@ -694,11 +694,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.2' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.3' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.2), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.3), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -867,7 +867,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.2') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.3') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -974,7 +974,7 @@
                     </div>
                     <input type="hidden" name="payment_tbank_cron_token" value="{{ payment_tbank_cron_token }}" />
                     <p class="help-block" style="margin-bottom:0;">
-                      Выполняет полную логику OpenCart (события, письма клиенту, остатки, авто-списание). Пример для Crontab: <code>*/10 * * * * curl -fsS "{{ cron_url }}" &gt; /dev/null 2&gt;&amp;1</code>
+                      Выполняет полную логику OpenCart (события, письма клиенту, остатки, авто-списание). Пример для Crontab: <code id="tbank-cron-example">*/10 * * * * curl -fsS "{{ cron_url }}" &gt; /dev/null 2&gt;&amp;1</code>
                     </p>
                   </div>
 
@@ -1969,7 +1969,7 @@
               <div class="table-responsive">
                 <table class="table table-striped table-condensed">
                   <thead><tr><th>Время</th><th>Уровень</th><th>Метод</th><th>Данные</th></tr></thead>
-                  <tbody>
+                  <tbody id="tbank-log-rows">
                     {% if recent_logs %}
                       {% for log in recent_logs %}
                       <tr>
@@ -2222,11 +2222,45 @@
       $('.tbank-admin-nav a[href="' + wanted + '"]').tab('show');
     }
 
+    var $form = $('#form-payment-tbank');
+    var applying = false;
     $('#btn-tbank-apply').on('click', function() {
-      $('#input-tbank-apply').val('1');
-      $('#form-payment-tbank').trigger('submit');
+      if (applying || ($form[0].reportValidity && !$form[0].reportValidity())) return;
+      var $button = $(this);
+      var payload = $form.serializeArray().filter(function(field) { return field.name !== 'apply'; });
+      payload.push({name: 'apply', value: 'inline'});
+      var $locked = $form.find(':input:enabled').add('#input-tbank-store-switch')
+        .add('[form="form-payment-tbank"]:enabled').add($button);
+      applying = true;
+      $form.attr('aria-busy', 'true');
+      $locked.prop('disabled', true);
+      $.ajax({
+        url: $form.attr('action'),
+        type: 'POST',
+        data: payload,
+        dataType: 'json',
+        timeout: 25000
+      }).always(function() {
+        applying = false;
+        $locked.prop('disabled', false);
+        $form.removeAttr('aria-busy');
+        $button.focus();
+      }).done(function(res) {
+        if (!res || !res.success || !res.settings) {
+          reportApplyError(res);
+          return;
+        }
+        applySavedSettings($form, res);
+        showToast('success', 'Настройки применены', res.message || '');
+      }).fail(function(xhr, textStatus, errorThrown) {
+        reportApplyError(xhr.responseJSON, describeAjaxFailure(xhr, textStatus, errorThrown));
+      });
     });
-    $('#form-payment-tbank').on('submit', function() {
+    $form.on('submit', function(e) {
+      if (applying) {
+        e.preventDefault();
+        return;
+      }
       var $active = $('.tbank-admin-nav li.active a[data-toggle="tab"]');
       if ($active.length) {
         try { sessionStorage.setItem(TAB_KEY, String($active.attr('href') || '')); } catch (err4) {}
@@ -2239,6 +2273,56 @@
       window.location.href = URL_STORE_SWITCH_BASE + (nextStore !== '0' ? (sep + 'store_id=' + encodeURIComponent(nextStore)) : '');
     });
   })();
+
+  function reportApplyError(res, fallback) {
+    var errors = res && Array.isArray(res.errors) ? res.errors : [];
+    showToast('danger', 'Настройки не применены', errors.join(' ') || fallback || 'Сервер не подтвердил сохранение настроек.');
+  }
+
+  function applySavedSettings($form, res) {
+    var saved = res.settings;
+    $form.find(':input[name]').not('button, :password, :file').each(function() {
+      var name = this.name;
+      var match = name.match(/^([^\[]+)\[([^\]]*)\]$/);
+      var key = match ? match[1] : name;
+      if (!Object.prototype.hasOwnProperty.call(saved, key)) return;
+      var value = saved[key];
+      if (match && match[2]) value = value && value[match[2]];
+      if (this.type === 'checkbox' || this.type === 'radio') {
+        this.checked = Array.isArray(value)
+          ? $.inArray(this.value, $.map(value, function(item) { return String(item); })) !== -1
+          : this.value === String(value);
+      } else {
+        var $field = $(this);
+        var next = String(value == null ? '' : value);
+        if (this.tagName !== 'SELECT' || $field.find('option').filter(function() { return this.value === next; }).length) {
+          $field.val(next);
+        }
+      }
+    });
+
+    $form.find('input[name="payment_tbank_secret_key"]').val('').attr(
+      'placeholder', res.has_secret_saved ? '•••••••• (сохранён, оставьте пустым)' : ''
+    );
+    if (saved.payment_tbank_environment && saved.payment_tbank_environment !== 'test') {
+      $('#input-tbank-environment option[value="test"]').remove();
+    }
+    if (saved.payment_tbank_cron_token) {
+      var $cron = $('#input-tbank-cron-url');
+      var url = String($cron.val() || '').replace(/([?&]key=)[^&]*/, function(_, prefix) {
+        return prefix + encodeURIComponent(saved.payment_tbank_cron_token);
+      });
+      $cron.val(url);
+      $('#tbank-cron-example').text('*/10 * * * * curl -fsS "' + url + '" > /dev/null 2>&1');
+    }
+    $('#tbank-environment-error').remove();
+    $('#input-tbank-terminal-key, #input-tbank-environment, #input-tbank-ssl-mode').trigger('change');
+    syncFiscalFieldsState();
+    syncPayTypeFieldsState();
+    syncChannelsAndLimitsWarnings();
+    syncFlowModeState();
+    syncAmountAndFeeState();
+  }
 
   function showToast(type, title, detail) {
     var $stack = $('#tbank-toast-stack');
@@ -2749,7 +2833,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.2') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.3') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -2916,6 +3000,8 @@
   var activeTxTotalPages = {{ tx_total_pages|default(1) }};
   var txSearchTimer = null;
   var txReqSeq = 0;
+  var txListReady = true;
+  var txActionBusy = false;
 
   function formatRubKop(kop) {
     var val = ((parseInt(kop, 10) || 0) / 100).toFixed(2);
@@ -2998,7 +3084,16 @@
     var seq = ++txReqSeq;
     var targetPage = Math.max(1, parseInt(pageNum, 10) || 1);
     var query = String($('#input-tbank-tx-search').val() || '').trim();
+    txListReady = false;
+    $('#tbank-tx-tbody').attr('aria-busy', 'true').find('.js-tbank-action').prop('disabled', true);
     $('#tbank-tx-visible-count').text('Загрузка...');
+    function showTxListError(message) {
+      $('#tbank-tx-tbody').removeAttr('aria-busy');
+      $('#tbank-tx-visible-count').empty().append($('<button/>', {
+        type: 'button', 'class': 'btn btn-default btn-xs'
+      }).text('Обновить транзакции').on('click', function() { loadTransactionsServer(targetPage); }));
+      showToast('danger', 'Ошибка загрузки транзакций', message);
+    }
     $.ajax({
       url: URL_TX_LIST,
       type: 'POST',
@@ -3013,14 +3108,16 @@
       }
     }).done(function(res) {
       if (seq !== txReqSeq) return;
-      if (!res || !res.success) {
-        showToast('danger', 'Ошибка загрузки транзакций', (res && res.error) ? res.error : 'Не удалось получить список.');
+      if (!res || !res.success || !Array.isArray(res.transactions)) {
+        showTxListError((res && res.error) || 'Не удалось получить список.');
         return;
       }
       activeTxPage = Number(res.page || 1);
       activeTxTotalPages = Number(res.total_pages || 1);
       var rows = res.transactions || [];
       renderTransactionsRows(rows, !!res.can_send_closing_receipt);
+      $('#tbank-tx-tbody').removeAttr('aria-busy');
+      txListReady = true;
       $('#tbank-tx-visible-count').text('Показано: ' + rows.length + ' из ' + Number(res.total || 0));
       $('#tbank-tx-page-info').text('Страница ' + activeTxPage + ' из ' + activeTxTotalPages);
       var $prev = $('#tbank-tx-pager-btns .js-tbank-tx-page').eq(0);
@@ -3029,7 +3126,7 @@
       $next.attr('data-page', Math.min(activeTxTotalPages, activeTxPage + 1)).prop('disabled', activeTxPage >= activeTxTotalPages);
     }).fail(function(xhr, textStatus, errorThrown) {
       if (seq !== txReqSeq) return;
-      showToast('danger', 'Ошибка загрузки транзакций', describeAjaxFailure(xhr, textStatus, errorThrown));
+      showTxListError(describeAjaxFailure(xhr, textStatus, errorThrown));
     });
   }
 
@@ -4280,7 +4377,10 @@
       updateReconcileSummary();
     }
 
+    var txDetailsSequence = 0;
+
     function openTxModal(action, paymentId) {
+      var requestSequence = ++txDetailsSequence;
       state.action = action;
       state.paymentId = paymentId;
       state.mode = 'full';
@@ -4319,6 +4419,7 @@
         dataType: 'json',
         timeout: 20000
       }).done(function(res) {
+        if (requestSequence !== txDetailsSequence) return;
         if (!res || !res.success || !res.transaction) {
           $('#' + MID + '-loading').hide();
           $('#' + MID + '-content').show();
@@ -4449,6 +4550,7 @@
         renderItemsTable();
         setMode((closingNeedsItems || cancelNeedsItemsOnly) ? 'items' : 'full');
       }).fail(function(xhr, textStatus, errorThrown) {
+        if (requestSequence !== txDetailsSequence) return;
         $('#' + MID + '-loading').hide();
         $('#' + MID + '-content').show();
         $('#' + MID + '-modes, #' + MID + '-pane-full, #' + MID + '-pane-items, #' + MID + '-pane-custom, #' + MID + '-pane-marking-view, #' + MID + '-summary, #' + MID + '-callout').hide();
@@ -4571,6 +4673,8 @@
         payload.amount_rub = String($('#' + MID + '-custom-rub').val() || '').trim();
       }
 
+      if (txActionBusy || !txListReady) return;
+      txActionBusy = true;
       state.submitting = true;
       var $btn = $(this).prop('disabled', true).text('Выполняется...');
 
@@ -4581,28 +4685,30 @@
         dataType: 'json',
         timeout: 25000
       }).done(function(res) {
+        txActionBusy = false;
         state.submitting = false;
         if (res && res.Success) {
           $modal.modal('hide');
-          showToast('success', 'Операция выполнена', 'Таблица транзакций обновляется...');
-          setTimeout(function() { loadTransactionsServer(activeTxPage); }, 450);
+          showToast('success', 'Операция выполнена', '');
+          loadTransactionsServer(activeTxPage);
         } else {
           var err = (res && (res.Message || res.error)) ? (res.Message || res.error) : 'Не удалось выполнить операцию.';
           showModalError(err);
           updateSummary();
         }
       }).fail(function(xhr, textStatus, errorThrown) {
+        txActionBusy = false;
         state.submitting = false;
-        var code = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : (textStatus || 'network error');
-        var errMsg = 'Ошибка запроса Т-Банк (' + code + (errorThrown ? ': ' + errorThrown : '') + ').';
-        showModalError(errMsg);
-        updateSummary();
+        $modal.modal('hide');
+        showToast('warning', 'Ответ на операцию не получен', 'Перед повтором сверьте статус платежа.');
+        loadTransactionsServer(activeTxPage);
       });
     });
 
     $(document).off('click.' + MID, '.js-tbank-action').on('click.' + MID, '.js-tbank-action', function() {
+      if (txActionBusy || !txListReady) return;
       var action = $(this).data('action');
-      var paymentId = String($(this).data('payment-id') || '');
+      var paymentId = String($(this).attr('data-payment-id') || '');
       if (action === 'sync' || action === 'resolve_closing_receipt') {
         var requestData = { action: action, payment_id: paymentId };
         if (action === 'resolve_closing_receipt') {
@@ -4620,6 +4726,7 @@
           requestData.receipt_outcome = $review.attr('data-outcome');
         }
         var $btn = $(this).prop('disabled', true);
+        txActionBusy = true;
         $.ajax({
           url: URL_TX_ACTION,
           type: 'POST',
@@ -4627,19 +4734,19 @@
           dataType: 'json',
           timeout: 20000
         }).done(function(res) {
+          txActionBusy = false;
           $btn.prop('disabled', false);
           if (res && res.Success) {
-            showToast('success', 'Операция выполнена', 'Таблица транзакций обновляется...');
-            setTimeout(function() { loadTransactionsServer(activeTxPage); }, 450);
+            showToast('success', 'Операция выполнена', '');
+            loadTransactionsServer(activeTxPage);
           } else {
             var err = (res && (res.Message || res.error)) ? (res.Message || res.error) : 'Не удалось сверить статус.';
             showToast('danger', 'Ошибка Т-Банк API', err);
           }
-        }).fail(function(xhr, textStatus, errorThrown) {
-          $btn.prop('disabled', false);
-          var code = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : (textStatus || 'network error');
-          var err = 'Ошибка запроса Т-Банк (' + code + (errorThrown ? ': ' + errorThrown : '') + ').';
-          showToast('danger', 'Ошибка Т-Банк API', err);
+        }).fail(function() {
+          txActionBusy = false;
+          showToast('warning', 'Ответ на операцию не получен', 'Перед повтором сверьте статус платежа.');
+          loadTransactionsServer(activeTxPage);
         });
         return;
       }
@@ -4650,6 +4757,24 @@
 
   // Clear logs (inline 2-step confirmation — zero window.confirm)
   var clearLogsTimer = null;
+  function renderLogs(logs) {
+    var $rows = $('#tbank-log-rows').empty();
+    if (!logs.length) {
+      $rows.append($('<tr/>').append($('<td/>', {
+        colspan: 4, 'class': 'text-center text-muted', style: 'padding:20px;'
+      }).text('Журнал отладки пуст.')));
+      return;
+    }
+    $.each(logs, function(_, log) {
+      $rows.append($('<tr/>').append(
+        $('<td/>', {'class': 'tbank-mono', style: 'white-space:nowrap;'}).text(log.date_added || ''),
+        $('<td/>').append($('<strong/>').text(log.level || '')),
+        $('<td/>').append($('<code/>', {'class': 'tbank-mono'}).text(log.method || '')),
+        $('<td/>').append($('<pre/>', {style: 'max-height:110px;overflow:auto;margin:0;font-size:11px;'}).text(log.payload || ''))
+      ));
+    });
+  }
+
   $('#btn-tbank-clear-logs').on('click', function() {
     var $btn = $(this);
     if (!$btn.data('tbank-armed')) {
@@ -4671,12 +4796,20 @@
       data: {},
       dataType: 'json',
       timeout: 15000
-    }).done(function() {
-      location.reload();
+    }).done(function(res) {
+      if (res && Array.isArray(res.logs)) {
+        renderLogs(res.logs);
+      }
+      if (res && res.success) {
+        showToast('success', 'Журнал очищен', '');
+      } else {
+        showToast('danger', 'Не удалось очистить журнал', (res && res.error) || 'Сервер не подтвердил очистку.');
+      }
     }).fail(function(xhr, textStatus, errorThrown) {
+      showToast('danger', 'Не удалось очистить журнал', describeAjaxFailure(xhr, textStatus, errorThrown));
+    }).always(function() {
       $btn.prop('disabled', false).removeClass('btn-danger').addClass('btn-default')
         .html($btn.data('tbank-orig-html') || 'Очистить журнал');
-      showToast('danger', 'Не удалось очистить журнал', describeAjaxFailure(xhr, textStatus, errorThrown));
     });
   });
 

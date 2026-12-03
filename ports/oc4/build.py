@@ -18,7 +18,7 @@ def replace_once(text, old, new):
 
 def routes(text):
     text = re.sub(r"extension/payment/tbank/([a-zA-Z]+)", ROUTE + r".\1", text)
-    return text.replace('extension/payment/tbank', ROUTE).replace('sale/order/info', 'sale/order.info').replace('account/order/info', 'account/order.info')
+    return text.replace('extension/payment/tbank', ROUTE).replace('sale/order/info', 'sale/order.info').replace('sale/order/history', 'sale/order.history').replace('account/order/info', 'account/order.info')
 
 
 def convert_mvc(text, side, layer):

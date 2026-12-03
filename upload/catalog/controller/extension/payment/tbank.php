@@ -2781,8 +2781,16 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
 
+        if (self::isCardExpired((string)($card['exp_date'] ?? ''))) {
+            $this->sendJson(['success' => false, 'error' => 'Срок действия карты истёк. Выберите другую карту.']);
+            return;
+        }
+
         $this->model_extension_payment_tbank->setDefaultCustomerCard($cardId, $customerId, $activeTerminal);
-        $this->sendJson(['success' => true]);
+        $updated = $this->model_extension_payment_tbank->getCustomerCard($cardId, $customerId, $activeTerminal);
+        $this->sendJson(!empty($updated['is_default'])
+            ? ['success' => true, 'default_card_id' => $cardId]
+            : ['success' => false, 'error' => 'Выбор карты изменился. Проверьте список карт и повторите.']);
     }
 
     /**

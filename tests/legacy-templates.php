@@ -55,6 +55,17 @@ foreach ($iterator as $file) {
             for ($offset=0; $offset < min(strlen($native), strlen($reference)) && $native[$offset] === $reference[$offset]; $offset++) {}
             throw new RuntimeException("$name, context $i, offset $offset: " . json_encode([substr($reference,$offset,80),substr($native,$offset,80)], JSON_UNESCAPED_UNICODE));
         }
+        if ($name === 'tbank_order_tab.twig' && $i === 1) {
+            $context['fragment_only'] = true;
+            $context['order_id'] = 42;
+            $context['order_status_id'] = 17;
+            $fragment = $twig->render($name, $context);
+            if ($fragment !== nativeTemplate(substr($file->getPathname(), 0, -5) . '.tpl', $context)
+                || !preg_match('/^\s*<div id="tbank-order-panel" data-order-id="42" data-order-status="17"/', $fragment)
+                || preg_match('/<(script|style)\b|id="tbank-order-tx-modal"/', $fragment)) {
+                throw new RuntimeException('Unexpected AJAX order panel fragment');
+            }
+        }
         $count++;
     }
 }

@@ -1,3 +1,4 @@
+{% if not fragment_only %}
 <style>
 
   .tbank-txm .modal-dialog { max-width: 660px; width: 94%; }
@@ -85,6 +86,9 @@
 .tbank-paylink-title { font-weight: 700; font-size: 13.5px; color: #111317; }
 </style>
 
+<div id="tbank-order-tab-alert" aria-live="polite" style="margin-bottom:8px;"></div>
+{% endif %}
+<div id="tbank-order-panel" data-order-id="{{ order_id }}" data-order-status="{{ order_status_id }}" tabindex="-1">
 {% if not is_order_paid and pay_link_url %}
 <div class="tbank-paylink-card" id="tbank-paylink-card">
   <div class="tbank-paylink-head">
@@ -203,7 +207,6 @@
       {% endif %}
     </tbody>
   </table>
-  <div id="tbank-order-tab-alert" style="margin-top:8px;"></div>
 </div>
 
 {% if not is_order_paid and pay_link_url %}
@@ -239,8 +242,9 @@
   </div>
 </div>
 {% endif %}
+</div>
 
-
+{% if not fragment_only %}
 <div class="modal fade tbank-txm" id="tbank-order-tx-modal" tabindex="-1" role="dialog" aria-labelledby="tbank-order-tx-modal-title">
   <div class="modal-dialog" role="document">
     <div class="modal-content">
@@ -345,15 +349,93 @@
   }
   var URL_ORDER_TX_ITEMS  = decodeOcUrl('{{ url_tx_items|e("js") }}');
   var URL_ORDER_TX_ACTION = decodeOcUrl('{{ url_tx_action|e("js") }}');
+  var URL_ORDER_PANEL     = decodeOcUrl('{{ url_order_panel|e("js") }}');
+  var URL_ORDER_HISTORY   = decodeOcUrl('{{ url_order_history|e("js") }}');
   var URL_SEND_PAY_LINK   = decodeOcUrl('{{ url_send_pay_link|e("js") }}');
   var TBANK_ORDER_ID      = {{ order_id|default(0) }};
+  var orderRequestBusy = false;
+  var orderPanelStale = false;
 
   function showOrderAlert(type, text) {
     var $box = $('#tbank-order-tab-alert').empty();
-    $box.append($('<div/>', { 'class': 'alert alert-' + type, 'style': 'margin-bottom:0;' }).text(text));
+    var $alert = $('<div/>', { 'class': 'alert alert-' + type, 'style': 'margin-bottom:0;' }).text(text);
+    $box.append($alert);
+    return $alert;
   }
 
-  $('#btn-tbank-copy-paylink').on('click', function() {
+  function offerOrderRefresh(message) {
+    var $alert = showOrderAlert('warning', message);
+    var $retry = $('<button/>', {type: 'button', 'class': 'btn btn-default btn-xs'})
+      .text('Обновить данные заказа')
+      .on('click', function() { refreshOrderPanel(); });
+    $alert.append(document.createTextNode(' '), $retry);
+    $retry.focus();
+  }
+
+  function refreshOrderPanel(message, tone) {
+    if (orderRequestBusy) return;
+    orderRequestBusy = true;
+    orderPanelStale = true;
+    var $panel = $('#tbank-order-panel').attr('aria-busy', 'true');
+    var restoreFocus = $panel.has(document.activeElement).length > 0;
+    $panel.find('button').prop('disabled', true);
+    showOrderAlert('info', 'Обновляем данные заказа…');
+
+    $.ajax({
+      url: URL_ORDER_PANEL,
+      type: 'POST',
+      dataType: 'json',
+      timeout: 15000,
+      data: {order_id: TBANK_ORDER_ID}
+    }).done(function(res) {
+      var $next = res && res.success && typeof res.html === 'string'
+        ? $($.parseHTML(res.html, document, false)).filter('#tbank-order-panel')
+        : $();
+      if ($next.length !== 1 || Number($next.attr('data-order-id')) !== TBANK_ORDER_ID) {
+        offerOrderRefresh((res && res.error) || 'Данные заказа не обновились. Обновите их перед следующей операцией.');
+        return;
+      }
+
+      var previousStatus = $panel.attr('data-order-status');
+      var $status = $('#input-order-status');
+      var nextStatus = $next.attr('data-order-status');
+      if ($status.val() === previousStatus && $status.find('option').filter(function() {
+        return this.value === nextStatus;
+      }).length) {
+        $status.val(nextStatus);
+      }
+
+      $('body > #tbank-paylink-email-modal').remove();
+      $panel.replaceWith($next);
+      orderPanelStale = false;
+      showOrderAlert(tone || 'success', message || 'Данные заказа обновлены.');
+      if (restoreFocus) $next.focus();
+
+      var $history = $('#history');
+      if ($history.length && URL_ORDER_HISTORY) {
+        $.ajax({url: URL_ORDER_HISTORY, dataType: 'html', cache: false, timeout: 15000})
+          .done(function(markup) {
+            var $rows = $($.parseHTML(markup, document, false));
+            if ($rows.filter('table').add($rows.find('table')).length && !$rows.find('form').length && !/<html[\s>]/i.test(markup)) {
+              $history.empty().append($rows);
+            } else {
+              offerOrderRefresh('Данные платежа обновлены. История заказа пока недоступна.');
+            }
+          }).fail(function() {
+            offerOrderRefresh('Данные платежа обновлены. История заказа пока недоступна.');
+          }).always(function() { orderRequestBusy = false; });
+      } else {
+        orderRequestBusy = false;
+      }
+    }).fail(function() {
+      offerOrderRefresh('Не удалось получить данные заказа. Обновите их перед следующей операцией.');
+    }).always(function() {
+      $panel.removeAttr('aria-busy');
+      if (orderPanelStale) orderRequestBusy = false;
+    });
+  }
+
+  $(document).on('click', '#tbank-order-panel #btn-tbank-copy-paylink', function() {
     var $btn = $(this);
     var input = document.getElementById('input-tbank-order-pay-url');
     if (!input) return;
@@ -374,7 +456,8 @@
     }
   });
 
-  $('#btn-tbank-open-paylink-email').on('click', function() {
+  $(document).on('click', '#tbank-order-panel #btn-tbank-open-paylink-email', function() {
+    if (orderRequestBusy || orderPanelStale) return;
     $('#tbank-paylink-email-error').hide().text('');
     var $modals = $('#tbank-paylink-email-modal');
     if ($modals.length > 1) {
@@ -387,7 +470,7 @@
     $modal.modal('show');
   });
 
-  $('#btn-tbank-send-paylink-submit').on('click', function() {
+  $(document).on('click', '#tbank-paylink-email-modal #btn-tbank-send-paylink-submit', function() {
     var $btn = $(this);
     var origHtml = $btn.html();
     $('#tbank-paylink-email-error').hide().text('');
@@ -1652,7 +1735,10 @@
       updateReconcileSummary();
     }
 
+    var txDetailsSequence = 0;
+
     function openTxModal(action, paymentId) {
+      var requestSequence = ++txDetailsSequence;
       state.action = action;
       state.paymentId = paymentId;
       state.mode = 'full';
@@ -1691,6 +1777,7 @@
         dataType: 'json',
         timeout: 20000
       }).done(function(res) {
+        if (requestSequence !== txDetailsSequence) return;
         if (!res || !res.success || !res.transaction) {
           $('#' + MID + '-loading').hide();
           $('#' + MID + '-content').show();
@@ -1821,6 +1908,7 @@
         renderItemsTable();
         setMode((closingNeedsItems || cancelNeedsItemsOnly) ? 'items' : 'full');
       }).fail(function(xhr, textStatus, errorThrown) {
+        if (requestSequence !== txDetailsSequence) return;
         $('#' + MID + '-loading').hide();
         $('#' + MID + '-content').show();
         $('#' + MID + '-modes, #' + MID + '-pane-full, #' + MID + '-pane-items, #' + MID + '-pane-custom, #' + MID + '-pane-marking-view, #' + MID + '-summary, #' + MID + '-callout').hide();
@@ -1943,6 +2031,8 @@
         payload.amount_rub = String($('#' + MID + '-custom-rub').val() || '').trim();
       }
 
+      if (orderRequestBusy || orderPanelStale) return;
+      orderRequestBusy = true;
       state.submitting = true;
       var $btn = $(this).prop('disabled', true).text('Выполняется...');
 
@@ -1953,28 +2043,28 @@
         dataType: 'json',
         timeout: 25000
       }).done(function(res) {
+        orderRequestBusy = false;
         state.submitting = false;
         if (res && res.Success) {
           $modal.modal('hide');
-          showOrderAlert('success', 'Операция выполнена. Обновление статуса...');
-          setTimeout(function() { location.reload(); }, 550);
+          refreshOrderPanel('Операция выполнена. Статус платежа обновлён.');
         } else {
           var err = (res && (res.Message || res.error)) ? (res.Message || res.error) : 'Не удалось выполнить операцию.';
           showModalError(err);
           updateSummary();
         }
-      }).fail(function(xhr, textStatus, errorThrown) {
+      }).fail(function() {
+        orderRequestBusy = false;
         state.submitting = false;
-        var code = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : (textStatus || 'network error');
-        var errMsg = 'Ошибка запроса Т-Банк (' + code + (errorThrown ? ': ' + errorThrown : '') + ').';
-        showModalError(errMsg);
-        updateSummary();
+        $modal.modal('hide');
+        refreshOrderPanel('Ответ на операцию не получен. Перед повтором сверьте статус платежа.', 'warning');
       });
     });
 
     $(document).off('click.' + MID, '.js-tbank-order-btn').on('click.' + MID, '.js-tbank-order-btn', function() {
+      if (orderRequestBusy || orderPanelStale) return;
       var action = $(this).data('action');
-      var paymentId = String($(this).data('payment-id') || '');
+      var paymentId = String($(this).attr('data-payment-id') || '');
       if (action === 'sync' || action === 'resolve_closing_receipt') {
         var requestData = { action: action, payment_id: paymentId };
         if (action === 'resolve_closing_receipt') {
@@ -1992,6 +2082,7 @@
           requestData.receipt_outcome = $review.attr('data-outcome');
         }
         var $btn = $(this).prop('disabled', true);
+        orderRequestBusy = true;
         $.ajax({
           url: URL_ORDER_TX_ACTION,
           type: 'POST',
@@ -1999,19 +2090,18 @@
           dataType: 'json',
           timeout: 20000
         }).done(function(res) {
+          orderRequestBusy = false;
           $btn.prop('disabled', false);
           if (res && res.Success) {
-            showOrderAlert('success', 'Операция выполнена. Обновление статуса...');
-            setTimeout(function() { location.reload(); }, 550);
+            refreshOrderPanel('Операция выполнена. Статус платежа обновлён.');
           } else {
             var err = (res && (res.Message || res.error)) ? (res.Message || res.error) : 'Не удалось сверить статус.';
             showOrderAlert('danger', 'Т-Банк API: ' + err);
           }
-        }).fail(function(xhr, textStatus, errorThrown) {
+        }).fail(function() {
+          orderRequestBusy = false;
           $btn.prop('disabled', false);
-          var code = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : (textStatus || 'network error');
-          var err = 'Ошибка запроса Т-Банк (' + code + (errorThrown ? ': ' + errorThrown : '') + ').';
-          showOrderAlert('danger', 'Т-Банк API: ' + err);
+          refreshOrderPanel('Ответ на операцию не получен. Перед повтором сверьте статус платежа.', 'warning');
         });
         return;
       }
@@ -2021,3 +2111,4 @@
 
 })(jQuery);
 </script>
+{% endif %}
