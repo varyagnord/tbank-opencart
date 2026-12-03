@@ -9,13 +9,14 @@ if (!is_file($core . '/system/library/db/mysqli.php') || !getenv('TBANK_TEST_DAT
 require $core . '/system/library/db.php';
 require $core . '/system/library/db/mysqli.php';
 require dirname(__DIR__) . '/upload/system/library/tbank/TbankClosingReceipt.php';
+require dirname(__DIR__) . '/upload/system/library/tbank/TbankReceiptBuilder.php';
 define('DB_PREFIX', 'qa_fiscal_');
 $db = new DB('mysqli', getenv('TBANK_TEST_HOST') ?: 'localhost', getenv('TBANK_TEST_USER') ?: 'root',
     (string)getenv('TBANK_TEST_PASSWORD'), getenv('TBANK_TEST_DATABASE'), (int)(getenv('TBANK_TEST_PORT') ?: 3306));
 $table = DB_PREFIX . 'tbank_transaction';
 $db->query("CREATE TEMPORARY TABLE `$table` (payment_id varchar(64) PRIMARY KEY,
     closing_receipt_state varchar(64) NOT NULL DEFAULT '', closing_receipt_sent tinyint NOT NULL DEFAULT 0,
-    marking_data TEXT, date_modified DATETIME)");
+    marking_data TEXT, closing_refund_receipt TEXT, date_modified DATETIME)");
 $gateway = new class {
     public $calls = 0;
     public $response;
@@ -28,6 +29,8 @@ $gateway = new class {
 function checkFiscalDelivery($test, $description) {
     if (!$test) throw new RuntimeException($description);
 }
+$receipt = ['FfdVersion' => '1.2', 'Taxation' => 'osn', 'Email' => 'fixture@example.invalid',
+    'Items' => [['Name' => 'Товар', 'Price' => 789, 'Amount' => 789, 'Quantity' => 1, 'Tax' => 'none', 'PaymentMethod' => 'full_payment']]];
 $id = 0;
 foreach ([
     [['Success' => true, 'ErrorCode' => '0'], 'accepted'],
@@ -50,27 +53,29 @@ foreach ([
     };
     $before = $read();
     $calls = $gateway->calls;
-    $result = TbankClosingReceipt::deliver($db, $gateway, $before, [], true);
+    $result = TbankClosingReceipt::deliver($db, $gateway, $before, $receipt, true);
     $after = $read();
     $current = $after['closing_receipt_state'];
+    $saved = json_decode($after['closing_refund_receipt'], true);
+    checkFiscalDelivery($saved['Items'] === $receipt['Items'] && !isset($saved['Email']), 'Closing receipt lines were not saved with the attempt');
     checkFiscalDelivery($expected === 'review' ? TbankClosingReceipt::needsReview($current) : $current === $expected, 'Wrong state in case '.$id);
     checkFiscalDelivery((bool)$result['Success'] === ($expected === 'accepted'), 'Unexpected outcome');
-    TbankClosingReceipt::deliver($db, $gateway, $before, [], true);
-    TbankClosingReceipt::deliver($db, $gateway, $after, [], true);
+    TbankClosingReceipt::deliver($db, $gateway, $before, $receipt, true);
+    TbankClosingReceipt::deliver($db, $gateway, $after, $receipt, true);
     checkFiscalDelivery($calls + 1 === $gateway->calls, 'Automatic or stale retry reached the cash register');
     if ($expected === 'review') {
-        TbankClosingReceipt::deliver($db, $gateway, $after, [], false);
+        TbankClosingReceipt::deliver($db, $gateway, $after, $receipt, false);
         checkFiscalDelivery($calls + 1 === $gateway->calls, 'Manual retry before reconciliation');
         $outcome = $id % 2 === 0 ? 'found' : 'absent';
         checkFiscalDelivery(TbankClosingReceipt::resolve($db, $after, $current, $outcome), 'Reconciliation failed');
         checkFiscalDelivery(!TbankClosingReceipt::resolve($db, $after, $current, 'absent'), 'Stale reconciliation succeeded');
-        TbankClosingReceipt::deliver($db, $gateway, $read(), [], true);
+        TbankClosingReceipt::deliver($db, $gateway, $read(), $receipt, true);
         checkFiscalDelivery($calls + 1 === $gateway->calls, 'Reconciliation triggered an automatic send');
         $expected = $outcome === 'found' ? 'verified' : 'manual_retry';
     }
     $retry = in_array($expected, ['cashbox_missing', 'manual_retry'], true);
     $gateway->response = ['Success' => true, 'ErrorCode' => '0'];
-    TbankClosingReceipt::deliver($db, $gateway, $read(), [], false);
+    TbankClosingReceipt::deliver($db, $gateway, $read(), $receipt, false);
     checkFiscalDelivery($calls + ($retry ? 2 : 1) === $gateway->calls, 'Wrong number of final attempts');
     checkFiscalDelivery((int)$read()['closing_receipt_sent'] === 1, 'Completion not recorded');
 }

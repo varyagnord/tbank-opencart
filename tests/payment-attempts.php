@@ -39,7 +39,9 @@ $db->query("CREATE TEMPORARY TABLE `$table` (
     order_sync_refunded INT NOT NULL DEFAULT 0,
     reconcile_attempts INT NOT NULL DEFAULT 0,
     next_reconcile_at DATETIME NULL,
-    date_modified DATETIME NULL
+    tbank_order_id VARCHAR(64), terminal_key VARCHAR(64), pay_type CHAR(1), amount INT, fee_amount INT,
+    amount_mode VARCHAR(32), payment_url TEXT, fiscal_receipt_json TEXT, sale_refund_receipt MEDIUMTEXT,
+    checkout_fingerprint VARCHAR(64), checkout_expires_at INT, date_added DATETIME, date_modified DATETIME NULL
 )");
 $config = new Config();
 $schema = (new ReflectionClass(ModelExtensionPaymentTbank::class))->getConstant('DB_SCHEMA_VERSION');
@@ -79,6 +81,17 @@ $nextRequest->updateTransaction('2001', ['status' => 'REJECTED']);
 $nextRequest->markOrderSyncCompleted('2001', 'REJECTED', 0, 0);
 verify($nextRequest->getBlockingUnsettledTransaction(20) === null, 'A verified decline releases the order for another attempt');
 verify($nextRequest->getOpenCheckoutAttempts(20) === [], 'A verified decline closes the previous checkout attempt');
+
+$saleSnapshot = json_encode(['FfdVersion' => '1.05', 'Taxation' => 'osn', 'Items' => [
+    ['Name' => 'Деталь', 'Quantity' => 1, 'Amount' => 1500, 'Price' => 1500, 'Tax' => 'none'],
+]]);
+$init = ['order_id' => 44, 'payment_id' => '4400', 'tbank_order_id' => 'fixture-44', 'pay_type' => 'O',
+    'payment_channel' => 'card', 'terminal_key' => 'testDEMO', 'status' => 'NEW', 'payment_url' => '',
+    'amount' => 1500, 'sale_refund_receipt' => $saleSnapshot];
+verify($model->createTransaction($init) === 'created' && $model->getTransactionByPaymentId('4400')['sale_refund_receipt'] === $saleSnapshot,
+    'Init persists the source receipt for refunds');
+verify($model->createTransaction(array_replace($init, ['sale_refund_receipt' => ''])) === 'exists'
+    && $model->getTransactionByPaymentId('4400')['sale_refund_receipt'] === $saleSnapshot, 'Duplicate Init preserves the recorded receipt');
 
 $cardTable = DB_PREFIX . 'tbank_card';
 $db->query("CREATE TABLE `$cardTable` (

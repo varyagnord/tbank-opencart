@@ -3,6 +3,89 @@
 /** Tracks the composition of confirmed refunds separately from the bank's aggregate balance. */
 final class TbankRefundItems
 {
+    /** NULL is a pre-upgrade or unknown document. An empty string explicitly records a payment without a receipt. */
+    public static function document(array $tx): ?string
+    {
+        if (!empty($tx['closing_receipt_sent'])) {
+            return $tx['closing_refund_receipt'] ?? null;
+        }
+        if (isset($tx['sale_refund_receipt'])) {
+            return $tx['sale_refund_receipt'];
+        }
+        return !empty($tx['fiscal_receipt_json']) ? $tx['fiscal_receipt_json'] : null;
+    }
+
+    public static function receiptBreakdown(array $source, int $paidAmount): ?array
+    {
+        if (!in_array($source['FfdVersion'] ?? '', ['1.05', '1.2'], true) || empty($source['Taxation'])
+            || empty($source['Items']) || !is_array($source['Items']) || count($source['Items']) > 100
+            || !TbankReceiptBuilder::validateReceiptTotals($source, $paidAmount)['valid']) {
+            return null;
+        }
+        $rows = [];
+        $marks = [];
+        foreach ($source['Items'] as $index => $line) {
+            if ($index !== count($rows) || !is_string($line['Name'] ?? null) || $line['Name'] === '' || !isset($line['Tax'])) {
+                return null;
+            }
+            $mark = (string)($line['MarkCode']['Value'] ?? '');
+            if ($mark !== '' && isset($marks[$mark])) {
+                return null;
+            }
+            if ($mark !== '') {
+                $marks[$mark] = true;
+            }
+            $rows[] = [
+                'order_product_id' => $index + 1,
+                'name' => $line['Name'],
+                'quantity' => $line['Quantity'],
+                'unit_price_kop' => $line['Price'],
+                'line_total_kop' => $line['Amount'],
+                'vat_direct' => $line['Tax'],
+                'vat_prepay' => $line['Tax'],
+                'mark_code' => $mark,
+                'measurement_unit' => $line['MeasurementUnit'] ?? '',
+            ];
+        }
+        $empty = ['available' => false, 'amount_kop' => 0];
+        return ['items' => $rows, 'shipping' => $empty, 'fee' => $empty,
+            'discount_kop' => 0, 'paid_total_kop' => $paidAmount];
+    }
+
+    /** Bridge 3.12.5 ledgers only where each fiscal line has exactly one matching order line. */
+    public static function matchOrderBalance(array $fiscal, array $original, array $left): ?array
+    {
+        $byId = array_column($left['items'], null, 'order_product_id');
+        $matches = [];
+        foreach ($original['items'] as $row) {
+            $key = serialize([$row['name'], (float)$row['quantity'], (int)$row['line_total_kop']]);
+            $matches[$key][] = $byId[$row['order_product_id']] ?? null;
+        }
+        foreach (['shipping', 'fee'] as $service) {
+            if ($original[$service]['available']) {
+                $key = serialize([$original[$service]['title'], 1.0, (int)$original[$service]['amount_kop']]);
+                $amount = $left[$service]['amount_kop'];
+                $matches[$key][] = $amount ? ['quantity' => 1, 'line_total_kop' => $amount] : null;
+            }
+        }
+        $available = $fiscal;
+        $available['items'] = [];
+        foreach ($fiscal['items'] as $row) {
+            $key = serialize([$row['name'], (float)$row['quantity'], (int)$row['line_total_kop']]);
+            if (count($matches[$key] ?? []) !== 1 || !empty($row['mark_code'])) {
+                return null;
+            }
+            $balance = $matches[$key][0];
+            unset($matches[$key]);
+            if ($balance !== null) {
+                $row['quantity'] = $balance['quantity'];
+                $row['line_total_kop'] = $balance['line_total_kop'];
+                $available['items'][] = $row;
+            }
+        }
+        return !$matches && self::total($available) === self::total($left) ? $available : null;
+    }
+
     public static function total(array $breakdown): int
     {
         return array_sum(array_column($breakdown['items'], 'line_total_kop'))
@@ -25,6 +108,10 @@ final class TbankRefundItems
             $quantity = (float)$quantities[$id];
             $limit = (float)$row['quantity'];
             if (!is_finite($quantity) || $quantity <= 0.0001 || $quantity > $limit + 0.0000001) {
+                return null;
+            }
+            if ((!empty($row['mark_code']) && $quantity !== $limit)
+                || (in_array($row['measurement_unit'] ?? '', ['шт', '0'], true) && floor($limit) === $limit && floor($quantity) !== $quantity)) {
                 return null;
             }
             unset($quantities[$id]);

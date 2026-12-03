@@ -63,6 +63,19 @@ class TbankReceiptBuilder
         return in_array($method, ['full_prepayment', 'prepayment', 'advance'], true);
     }
 
+    /** Only fiscal fields are retained. The API request and customer contacts stay outside the snapshot. */
+    public static function refundSnapshot(?array $receipt): string
+    {
+        if ($receipt === null) {
+            return '';
+        }
+        $json = json_encode(array_intersect_key($receipt, array_flip(['FfdVersion', 'Taxation', 'Items'])), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($json === false) {
+            throw new \RuntimeException('Не удалось сохранить позиции чека для возврата.');
+        }
+        return $json;
+    }
+
     /** Store only the fiscal lines required for settlement. NULL in the DB means the source is unknown. */
     public static function snapshotForClosing(?array $receipt, bool $partialPrepayment): string
     {
@@ -474,6 +487,10 @@ class TbankReceiptBuilder
             ];
         }
 
+        if (count($items) > 100) {
+            return ['valid' => false, 'items_sum' => array_sum(array_column($items, 'Amount')), 'expected' => $expectedKopeks,
+                'items_count' => count($items), 'error' => 'Т-Банк принимает не более 100 строк в одном чеке.'];
+        }
         $sum            = 0;
         $minPossibleSum = 0;
         foreach ($items as $idx => $item) {
@@ -922,6 +939,43 @@ class TbankReceiptBuilder
             $items[] = $feeItem;
         }
 
+        return $this->finishSelectedReceipt($items, $totalKopeks, $targetTotalKopeks, $ffdVersion, (string)$this->config['taxation'], $orderInfo, $isClosingReceipt);
+    }
+
+    /** The positions are taken verbatim from the document used for payment or final settlement. */
+    public function buildRefundFromSource(array $source, array $selection, array $order, ?int $target, array &$allocation): array
+    {
+        $items = [];
+        foreach ($selection['items'] as $row) {
+            $line = $source['Items'][$row['order_product_id'] - 1];
+            if (!empty($line['MarkCode']) && (float)$row['quantity'] !== (float)$line['Quantity']) {
+                throw new \RuntimeException('Верните целиком строку с выбранным кодом маркировки.');
+            }
+            $line['Quantity'] = $row['quantity'];
+            $line['Amount'] = $row['line_total_kop'];
+            if ((int)round($line['Price'] * $line['Quantity']) !== $line['Amount']) {
+                $line['Price'] = max(1, (int)round($line['Amount'] / $line['Quantity']));
+            }
+            $line['_refund_line'] = $row['order_product_id'];
+            $items[] = $line;
+        }
+        $built = $this->finishSelectedReceipt($items, array_sum(array_column($items, 'Amount')), $target,
+            $source['FfdVersion'], $source['Taxation'], $order, false);
+        if (!$built['receipt'] || count($built['receipt']['Items']) > 100) {
+            throw new \RuntimeException('Чек возврата должен содержать от 1 до 100 строк.');
+        }
+        $allocation = [];
+        foreach ($built['receipt']['Items'] as &$item) {
+            $id = $item['_refund_line'];
+            $allocation[$id] = ($allocation[$id] ?? 0) + $item['Amount'];
+            unset($item['_refund_line']);
+        }
+        unset($item);
+        return $built['receipt'];
+    }
+
+    private function finishSelectedReceipt(array $items, int $totalKopeks, ?int $targetTotalKopeks, string $ffdVersion, string $taxation, array $orderInfo, bool $isClosingReceipt): array
+    {
         if (empty($items) || $totalKopeks <= 0) {
             return ['amount_kop' => 0, 'receipt' => null];
         }
@@ -957,7 +1011,7 @@ class TbankReceiptBuilder
 
         $items = $this->reconcileKopekDelta($items, $totalKopeks);
 
-        $receipt = $this->receiptWithContacts($ffdVersion, (string)$this->config['taxation'], $items, $orderInfo);
+        $receipt = $this->receiptWithContacts($ffdVersion, $taxation, $items, $orderInfo);
 
         if ($isClosingReceipt) {
             $receipt['Payments'] = [

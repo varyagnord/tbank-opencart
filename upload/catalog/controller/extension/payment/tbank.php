@@ -3045,8 +3045,9 @@ class ControllerExtensionPaymentTbank extends Controller
                     require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
                     $sourceBeforeConfirm = $tx['fiscal_receipt_json'] ?? null;
                     $sourceAfterConfirm = TbankReceiptBuilder::snapshotAfterConfirm($tx, $receipt);
-                    if ($sourceAfterConfirm !== $sourceBeforeConfirm) {
-                        $this->model_extension_payment_tbank->updateTransaction($paymentId, ['fiscal_receipt_json' => null]);
+                    $refundAfterConfirm = $receipt === null ? ($tx['sale_refund_receipt'] ?? null) : TbankReceiptBuilder::refundSnapshot($receipt);
+                    if ($sourceAfterConfirm !== $sourceBeforeConfirm || $refundAfterConfirm !== ($tx['sale_refund_receipt'] ?? null)) {
+                        $this->model_extension_payment_tbank->updateTransaction($paymentId, ['fiscal_receipt_json' => null, 'sale_refund_receipt' => 'unknown']);
                     }
                     $res = $api->confirm($paymentId, null, $receipt);
 
@@ -3057,6 +3058,7 @@ class ControllerExtensionPaymentTbank extends Controller
                             'confirmed_amount'     => $txAmount,
                             'confirmed_items_json' => '',
                             'fiscal_receipt_json'  => $sourceAfterConfirm,
+                            'sale_refund_receipt'  => $refundAfterConfirm,
                         ]);
                         $tx['status']               = $newTxStatus;
                         $tx['confirmed_amount']     = $txAmount;
@@ -3447,6 +3449,7 @@ class ControllerExtensionPaymentTbank extends Controller
             'status'          => (string)($res['Status'] ?? 'NEW'),
             'payment_url'     => $paymentUrl,
             'fiscal_receipt_json'  => $fiscalSnapshot,
+            'sale_refund_receipt'  => TbankReceiptBuilder::refundSnapshot($initParams['Receipt'] ?? null),
             'checkout_fingerprint' => $fingerprint,
             'checkout_expires_at'  => $expiresAt,
         ]);

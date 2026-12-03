@@ -11,11 +11,14 @@ final class TbankClosingReceipt
     }
 
     // Both entry points hold the same payment lock. The conditional write also protects stale requests.
-    private static function transition($db, string $paymentId, string $from, string $to, bool $sent, $marking = null): bool
+    private static function transition($db, string $paymentId, string $from, string $to, bool $sent, $marking = null, $refundReceipt = null): bool
     {
         $sets = "`closing_receipt_state` = '" . $db->escape($to) . "', `closing_receipt_sent` = '" . (int)$sent . "', `date_modified` = NOW()";
         if ($marking !== null) {
             $sets .= ", `marking_data` = '" . $db->escape($marking) . "'";
+        }
+        if ($refundReceipt !== null) {
+            $sets .= ", `closing_refund_receipt` = '" . $db->escape($refundReceipt) . "'";
         }
         $db->query("UPDATE `" . DB_PREFIX . "tbank_transaction` SET " . $sets
             . " WHERE `payment_id` = '" . $db->escape($paymentId) . "' AND `closing_receipt_sent` = 0"
@@ -39,7 +42,7 @@ final class TbankClosingReceipt
         $paymentId = (string)$tx['payment_id'];
         $attempt = 'review:' . bin2hex(random_bytes(16));
         $markingJson = $marking ? json_encode($marking, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '';
-        if ($markingJson === false || !self::transition($db, $paymentId, $state, $attempt, false, $markingJson)) {
+        if ($markingJson === false || !self::transition($db, $paymentId, $state, $attempt, false, $markingJson, TbankReceiptBuilder::refundSnapshot($receipt))) {
             return ['Success' => false, 'Message' => 'Состояние чека изменилось. Обновите карточку заказа и проверьте результат.'];
         }
 

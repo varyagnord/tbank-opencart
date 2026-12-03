@@ -585,7 +585,7 @@
 
     function isReturnMarkingActive() {
       if (state.action !== 'cancel' || !state.data || !state.data.transaction) return false;
-      if (!state.data.transaction.closing_receipt_sent) return false;
+      if (state.data.transaction.refund_source || !state.data.transaction.closing_receipt_sent) return false;
       var saved = getSavedMarkingMap();
       for (var k in saved) {
         if (Object.prototype.hasOwnProperty.call(saved, k) && getAvailableReturnCodes(k).length > 0) {
@@ -872,7 +872,20 @@
       }
 
       if (!fiscal.enabled) {
-        $c.text('Средства вернутся на карту покупателя (обычно 1–3 рабочих дня). Фискализация 54-ФЗ в настройках модуля отключена.');
+        $c.text('Средства вернутся на карту покупателя (обычно 1–3 рабочих дня). Для этого платежа модуль оформляет возврат без передачи чека.');
+        return;
+      }
+
+      if (tx.refund_source) {
+        if (state.mode === 'full' && !tx.closing_receipt_sent && !Number(tx.refunded_kop)) {
+          $c.text('При полном возврате Т-Банк сформирует чек по исходному платежу.');
+        } else if (state.mode === 'custom') {
+          $c.text('Сумма компенсации распределится между оставшимися строками исходного чека.');
+        } else {
+          $c.text(state.mode === 'full' ? 'В чек возврата войдут все оставшиеся строки с исходными ценами, ставками НДС и кодами маркировки.' : tx.refund_marked
+            ? 'Отметьте строки возвращаемых товаров по их кодам DataMatrix. В чек войдут коды и цены выбранных экземпляров.'
+            : 'В чек возврата войдут выбранные строки с наименованиями и ставками НДС из исходного чека.');
+        }
         return;
       }
 
@@ -949,13 +962,16 @@
           $nameTd.append($('<div/>', { 'class': 'tbank-txm-prod-name' }).text(it.name));
           var metaParts = [];
           if (it.is_voucher) metaParts.push('Подарочный сертификат');
+          if (it.mark_code) metaParts.push('DataMatrix ' + it.mark_code);
+          if (it.measurement_unit) metaParts.push(it.measurement_unit);
           if (it.model) metaParts.push('Арт: ' + it.model);
           metaParts.push(fmtRub(it.unit_price_kop) + ' × ' + maxQ);
           if (state.data.fiscal && state.data.fiscal.enabled && vatText) metaParts.push(vatText);
           $nameTd.append($('<div/>', { 'class': 'tbank-txm-prod-meta' }).text(metaParts.join(' · ')));
 
           var $qtyTd = $('<td/>', { 'style': 'text-align:center;' });
-          var isIntQty = Math.abs(maxQ - Math.round(maxQ)) < 0.0001;
+          var weighted = it.measurement_unit && ['шт', '0'].indexOf(it.measurement_unit) < 0;
+          var isIntQty = !weighted && Math.abs(maxQ - Math.round(maxQ)) < 0.0001;
           var stepVal = isIntQty ? 1 : 0.1;
           var $stepper = $('<div/>', { 'class': 'tbank-txm-stepper' });
           var $minus = $('<button/>', { 'type': 'button', 'class': 'tbank-txm-step-btn', 'disabled': curQ <= 0 }).text('−');
@@ -964,8 +980,8 @@
             'class': 'tbank-txm-qty-input',
             'min': 0,
             'max': maxQ,
-            'step': stepVal,
-            'value': isIntQty ? Math.round(curQ) : Number(curQ.toFixed(2))
+            'step': isIntQty ? stepVal : 'any',
+            'value': isIntQty ? Math.round(curQ) : Number(curQ.toFixed(6))
           });
           var $plus = $('<button/>', { 'type': 'button', 'class': 'tbank-txm-step-btn', 'disabled': curQ >= maxQ - 0.0001 }).text('+');
 
@@ -988,7 +1004,11 @@
           $plus.on('click', function() { setQty(curQ + stepVal); });
           $input.on('change', function() { setQty($(this).val()); });
           $stepper.append($minus, $input, $plus);
-          $qtyTd.append($stepper);
+          if (it.mark_code) {
+            $qtyTd.text(String(maxQ));
+          } else {
+            $qtyTd.append($stepper);
+          }
 
           var $sumTd = $('<td/>', { 'class': 'tbank-txm-num' }).text(fmtRub(rowKop));
           $tr.append($cbTd, $nameTd, $qtyTd, $sumTd);
@@ -1903,7 +1923,7 @@
         var showModes = (action !== 'closing_receipt' || closingNeedsItems)
           && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked;
         $('#' + MID + '-modes').toggle(showModes);
-        $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && !hasMarkedReturn);
+        $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && !hasMarkedReturn && !tx.refund_marked);
         var allowRefundAmount = refundItemsUnavailable && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
         $('#' + MID + '-btn-to-custom-from-full').toggle(allowRefundAmount);
         $('#' + MID + '-btn-to-items').text(refundItemsUnavailable ? '← Вернуться к возврату остатка' : '← Вернуться к выбору позиций заказа');
@@ -1949,6 +1969,7 @@
       };
       if (state.action === 'cancel') {
         payload.expected_remaining_kop = state.data.transaction.remaining_kop;
+        payload.refund_source = state.data.transaction.refund_source || '';
       }
 
       if (state.action === 'reconcile_order') {

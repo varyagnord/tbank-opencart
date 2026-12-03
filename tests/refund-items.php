@@ -123,29 +123,43 @@ function refundRequest(RefundOrderFixture $fixture, string $endpoint, array $pos
     return $fixture->output;
 }
 
-function returnShipping(RefundOrderFixture $fixture, int $remaining): array
+function selectRefundRows(RefundOrderFixture $fixture, array $rows, int $remaining, array $extra = []): array
 {
-    return refundRequest($fixture, 'transactionAction', [
-        'mode' => 'items',
-        'selected_items' => json_encode(['items' => [], 'include_shipping' => true]),
+    $state = refundRequest($fixture, 'transactionItems');
+    return refundRequest($fixture, 'transactionAction', $extra + [
+        'mode' => 'items', 'refund_source' => $state['transaction']['refund_source'],
+        'selected_items' => json_encode(['items' => $rows]),
         'expected_remaining_kop' => $remaining,
     ]);
+}
+
+function returnShipping(RefundOrderFixture $fixture, int $remaining): array
+{
+    return selectRefundRows($fixture, [['order_product_id' => 2, 'quantity' => 1]], $remaining);
 }
 
 verifyRefund(stream_wrapper_unregister('https') && stream_wrapper_register('https', RefundBankFixture::class), 'Could not isolate bank traffic');
 try {
     $fixture = new RefundOrderFixture();
+    require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+    $line = ['Name' => 'Товар из чека', 'Price' => 55000, 'Quantity' => 1, 'Amount' => 55000,
+        'PaymentMethod' => 'prepayment', 'Tax' => 'vat110', 'PaymentObject' => 'commodity', 'MeasurementUnit' => 'шт'];
+    $shipping = array_replace($line, ['Name' => 'Доставка', 'Price' => 49000, 'Amount' => 49000, 'PaymentObject' => 'service']);
+    $source = ['FfdVersion' => '1.2', 'Taxation' => 'osn', 'Items' => [$line, $shipping], 'Email' => 'old@example.invalid'];
+    $fixture->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($source);
+    verifyRefund(strpos($fixture->transaction['sale_refund_receipt'], 'old@example.invalid') === false, 'Snapshot contains customer contacts');
+    $fixture->fiscal = false; // The sale had a receipt; disabling the store setting later must not suppress a refund receipt.
     $initial = refundRequest($fixture, 'transactionItems');
-    verifyRefund($initial['transaction']['refund_itemized'] && $initial['shipping']['amount_kop'] === 49000, 'Initial shipping is not available');
+    verifyRefund($initial['transaction']['refund_itemized'] && $initial['items'][1]['line_total_kop'] === 49000, 'Initial shipping is not available');
     RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 55000];
     $firstReply = returnShipping($fixture, 104000);
     verifyRefund($firstReply['Success'], 'First shipping refund failed: ' . ($firstReply['Message'] ?? $firstReply['error'] ?? ''));
     $sent = RefundBankFixture::$requests[0];
-    verifyRefund($sent['Amount'] === 49000 && array_column($sent['Receipt']['Items'], 'Name') === ['Доставка'], 'Shipping refund receipt includes other positions');
+    verifyRefund($sent['Amount'] === 49000 && $sent['Receipt']['Items'] === [$shipping] && $sent['Receipt']['Taxation'] === 'osn' && $sent['Receipt']['Payments']['Electronic'] === 49000, 'Shipping refund receipt includes other positions');
 
     $next = refundRequest($fixture, 'transactionItems');
     verifyRefund($next['transaction']['refund_itemized'] && $next['transaction']['remaining_kop'] === 55000
-        && !$next['shipping']['available'] && array_column($next['items'], 'order_product_id') === [89], 'Returned shipping is present in the new modal');
+        && !$next['shipping']['available'] && array_column($next['items'], 'order_product_id') === [1], 'Returned shipping is present in the new modal');
     verifyRefund(!returnShipping($fixture, 104000)['Success'], 'A stale refund dialog was accepted');
     verifyRefund(!returnShipping($fixture, 55000)['Success'] && count(RefundBankFixture::$requests) === 1,
         'A duplicate shipping refund reached the bank despite fitting the payment balance');
@@ -155,6 +169,7 @@ try {
     $unknown = refundRequest($legacy, 'transactionItems');
     verifyRefund(!$unknown['transaction']['refund_itemized'] && $unknown['transaction']['refund_blocked'] && $unknown['items'] === [],
         'Unknown refund composition was inferred with fiscalization enabled');
+    unset($legacy->transaction['sale_refund_receipt']);
     $legacy->fiscal = false;
     $unknown = refundRequest($legacy, 'transactionItems');
     verifyRefund(!$unknown['transaction']['refund_itemized'] && !$unknown['transaction']['refund_blocked'] && $unknown['items'] === [],
@@ -165,10 +180,95 @@ try {
     verifyRefund(refundRequest($fixture, 'transactionAction', ['mode' => 'full', 'expected_remaining_kop' => 55000])['Success'],
         'Refunding the remainder failed');
     $sent = RefundBankFixture::$requests[1];
-    verifyRefund($sent['Amount'] === 55000 && array_column($sent['Receipt']['Items'], 'Name') === ['Товар'], 'Final receipt includes previously refunded shipping');
+    verifyRefund($sent['Amount'] === 55000 && array_column($sent['Receipt']['Items'], 'Name') === ['Товар из чека'], 'Final receipt includes previously refunded shipping');
     $last = refundRequest($fixture, 'transactionItems');
     verifyRefund($last['transaction']['remaining_kop'] === 0 && $last['items'] === [] && !$last['shipping']['available'], 'Fully refunded order has selectable positions');
 
+    $upgraded = new RefundOrderFixture();
+    $upgraded->fiscal = false;
+    $original = refundRequest($upgraded, 'transactionItems');
+    $returned = TbankRefundItems::select($original, [], true, false);
+    $upgraded->transaction['refund_balance_json'] = TbankRefundItems::record($original, 'refund', $original, $returned, 49000);
+    $upgraded->transaction['refunded_amount'] = 49000;
+    $upgraded->transaction['status'] = 'PARTIAL_REFUNDED';
+    $oldSource = $source;
+    $oldSource['Items'][0]['Name'] = 'Товар';
+    $upgraded->transaction['fiscal_receipt_json'] = TbankReceiptBuilder::snapshotForClosing($oldSource, false);
+    $migrated = refundRequest($upgraded, 'transactionItems');
+    verifyRefund($migrated['transaction']['refund_itemized'] && array_column($migrated['items'], 'name') === ['Товар'], 'An identifiable pre-upgrade refund lost its remaining item');
+    $upgraded->transaction['fiscal_receipt_json'] = TbankReceiptBuilder::snapshotForClosing($source, false);
+    verifyRefund(!refundRequest($upgraded, 'transactionItems')['transaction']['refund_itemized'], 'Ambiguous old line identity was guessed');
+
+    $marked = new RefundOrderFixture();
+    $code = "010123456789012321ABC\x1D93test";
+    $markedLine = array_replace($line, ['Name' => 'Одинаковое название', 'PaymentMethod' => 'full_payment', 'Tax' => 'vat10',
+        'MarkProcessingMode' => '0', 'MarkCode' => ['MarkCodeType' => 'GS1M', 'Value' => $code]]);
+    $other = array_replace($markedLine, ['Amount' => 49000, 'Price' => 49000, 'MarkCode' => ['MarkCodeType' => 'GS1M', 'Value' => '010123456789012321XYZ']]);
+    $marked->transaction['closing_receipt_sent'] = 1;
+    $marked->transaction['marking_data'] = json_encode([89 => ['codes' => [$code, $other['MarkCode']['Value']]]]);
+    $marked->transaction['closing_refund_receipt'] = TbankReceiptBuilder::refundSnapshot(array_replace($source, ['Items' => [$markedLine, $other]]));
+    $row = [['order_product_id' => 1, 'quantity' => 1]];
+    $requestCount = count(RefundBankFixture::$requests);
+    verifyRefund(!selectRefundRows($marked, $row, 104000, ['marking_json' => '{"89":{"codes":["another-code"]}}'])['Success'], 'Foreign mark accepted');
+    verifyRefund(!selectRefundRows($marked, $row, 104000, ['refund_source' => 'old'])['Success'], 'Expired fiscal source accepted');
+    verifyRefund(!selectRefundRows($marked, [['order_product_id' => 1, 'quantity' => 0.5]], 104000)['Success'], 'Partial sale of a marked unit accepted');
+    verifyRefund(!refundRequest($marked, 'transactionAction', ['mode' => 'custom', 'amount_rub' => '10'])['Success'], 'Unattributed discount on a marked unit accepted');
+    verifyRefund(count(RefundBankFixture::$requests) === $requestCount, 'Rejected requests reached the bank');
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 49000];
+    verifyRefund(selectRefundRows($marked, $row, 104000)['Success'], 'Marked item refund failed');
+    verifyRefund(end(RefundBankFixture::$requests)['Receipt']['Items'] === [$markedLine], 'Codes, price or VAT did not match the selected marked unit');
+    verifyRefund(json_decode($marked->transaction['refunded_marking_data'], true)[89]['codes'] === [$code], 'Marked returns audit disagrees with transmitted receipt');
+    verifyRefund(!selectRefundRows($marked, $row, 49000)['Success'], 'Returned marked item became available again');
+
+    $custom = new RefundOrderFixture();
+    $custom->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($source);
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 93600];
+    verifyRefund(refundRequest($custom, 'transactionAction', ['mode' => 'custom', 'amount_rub' => '104'])['Success'], 'Compensation failed');
+    $actual = end(RefundBankFixture::$requests)['Receipt']['Items'];
+    $left = refundRequest($custom, 'transactionItems')['items'];
+    foreach ($actual as $i => $item) {
+        verifyRefund($item['Name'] === $source['Items'][$i]['Name'] && !isset($item['_refund_line'])
+            && $item['Amount'] + $left[$i]['line_total_kop'] === $source['Items'][$i]['Amount'], 'Compensation attribution or payload incorrect');
+    }
+    $nextAmount = $left[0]['line_total_kop'];
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 93600 - $nextAmount];
+    verifyRefund(selectRefundRows($custom, $row, 93600)['Success'] && end(RefundBankFixture::$requests)['Receipt']['Items'][0]['Price'] === $nextAmount,
+        'Product refund after compensation used its original sale price again');
+    $fee = new RefundOrderFixture();
+    $document105 = ['FfdVersion' => '1.05', 'Taxation' => 'usn_income_outcome', 'Items' => [
+        ['Name' => 'Детали', 'Price' => 50000, 'Quantity' => 2, 'Amount' => 100000, 'Tax' => 'none', 'PaymentMethod' => 'full_payment', 'PaymentObject' => 'commodity'],
+        ['Name' => 'Комиссия', 'Price' => 4000, 'Quantity' => 1, 'Amount' => 4000, 'Tax' => 'vat5', 'PaymentMethod' => 'full_payment', 'PaymentObject' => 'service'],
+    ]];
+    $fee->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($document105);
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 100000];
+    verifyRefund(selectRefundRows($fee, [['order_product_id' => 2, 'quantity' => 1]], 104000)['Success'], 'Fee refund failed');
+    $sent = end(RefundBankFixture::$requests);
+    verifyRefund($sent['Receipt']['Items'] === [$document105['Items'][1]] && $sent['Receipt']['FfdVersion'] === '1.05'
+        && !isset($sent['Receipt']['Payments']), 'Fee payload changed the original FFD 1.05 line');
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 50000];
+    verifyRefund(selectRefundRows($fee, $row, 100000)['Success'] && end(RefundBankFixture::$requests)['Receipt']['Items'][0]['Amount'] === 50000,
+        'Partial quantity refund after fee did not preserve the original unit price');
+
+    foreach (['AUTHORIZED', 'CONFIRMED'] as $status) {
+        $mirror = new RefundOrderFixture();
+        $mirror->transaction['status'] = $status;
+        $mirror->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($source);
+        RefundBankFixture::$responses[] = ['Success' => true, 'Status' => $status === 'CONFIRMED' ? 'REFUNDED' : 'REVERSED', 'NewAmount' => 0];
+        verifyRefund(refundRequest($mirror, 'transactionAction', ['mode' => 'full'])['Success'], 'Full cancel failed');
+        $sent = end(RefundBankFixture::$requests);
+        verifyRefund(!isset($sent['Receipt']) && !isset($sent['Amount']), 'Unexpected receipt or amount on bank-mirrored refund or void');
+    }
+
+    $fault = new RefundOrderFixture();
+    $fault->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($source);
+    RefundBankFixture::$responses[] = ['Success' => true, 'PaymentId' => 'wrong-id', 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 55000];
+    verifyRefund(!returnShipping($fault, 104000)['Success'] && $fault->transaction['refunded_amount'] === 0
+        && $fault->transaction['reconcile_required'] === 1, 'Unrelated gateway response booked a refund');
+    verifyRefund(!returnShipping($fault, 104000)['Success'], 'Ambiguous payment could be retried without reconciliation');
+    $fault->transaction['terminal_key'] = 'different';
+    verifyRefund(strpos(refundRequest($fault, 'transactionItems')['transaction']['refund_blocked'], 'терминал') !== false, 'Wrong terminal accepted');
+    $tooMany = array_replace($source, ['Items' => array_fill(0, 101, $line)]);
+    verifyRefund(!TbankReceiptBuilder::validateReceiptTotals($tooMany, 101 * 55000)['valid'], 'Exceeded the bank limit after line splitting');
     $paid = [
         'items' => [
             ['order_product_id' => 1, 'quantity' => 3, 'line_total_kop' => 1000],

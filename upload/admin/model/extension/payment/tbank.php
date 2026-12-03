@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.12.5';
+    private const DB_SCHEMA_VERSION = '3.12.6';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -78,6 +78,8 @@ class ModelExtensionPaymentTbank extends Model
                 `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT '',
                 `confirmed_items_json` TEXT NULL,
                 `refund_balance_json` MEDIUMTEXT NULL,
+                `sale_refund_receipt` MEDIUMTEXT NULL,
+                `closing_refund_receipt` MEDIUMTEXT NULL,
                 `fiscal_receipt_json` MEDIUMTEXT NULL,
                 `marking_data` MEDIUMTEXT NULL,
                 `refunded_marking_data` MEDIUMTEXT NULL,
@@ -946,6 +948,11 @@ class ModelExtensionPaymentTbank extends Model
             if (!isset($cols['confirmed_items_json'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` TEXT NULL AFTER `closing_receipt_sent`");
             }
+            foreach (['sale_refund_receipt', 'closing_refund_receipt'] as $column) {
+                if (!isset($cols[$column])) {
+                    $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `" . $column . "` MEDIUMTEXT NULL");
+                }
+            }
             if (!isset($cols['refund_balance_json'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `refund_balance_json` MEDIUMTEXT NULL");
             }
@@ -1164,13 +1171,13 @@ class ModelExtensionPaymentTbank extends Model
     public function updateTransaction(string $paymentId, array $fields): void
     {
         $sets = [];
-        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'refund_balance_json', 'fiscal_receipt_json', 'marking_data', 'refunded_marking_data'];
+        $allowed = ['status', 'order_sync_status', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'order_sync_progress', 'reconcile_attempts', 'next_reconcile_at', 'confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'pan', 'card_id', 'rebill_id', 'error_code', 'closing_receipt_sent', 'confirmed_items_json', 'refund_balance_json', 'sale_refund_receipt', 'fiscal_receipt_json', 'marking_data', 'refunded_marking_data'];
 
         foreach ($allowed as $col) {
             if (array_key_exists($col, $fields)) {
                 if (in_array($col, ['confirmed_amount', 'refunded_amount', 'admin_refunded_pending', 'closing_receipt_sent', 'order_sync_confirmed', 'order_sync_refunded', 'reconcile_required', 'reconcile_attempts'], true)) {
                     $sets[] = "`" . $col . "` = '" . (int)$fields[$col] . "'";
-                } elseif (in_array($col, ['fiscal_receipt_json', 'refund_balance_json'], true) && $fields[$col] === null) {
+                } elseif (in_array($col, ['fiscal_receipt_json', 'refund_balance_json', 'sale_refund_receipt'], true) && $fields[$col] === null) {
                     $sets[] = "`" . $col . "` = NULL";
                 } elseif ($col === 'next_reconcile_at' && ($fields[$col] === null || $fields[$col] === '')) {
                     $sets[] = "`next_reconcile_at` = NULL";
