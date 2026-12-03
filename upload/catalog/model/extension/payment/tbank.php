@@ -6,7 +6,7 @@
 class ModelExtensionPaymentTbank extends Model
 {
     /** @var string Current DB schema migration version */
-    private const DB_SCHEMA_VERSION = '3.12.4';
+    private const DB_SCHEMA_VERSION = '3.12.5';
     /** @var bool */
     private $closingColChecked = false;
     /** @var bool */
@@ -78,6 +78,9 @@ class ModelExtensionPaymentTbank extends Model
             }
             if (!isset($existingCols['confirmed_items_json'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` TEXT NULL AFTER `closing_receipt_sent`");
+            }
+            if (!isset($existingCols['refund_balance_json'])) {
+                $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `refund_balance_json` MEDIUMTEXT NULL");
             }
             if (!isset($existingCols['marking_data'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `marking_data` MEDIUMTEXT NULL AFTER `confirmed_items_json`");

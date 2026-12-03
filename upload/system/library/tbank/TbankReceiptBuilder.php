@@ -816,7 +816,20 @@ class TbankReceiptBuilder
         array $orderVouchers = []
     ): array {
         $breakdown = $this->prepareOrderBreakdown($orderProducts, $orderTotals, $paidTotalKopeks, $rubRate, $excludeShipping, $feeKopeks, $orderVouchers);
+        return $this->buildFromBreakdown($orderInfo, $breakdown, $selectedQtyMap, $includeShipping, $overrideMethod, $isClosingReceipt, $markingMap, $includeFee, $targetTotalKopeks);
+    }
 
+    public function buildFromBreakdown(
+        array $orderInfo,
+        array $breakdown,
+        array $selectedQtyMap,
+        bool $includeShipping,
+        ?string $overrideMethod = null,
+        bool $isClosingReceipt = false,
+        array $markingMap = [],
+        bool $includeFee = false,
+        ?int $targetTotalKopeks = null
+    ): array {
         $ffdVersion    = in_array((string)$this->config['ffd_version'], ['1.05', '1.2'], true)
             ? (string)$this->config['ffd_version']
             : '1.2';

@@ -1,0 +1,193 @@
+<?php
+/** Exercises the refund controller and bank payloads with an in-process HTTPS fixture. */
+define('DIR_SYSTEM', dirname(__DIR__) . '/upload/system/');
+define('DB_PREFIX', 'qa_');
+
+class Controller
+{
+    public $config, $currency, $db, $load, $request, $response, $user;
+    public $model_extension_payment_tbank, $model_localisation_order_status, $model_sale_order;
+}
+require DIR_SYSTEM . '../admin/controller/extension/payment/tbank.php';
+require DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
+
+final class RefundBankFixture
+{
+    public const PAYMENT_ID = '123456789';
+    public static $requests = [];
+    public static $responses = [];
+    public $context;
+    private $body;
+    private $offset = 0;
+
+    public function stream_open($url, $mode, $options, &$openedPath)
+    {
+        verifyRefund(in_array(basename($url), ['Cancel', 'GetState'], true), 'Unexpected bank endpoint');
+        verifyRefund(self::$responses !== [], 'Unexpected bank call');
+        $http = stream_context_get_options($this->context)['http'];
+        $request = json_decode($http['content'], true);
+        verifyRefund($http['method'] === 'POST' && $request['PaymentId'] === self::PAYMENT_ID && !empty($request['Token']), 'Unexpected bank request');
+        self::$requests[] = $request;
+        $this->body = json_encode(array_shift(self::$responses));
+        return true;
+    }
+
+    public function stream_stat() { return []; }
+    public function stream_eof() { return $this->offset >= strlen($this->body); }
+    public function stream_read($count)
+    {
+        $chunk = substr($this->body, $this->offset, $count);
+        $this->offset += strlen($chunk);
+        return $chunk;
+    }
+}
+
+final class RefundOrderFixture
+{
+    public $transaction = [
+        'order_id' => 42, 'payment_id' => RefundBankFixture::PAYMENT_ID, 'amount' => 104000,
+        'confirmed_amount' => 104000, 'status' => 'CONFIRMED', 'refunded_amount' => 0,
+    ];
+    public $output;
+    public $fiscal = true;
+    private $locked = false;
+
+    public function get($key)
+    {
+        return [
+            'config_store_id' => 0, 'config_currency' => 'RUB',
+            'payment_tbank_terminal_key' => '12345DEMO', 'payment_tbank_secret_key' => 'fixture',
+            'payment_tbank_environment' => 'production_tbank', 'payment_tbank_ssl_mode' => 'system',
+            'payment_tbank_http_transport' => 'stream', 'payment_tbank_fiscal_enabled' => $this->fiscal,
+        ][$key] ?? null;
+    }
+    public function has($key) { return $this->get($key) !== null; }
+    public function model($route) {}
+    public function getSymbolRight($currency) { return '₽'; }
+    public function getSymbolLeft($currency) { return ''; }
+    public function hasPermission($permission, $route) { return true; }
+    public function addHeader($header) {}
+    public function setOutput($output) { $this->output = json_decode($output, true); }
+    public function ensureClosingReceiptColumn() {}
+    public function getTransactionByPaymentId($id) { return $this->transaction; }
+    public function acquireAdvisoryLock($key, $seconds)
+    {
+        verifyRefund(!$this->locked && $key === 'tbank_wh_' . RefundBankFixture::PAYMENT_ID, 'Missing per-payment lock');
+        return $this->locked = true;
+    }
+    public function releaseAdvisoryLock($key) { $this->locked = false; }
+    public function updateTransaction($paymentId, $values)
+    {
+        verifyRefund($this->locked, 'Refund balance updated outside payment lock');
+        $this->transaction = array_replace($this->transaction, $values);
+    }
+    public function getOrder($id) { return ['store_id' => 0, 'total' => 1040, 'email' => 'buyer@example.invalid']; }
+    public function getOrderProductsWithTaxClass($id)
+    {
+        return [['order_product_id' => 89, 'product_id' => 1855, 'name' => 'Товар', 'quantity' => 1, 'price' => 550, 'total' => 550]];
+    }
+    public function getOrderTotals($id)
+    {
+        return [
+            ['code' => 'sub_total', 'value' => 550],
+            ['code' => 'shipping', 'title' => 'Доставка', 'value' => 490],
+            ['code' => 'total', 'value' => 1040],
+        ];
+    }
+    public function getOrderVouchers($id) { return []; }
+    public function getOrderStatuses() { return []; }
+    public function getStockReconcileSnapshot() { return []; }
+    public function addSilentOrderHistoryNote($orderId, $comment) {}
+    public function markOrderSyncCompleted($paymentId, $status, $confirmed, $refunded) {}
+    public function addLog($level, $method, $context, $orderId = 0, $paymentId = '') {}
+}
+
+function verifyRefund($condition, $case)
+{
+    if (!$condition) {
+        throw new RuntimeException($case);
+    }
+}
+
+function refundRequest(RefundOrderFixture $fixture, string $endpoint, array $post = []): array
+{
+    $controller = new ControllerExtensionPaymentTbank();
+    foreach (['config', 'currency', 'db', 'load', 'response', 'user', 'model_extension_payment_tbank', 'model_localisation_order_status', 'model_sale_order'] as $name) {
+        $controller->$name = $fixture;
+    }
+    $controller->request = (object)[
+        'server' => ['REQUEST_METHOD' => 'POST', 'SERVER_PROTOCOL' => 'HTTP/1.1'],
+        'post' => $post + ['operation' => 'cancel', 'action' => 'cancel', 'payment_id' => RefundBankFixture::PAYMENT_ID],
+    ];
+    $controller->$endpoint();
+    return $fixture->output;
+}
+
+function returnShipping(RefundOrderFixture $fixture, int $remaining): array
+{
+    return refundRequest($fixture, 'transactionAction', [
+        'mode' => 'items',
+        'selected_items' => json_encode(['items' => [], 'include_shipping' => true]),
+        'expected_remaining_kop' => $remaining,
+    ]);
+}
+
+verifyRefund(stream_wrapper_unregister('https') && stream_wrapper_register('https', RefundBankFixture::class), 'Could not isolate bank traffic');
+try {
+    $fixture = new RefundOrderFixture();
+    $initial = refundRequest($fixture, 'transactionItems');
+    verifyRefund($initial['transaction']['refund_itemized'] && $initial['shipping']['amount_kop'] === 49000, 'Initial shipping is not available');
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'PARTIAL_REFUNDED', 'NewAmount' => 55000];
+    $firstReply = returnShipping($fixture, 104000);
+    verifyRefund($firstReply['Success'], 'First shipping refund failed: ' . ($firstReply['Message'] ?? $firstReply['error'] ?? ''));
+    $sent = RefundBankFixture::$requests[0];
+    verifyRefund($sent['Amount'] === 49000 && array_column($sent['Receipt']['Items'], 'Name') === ['Доставка'], 'Shipping refund receipt includes other positions');
+
+    $next = refundRequest($fixture, 'transactionItems');
+    verifyRefund($next['transaction']['refund_itemized'] && $next['transaction']['remaining_kop'] === 55000
+        && !$next['shipping']['available'] && array_column($next['items'], 'order_product_id') === [89], 'Returned shipping is present in the new modal');
+    verifyRefund(!returnShipping($fixture, 104000)['Success'], 'A stale refund dialog was accepted');
+    verifyRefund(!returnShipping($fixture, 55000)['Success'] && count(RefundBankFixture::$requests) === 1,
+        'A duplicate shipping refund reached the bank despite fitting the payment balance');
+
+    $legacy = clone $fixture;
+    unset($legacy->transaction['refund_balance_json']);
+    $unknown = refundRequest($legacy, 'transactionItems');
+    verifyRefund(!$unknown['transaction']['refund_itemized'] && $unknown['transaction']['refund_blocked'] && $unknown['items'] === [],
+        'Unknown refund composition was inferred with fiscalization enabled');
+    $legacy->fiscal = false;
+    $unknown = refundRequest($legacy, 'transactionItems');
+    verifyRefund(!$unknown['transaction']['refund_itemized'] && !$unknown['transaction']['refund_blocked'] && $unknown['items'] === [],
+        'Unknown composition should still support an amount-only refund without fiscalization');
+
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'REFUNDED', 'NewAmount' => 0];
+    RefundBankFixture::$responses[] = ['Success' => true, 'Status' => 'REFUNDED', 'Amount' => 0];
+    verifyRefund(refundRequest($fixture, 'transactionAction', ['mode' => 'full', 'expected_remaining_kop' => 55000])['Success'],
+        'Refunding the remainder failed');
+    $sent = RefundBankFixture::$requests[1];
+    verifyRefund($sent['Amount'] === 55000 && array_column($sent['Receipt']['Items'], 'Name') === ['Товар'], 'Final receipt includes previously refunded shipping');
+    $last = refundRequest($fixture, 'transactionItems');
+    verifyRefund($last['transaction']['remaining_kop'] === 0 && $last['items'] === [] && !$last['shipping']['available'], 'Fully refunded order has selectable positions');
+
+    $paid = [
+        'items' => [
+            ['order_product_id' => 1, 'quantity' => 3, 'line_total_kop' => 1000],
+            ['order_product_id' => 2, 'quantity' => 1, 'line_total_kop' => 333],
+        ],
+        'shipping' => ['available' => false, 'amount_kop' => 0],
+        'fee' => ['available' => true, 'amount_kop' => 40],
+    ];
+    $first = TbankRefundItems::select($paid, [1 => 1], false, true);
+    verifyRefund(TbankRefundItems::total($first) === 373, 'Incorrect prorated unit or fee');
+    $saved = TbankRefundItems::record($paid, 'refund', $paid, $first, 373);
+    $left = TbankRefundItems::remaining($paid, 'refund', 373, $saved);
+    verifyRefund($left['items'][0]['quantity'] === 2.0 && $left['items'][0]['line_total_kop'] === 667
+        && $left['items'][1]['line_total_kop'] === 333 && !$left['fee']['available'], 'Residual quantities, identical-price position or fee is wrong');
+    verifyRefund(TbankRefundItems::select($left, [1 => 3, 2 => 1], false, false) === null, 'Stale product quantity was accepted');
+    verifyRefund(TbankRefundItems::select($left, [2 => 1], false, true) === null, 'Stale fee was accepted');
+    verifyRefund(TbankRefundItems::remaining($paid, 'refund', 400, $saved) === null, 'External refund incorrectly preserved itemized availability');
+    verifyRefund(TbankRefundItems::remaining($paid, 'hold', 373, $saved) === null, 'Captured refund balance was reused for a hold');
+    echo "Itemized refunds, duplicate and stale selections, legacy refunds, fiscal receipts and balance invariants passed.\n";
+} finally {
+    stream_wrapper_restore('https');
+}

@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.4)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.5)
  * Route: extension/payment/tbank
  */
 
@@ -430,7 +430,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.4';
+        $data['tbank_controller_version'] = '3.12.5';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -1314,23 +1314,27 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $orderInfo    = $this->model_sale_order->getOrder($orderId) ?: [];
         $orderStoreId = (int)($orderInfo['store_id'] ?? 0);
-        $products     = $this->model_extension_payment_tbank->getOrderProductsWithTaxClass($orderId);
-        if (empty($products)) {
-            $products = $this->model_sale_order->getOrderProducts($orderId);
-        }
-        $totals    = $this->model_sale_order->getOrderTotals($orderId);
-        $vouchers  = $this->model_extension_payment_tbank->getOrderVouchers($orderId);
         $rubRate   = $this->resolveOrderBankRate($orderInfo, [], $orderStoreId);
         $txAmountMode        = (string)($tx['amount_mode'] ?? 'full');
-        $exclShip            = ($txAmountMode === 'without_shipping');
-        $txFeeKop            = max(0, (int)($tx['fee_amount'] ?? 0));
         $fullOrderKop        = (int)round((float)($orderInfo['total'] ?? 0) * $rubRate * 100);
         $isPartialPrepayment = in_array($txAmountMode, ['percent', 'fixed'], true)
             && $fullOrderKop > 0
             && $txAmount < $fullOrderKop;
 
         $builder   = $this->createReceiptBuilder([], $orderStoreId);
-        $breakdown = $builder->prepareOrderBreakdown($products, $totals, $txAmount, $rubRate, $exclShip, $txFeeKop, $vouchers);
+        $breakdown = $this->transactionBreakdown($tx, $builder, $rubRate);
+        $refundItemized = true;
+        if (($this->request->post['operation'] ?? '') === 'cancel') {
+            $refund = $this->refundBreakdown($tx, $breakdown, $effectiveBase, $alreadyRefunded, $isHold);
+            $refundItemized = $refund !== null;
+            if ($refundItemized) {
+                $breakdown = $refund['available'];
+            } else {
+                $breakdown['items'] = [];
+                $breakdown['shipping']['available'] = false;
+                $breakdown['fee']['available'] = false;
+            }
+        }
 
         $pm         = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_payment_method', 'full_prepayment') ?: 'full_prepayment');
         $source = json_decode((string)($tx['fiscal_receipt_json'] ?? ''), true);
@@ -1360,6 +1364,10 @@ class ControllerExtensionPaymentTbank extends Controller
             ? (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_send_basket_items', false)
             : true;
         $fiscalEnabled = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_fiscal_enabled', false);
+        $refundBlocked = '';
+        if (($this->request->post['operation'] ?? '') === 'cancel') {
+            $refundBlocked = $this->refundBlockReason($tx, $remainingKop, $isHold, $refundItemized, $fiscalEnabled);
+        }
         $ffdVersion    = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_ffd_version', '1.2') ?: '1.2');
         $markingFlag   = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
 
@@ -1425,6 +1433,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 'amount_kop'            => $txAmount,
                 'confirmed_kop'         => $confirmedKop,
                 'refunded_kop'          => $alreadyRefunded,
+                'refund_itemized'       => $refundItemized,
+                'refund_blocked'        => $refundBlocked,
                 'remaining_kop'         => $remainingKop,
                 'closing_receipt_sent'  => !empty($tx['closing_receipt_sent']),
                 'reconcile_required'    => !empty($tx['reconcile_required']),
@@ -1453,6 +1463,75 @@ class ControllerExtensionPaymentTbank extends Controller
             'paid_total_kop'  => $breakdown['paid_total_kop'],
             'stock_reconcile' => $stockReconcile,
         ]);
+    }
+
+    private function transactionBreakdown(array $tx, TbankReceiptBuilder $builder, float $rubRate): array
+    {
+        $orderId = (int)$tx['order_id'];
+        $products = $this->model_extension_payment_tbank->getOrderProductsWithTaxClass($orderId)
+            ?: $this->model_sale_order->getOrderProducts($orderId);
+        return $builder->prepareOrderBreakdown(
+            $products,
+            $this->model_sale_order->getOrderTotals($orderId),
+            (int)$tx['amount'],
+            $rubRate,
+            ($tx['amount_mode'] ?? '') === 'without_shipping',
+            max(0, (int)($tx['fee_amount'] ?? 0)),
+            $this->model_extension_payment_tbank->getOrderVouchers($orderId)
+        );
+    }
+
+    private function refundBreakdown(array $tx, array $original, int $effectiveBase, int $refunded, bool $isHold): ?array
+    {
+        require_once DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
+        $kind = $isHold ? 'hold' : 'refund';
+        $paid = $original;
+        if ($effectiveBase !== (int)$tx['amount']) {
+            $captured = json_decode((string)($tx['confirmed_items_json'] ?? ''), true);
+            if (($captured['mode'] ?? '') !== 'items' || !is_array($captured['items'] ?? null)) {
+                return null;
+            }
+            $paid = \TbankRefundItems::select($original, $captured['items'], !empty($captured['include_shipping']), !empty($captured['include_fee']));
+        }
+        if ($paid === null || \TbankRefundItems::total($paid) !== $effectiveBase) {
+            return null;
+        }
+        $available = \TbankRefundItems::remaining($paid, $kind, $refunded, $tx['refund_balance_json'] ?? null);
+        return $available === null ? null : ['paid' => $paid, 'available' => $available, 'kind' => $kind];
+    }
+
+    private function refundBlockReason(array $tx, int $remainingKop, bool $isHold, bool $itemized, bool $fiscalEnabled, bool $custom = false): string
+    {
+        if ($remainingKop <= 0 || (!$isHold && !in_array(strtoupper((string)$tx['status']), ['CONFIRMED', 'PARTIAL_REFUNDED'], true))
+            || !empty($tx['reconcile_required'])) {
+            return 'По платежу нет доступной суммы для возврата или требуется сверка статуса с банком.';
+        }
+        if (!$itemized && !$isHold && $fiscalEnabled && ((int)($tx['refunded_amount'] ?? 0) > 0 || $custom || !empty($tx['closing_receipt_sent']))) {
+            return 'Состав возврата нельзя восстановить по сохранённым данным. Для корректного чека сверьте позиции по документам предыдущих операций.';
+        }
+        return '';
+    }
+
+    private function buildRefundReceipt(
+        TbankReceiptBuilder $builder,
+        array $order,
+        array $selection,
+        ?string $method,
+        array $marking,
+        ?int $targetKop = null
+    ): ?array {
+        $built = $builder->buildFromBreakdown(
+            $order,
+            $selection,
+            array_column($selection['items'], 'quantity', 'order_product_id'),
+            $selection['shipping']['available'],
+            $method,
+            false,
+            $marking,
+            $selection['fee']['available'],
+            $targetKop
+        );
+        return $built['receipt'];
     }
 
     /**
@@ -1714,14 +1793,27 @@ class ControllerExtensionPaymentTbank extends Controller
                     return;
 
                 case 'cancel':
-                    if (in_array($txStatus, ['REFUNDED', 'REVERSED', 'CANCELED', 'REJECTED', 'DEADLINE_EXPIRED'], true)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Операция уже завершена (статус: ' . $txStatus . ').']);
+                    $expectedRemaining = $this->request->post['expected_remaining_kop'] ?? null;
+                    if ($expectedRemaining !== null && (string)$expectedRemaining !== (string)$remainingKop) {
+                        $this->sendJson(['Success' => false, 'error' => 'Остаток платежа изменился. Откройте окно возврата заново.']);
                         return;
                     }
 
                     $isHoldOrPreAuth = in_array($txStatus, ['NEW', 'FORM_SHOWED', 'AUTHORIZED', 'PARTIAL_REVERSED'], true);
                     $isClosingSent   = !empty($tx['closing_receipt_sent']);
                     $receiptOverride = $isClosingSent ? 'full_payment' : null;
+                    $fiscalEnabled = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_fiscal_enabled', false);
+                    $builder = $this->createReceiptBuilder([], $orderStoreId);
+                    $rate = $this->resolveOrderBankRate($orderInfoForStore ?: [], [], $orderStoreId);
+                    $refund = $this->refundBreakdown(
+                        $tx, $this->transactionBreakdown($tx, $builder, $rate), $effectiveBase, $alreadyRefunded, $isHoldOrPreAuth
+                    );
+                    $selectedRefund = null;
+                    $refundBlocked = $this->refundBlockReason($tx, $remainingKop, $isHoldOrPreAuth, $refund !== null, $fiscalEnabled, $mode === 'custom');
+                    if ($refundBlocked !== '') {
+                        $this->sendJson(['Success' => false, 'error' => $refundBlocked]);
+                        return;
+                    }
 
                     $savedMarkRaw    = trim((string)($tx['marking_data'] ?? ''));
                     $savedMarkingMap = $savedMarkRaw !== '' ? json_decode($savedMarkRaw, true) : null;
@@ -1736,18 +1828,20 @@ class ControllerExtensionPaymentTbank extends Controller
                     $availableMarkingMap = $this->subtractReturnedMarking($savedMarkingMap, $refundedMarkingMap);
                     $hasSavedMarking     = !empty($availableMarkingMap);
 
-                    $savedConfRaw = trim((string)($tx['confirmed_items_json'] ?? ''));
-                    $savedConf    = $savedConfRaw !== '' ? json_decode($savedConfRaw, true) : null;
-                    if (!is_array($savedConf)) {
-                        $savedConf = null;
-                    }
-
                     $receipt          = null;
                     $apiAmountKop     = null;
                     $targetKop        = $remainingKop;
                     $returnedMarkNow  = [];
 
                     if ($mode === 'items') {
+                        $selectedRefund = $refund === null ? null : \TbankRefundItems::select($refund['available'], $selectedQtyMap, $includeShipping, $includeFee);
+                        if ($selectedRefund === null) {
+                            $this->sendJson([
+                                'Success' => false,
+                                'error' => 'Выбранные позиции недоступны для возврата. Откройте окно заново и проверьте остаток по позициям.',
+                            ]);
+                            return;
+                        }
                         $returnMarkingMap = $isClosingSent ? $this->parseMarkingJsonPost(true, $orderStoreId) : [];
                         $markErr = $this->validateMarkingCountAgainstSelection($returnMarkingMap, $selectedQtyMap);
                         if ($markErr !== null) {
@@ -1779,8 +1873,7 @@ class ControllerExtensionPaymentTbank extends Controller
                             return;
                         }
                         $returnedMarkNow = $returnMarkingMap;
-                        $built = $this->buildOrderReceiptFromSelection((int)$tx['order_id'], $txAmount, $selectedQtyMap, $includeShipping, $receiptOverride, false, $returnMarkingMap, $txExclShp, $includeFee, $txFeeKop, $orderStoreId);
-                        $targetKop = (int)$built['amount_kop'];
+                        $targetKop = \TbankRefundItems::total($selectedRefund);
                         if ($targetKop <= 0) {
                             $this->sendJson(['Success' => false, 'error' => 'Не удалось рассчитать сумму выбранных позиций.']);
                             return;
@@ -1803,7 +1896,9 @@ class ControllerExtensionPaymentTbank extends Controller
                             } else {
                                 // Scenario 3 & 4: exact itemized Receipt.Items (full_payment + direct VAT if closing sent, else prepayment + calculated VAT)
                                 $apiAmountKop = $targetKop;
-                                $receipt      = $built['receipt'];
+                                $receipt      = $fiscalEnabled
+                                    ? $this->buildRefundReceipt($builder, $orderInfoForStore ?: [], $selectedRefund, $receiptOverride, $returnMarkingMap)
+                                    : null;
                             }
                         }
                     } else {
@@ -1815,10 +1910,13 @@ class ControllerExtensionPaymentTbank extends Controller
                         $targetKop = ($mode === 'custom' && $amountKop !== null)
                             ? $amountKop
                             : $remainingKop;
+                        if ($mode === 'full' && $refund !== null) {
+                            $selectedRefund = $refund['available'];
+                        }
 
                         if ($isHoldOrPreAuth) {
                             // Scenario 1 (Hold / pre-auth void): T-Kassa has not punched a fiscal receipt yet -> omit Receipt
-                            $apiAmountKop = ($mode === 'custom' && ($alreadyRefunded > 0 || $targetKop < $remainingKop)) ? $targetKop : null;
+                            $apiAmountKop = ($alreadyRefunded > 0 || $targetKop < $remainingKop) ? $targetKop : null;
                         } else {
                             $isPartialCancel = ($alreadyRefunded > 0) || ($mode === 'custom' && $targetKop < $effectiveBase);
 
@@ -1834,36 +1932,12 @@ class ControllerExtensionPaymentTbank extends Controller
                                 // Scenario 2 (Full refund before closing receipt): per T-Bank API v2 docs omit Amount & Receipt
                                 $apiAmountKop = null;
                                 $receipt      = null;
-                            } elseif (!$isPartialCancel && $isClosingSent) {
-                                // Scenario 4 (Full refund AFTER closing receipt): explicit full_payment + direct VAT + remaining Chestny Znak MarkCodes
-                                $targetKop       = $effectiveBase;
-                                $returnedMarkNow = $availableMarkingMap;
-                                if ($savedConf !== null && ($savedConf['mode'] ?? '') === 'items' && !empty($savedConf['items']) && is_array($savedConf['items'])) {
-                                    $builtFull = $this->buildOrderReceiptFromSelection(
-                                        (int)$tx['order_id'],
-                                        $txAmount,
-                                        $savedConf['items'],
-                                        !empty($savedConf['include_shipping']),
-                                        'full_payment',
-                                        false,
-                                        $availableMarkingMap,
-                                        $txExclShp,
-                                        !empty($savedConf['include_fee']),
-                                        $txFeeKop,
-                                        $orderStoreId
-                                    );
-                                    $receipt = $builtFull['receipt'];
-                                } else {
-                                    $feeForFull = ($targetKop === $txAmount) ? $txFeeKop : 0;
-                                    $receipt    = $this->buildOrderReceipt((int)$tx['order_id'], $targetKop, 'full_payment', false, $feeForFull, $txExclShp, $availableMarkingMap, $orderStoreId);
-                                }
-                                $apiAmountKop = ($receipt !== null) ? $targetKop : null;
                             } else {
-                                // Scenario 3 (Partial refund after CONFIRMED): Amount & Receipt mandatory per T-Bank API v2
                                 $apiAmountKop = $targetKop;
-                                $receipt      = $isClosingSent
-                                    ? $this->buildOrderReceipt((int)$tx['order_id'], $targetKop, 'full_payment', false, 0, $txExclShp, [], $orderStoreId)
-                                    : $this->buildOrderReceipt((int)$tx['order_id'], $targetKop, null, false, 0, $txExclShp, [], $orderStoreId);
+                                $returnedMarkNow = ($mode === 'full' && $isClosingSent) ? $availableMarkingMap : [];
+                                if ($fiscalEnabled && $refund !== null) {
+                                    $receipt = $this->buildRefundReceipt($builder, $orderInfoForStore ?: [], $refund['available'], $receiptOverride, $returnedMarkNow, $targetKop);
+                                }
                             }
                         }
                     }
@@ -1938,7 +2012,14 @@ class ControllerExtensionPaymentTbank extends Controller
                             $updateData['admin_refunded_pending'] = 0;
                         }
 
-                        if (!empty($returnedMarkNow) && $isRefundOrReversalStatus) {
+                        $confirmedRefund = $isRefundOrReversalStatus && !empty($res['Status']) && empty($rec['needs_reconcile'])
+                            && $addedNow === $targetKop && $addedNow > 0;
+                        if ($confirmedRefund && $selectedRefund !== null) {
+                            $updateData['refund_balance_json'] = \TbankRefundItems::record(
+                                $refund['paid'], $refund['kind'], $refund['available'], $selectedRefund, $finalRefunded
+                            );
+                        }
+                        if ($confirmedRefund && !empty($returnedMarkNow)) {
                             $mergedReturned = $this->mergeReturnedMarking($refundedMarkingMap, $returnedMarkNow);
                             $updateData['refunded_marking_data'] = (string)json_encode($mergedReturned, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                         }

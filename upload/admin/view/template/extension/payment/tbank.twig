@@ -694,11 +694,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.4' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.5' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.4), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.5), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -867,7 +867,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.4') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.5') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -2098,6 +2098,7 @@
               </div>
               <div class="tbank-txm-full-sum" id="tbank-tx-modal-full-sum">0,00 ₽</div>
             </div>
+            <button type="button" class="tbank-txm-custom-toggle" id="tbank-tx-modal-btn-to-custom-from-full" style="display:none;">Указать сумму возврата</button>
           </div>
 
           <div id="tbank-tx-modal-pane-items" style="display:none;">
@@ -2833,7 +2834,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.4') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.5') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -3995,6 +3996,10 @@
       }
 
       // action === 'cancel'
+      if (tx.refund_blocked || (tx.refund_itemized === false && isReturnMarkingActive() && Number(tx.refunded_kop || 0) > 0)) {
+        $submit.prop('disabled', true).text('Возврат недоступен');
+        return;
+      }
       if (tx.is_hold) {
         $main.text('К разморозке: ' + fmtRub(totalKop));
         if (totalKop <= 0) {
@@ -4049,11 +4054,13 @@
 
     $('#' + MID + '-mode-full').on('click', function() { setMode('full'); });
     $('#' + MID + '-mode-items').on('click', function() { setMode('items'); });
-    $('#' + MID + '-btn-to-custom').on('click', function() {
+    $('#' + MID + '-btn-to-custom, #' + MID + '-btn-to-custom-from-full').on('click', function() {
       setMode('custom');
       $('#' + MID + '-custom-rub').focus();
     });
-    $('#' + MID + '-btn-to-items').on('click', function() { setMode('items'); });
+    $('#' + MID + '-btn-to-items').on('click', function() {
+      setMode(state.action === 'cancel' && state.data.transaction.refund_itemized === false ? 'full' : 'items');
+    });
     $('#' + MID + '-custom-rub').on('input', function() {
       showModalError('');
       updateSummary();
@@ -4415,7 +4422,7 @@
       $.ajax({
         url: URL_TX_ITEMS,
         type: 'POST',
-        data: { payment_id: paymentId },
+        data: { payment_id: paymentId, operation: action },
         dataType: 'json',
         timeout: 20000
       }).done(function(res) {
@@ -4530,10 +4537,23 @@
           Number(tx.refunded_kop || 0) > 0 ||
           !!(res.fiscal && res.fiscal.marking_enabled)
         );
-        var cancelNeedsItemsOnly = (action === 'cancel' && hasMarkedReturn && Number(tx.refunded_kop || 0) > 0);
-        var showModes = ((action !== 'closing_receipt') || closingNeedsItems) && !cancelNeedsItemsOnly;
+        var refundItemsUnavailable = action === 'cancel' && tx.refund_itemized === false;
+        var cancelNeedsItemsOnly = action === 'cancel' && hasMarkedReturn && Number(tx.refunded_kop || 0) > 0;
+        var refundBlocked = action === 'cancel' && (
+          tx.refund_blocked || (refundItemsUnavailable && cancelNeedsItemsOnly && 'Для возврата маркированного товара сверьте состав прежних операций и коды DataMatrix.')
+        );
+        var showModes = (action !== 'closing_receipt' || closingNeedsItems)
+          && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked;
         $('#' + MID + '-modes').toggle(showModes);
         $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && !hasMarkedReturn);
+        var allowRefundAmount = refundItemsUnavailable && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
+        $('#' + MID + '-btn-to-custom-from-full').toggle(allowRefundAmount);
+        $('#' + MID + '-btn-to-items').text(refundItemsUnavailable ? '← Вернуться к возврату остатка' : '← Вернуться к выбору позиций заказа');
+        if (refundBlocked) {
+          $('#' + MID + '-full-meta').text(refundBlocked);
+        } else if (refundItemsUnavailable) {
+          $('#' + MID + '-full-meta').text('По данным платежа доступен возврат по сумме. Состав остатка по позициям не подтверждён.');
+        }
         $('#' + MID + '-mode-full').text(
           action === 'confirm' ? ('Списать всё (' + fmtRub(maxKop) + ')') :
           (action === 'closing_receipt' ? ((res.fiscal && res.fiscal.marking_enabled ? 'Без кодов маркировки (' : 'Вся сумма остатка (') + fmtRub(maxKop) + ')') :
@@ -4548,7 +4568,7 @@
         $('#' + MID + '-loading').hide();
         $('#' + MID + '-callout, #' + MID + '-summary, #' + MID + '-content').show();
         renderItemsTable();
-        setMode((closingNeedsItems || cancelNeedsItemsOnly) ? 'items' : 'full');
+        setMode((closingNeedsItems || (cancelNeedsItemsOnly && !refundItemsUnavailable && !refundBlocked)) ? 'items' : 'full');
       }).fail(function(xhr, textStatus, errorThrown) {
         if (requestSequence !== txDetailsSequence) return;
         $('#' + MID + '-loading').hide();
@@ -4569,6 +4589,9 @@
         mode: state.mode,
         amount_rub: ''
       };
+      if (state.action === 'cancel') {
+        payload.expected_remaining_kop = state.data.transaction.remaining_kop;
+      }
 
       if (state.action === 'reconcile_order') {
         var sr = (state.data && state.data.stock_reconcile) ? state.data.stock_reconcile : null;

@@ -273,6 +273,7 @@
               </div>
               <div class="tbank-txm-full-sum" id="tbank-order-tx-modal-full-sum">0,00 ₽</div>
             </div>
+            <button type="button" class="tbank-txm-custom-toggle" id="tbank-order-tx-modal-btn-to-custom-from-full" style="display:none;">Указать сумму возврата</button>
           </div>
 
           <div id="tbank-order-tx-modal-pane-items" style="display:none;">
@@ -1353,6 +1354,10 @@
       }
 
       // action === 'cancel'
+      if (tx.refund_blocked || (tx.refund_itemized === false && isReturnMarkingActive() && Number(tx.refunded_kop || 0) > 0)) {
+        $submit.prop('disabled', true).text('Возврат недоступен');
+        return;
+      }
       if (tx.is_hold) {
         $main.text('К разморозке: ' + fmtRub(totalKop));
         if (totalKop <= 0) {
@@ -1407,11 +1412,13 @@
 
     $('#' + MID + '-mode-full').on('click', function() { setMode('full'); });
     $('#' + MID + '-mode-items').on('click', function() { setMode('items'); });
-    $('#' + MID + '-btn-to-custom').on('click', function() {
+    $('#' + MID + '-btn-to-custom, #' + MID + '-btn-to-custom-from-full').on('click', function() {
       setMode('custom');
       $('#' + MID + '-custom-rub').focus();
     });
-    $('#' + MID + '-btn-to-items').on('click', function() { setMode('items'); });
+    $('#' + MID + '-btn-to-items').on('click', function() {
+      setMode(state.action === 'cancel' && state.data.transaction.refund_itemized === false ? 'full' : 'items');
+    });
     $('#' + MID + '-custom-rub').on('input', function() {
       showModalError('');
       updateSummary();
@@ -1773,7 +1780,7 @@
       $.ajax({
         url: URL_ORDER_TX_ITEMS,
         type: 'POST',
-        data: { payment_id: paymentId },
+        data: { payment_id: paymentId, operation: action },
         dataType: 'json',
         timeout: 20000
       }).done(function(res) {
@@ -1888,10 +1895,23 @@
           Number(tx.refunded_kop || 0) > 0 ||
           !!(res.fiscal && res.fiscal.marking_enabled)
         );
-        var cancelNeedsItemsOnly = (action === 'cancel' && hasMarkedReturn && Number(tx.refunded_kop || 0) > 0);
-        var showModes = ((action !== 'closing_receipt') || closingNeedsItems) && !cancelNeedsItemsOnly;
+        var refundItemsUnavailable = action === 'cancel' && tx.refund_itemized === false;
+        var cancelNeedsItemsOnly = action === 'cancel' && hasMarkedReturn && Number(tx.refunded_kop || 0) > 0;
+        var refundBlocked = action === 'cancel' && (
+          tx.refund_blocked || (refundItemsUnavailable && cancelNeedsItemsOnly && 'Для возврата маркированного товара сверьте состав прежних операций и коды DataMatrix.')
+        );
+        var showModes = (action !== 'closing_receipt' || closingNeedsItems)
+          && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked;
         $('#' + MID + '-modes').toggle(showModes);
         $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && !hasMarkedReturn);
+        var allowRefundAmount = refundItemsUnavailable && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
+        $('#' + MID + '-btn-to-custom-from-full').toggle(allowRefundAmount);
+        $('#' + MID + '-btn-to-items').text(refundItemsUnavailable ? '← Вернуться к возврату остатка' : '← Вернуться к выбору позиций заказа');
+        if (refundBlocked) {
+          $('#' + MID + '-full-meta').text(refundBlocked);
+        } else if (refundItemsUnavailable) {
+          $('#' + MID + '-full-meta').text('По данным платежа доступен возврат по сумме. Состав остатка по позициям не подтверждён.');
+        }
         $('#' + MID + '-mode-full').text(
           action === 'confirm' ? ('Списать всё (' + fmtRub(maxKop) + ')') :
           (action === 'closing_receipt' ? ((res.fiscal && res.fiscal.marking_enabled ? 'Без кодов маркировки (' : 'Вся сумма остатка (') + fmtRub(maxKop) + ')') :
@@ -1906,7 +1926,7 @@
         $('#' + MID + '-loading').hide();
         $('#' + MID + '-callout, #' + MID + '-summary, #' + MID + '-content').show();
         renderItemsTable();
-        setMode((closingNeedsItems || cancelNeedsItemsOnly) ? 'items' : 'full');
+        setMode((closingNeedsItems || (cancelNeedsItemsOnly && !refundItemsUnavailable && !refundBlocked)) ? 'items' : 'full');
       }).fail(function(xhr, textStatus, errorThrown) {
         if (requestSequence !== txDetailsSequence) return;
         $('#' + MID + '-loading').hide();
@@ -1927,6 +1947,9 @@
         mode: state.mode,
         amount_rub: ''
       };
+      if (state.action === 'cancel') {
+        payload.expected_remaining_kop = state.data.transaction.remaining_kop;
+      }
 
       if (state.action === 'reconcile_order') {
         var sr = (state.data && state.data.stock_reconcile) ? state.data.stock_reconcile : null;
