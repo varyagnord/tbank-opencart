@@ -3287,14 +3287,17 @@ class ControllerExtensionPaymentTbank extends Controller
     private function checkoutUi(array $channels, string $selected, float $discount, string $inputName): array
     {
         $dir = DIR_SYSTEM . 'library/tbank/checkout/';
-        $labels = ['card' => 'Банковская карта / Mir Pay', 'sbp_qr' => 'СБП', 'tpay' => 'T-Pay'];
+        $methods = [
+            'card'   => ['Картой или Mir Pay', 'card.svg', 26, 22],
+            'sbp_qr' => ['СБП', 'sbp.svg', 20, 24],
+            'tpay'   => ['T-Pay', 'tpay.svg', 48, 20],
+        ];
         $options = '';
         foreach (array_keys(array_filter($channels)) as $channel) {
-            $label = $labels[$channel];
-            if ($channel === 'tpay') {
-                $label = '<img alt="" width="48" height="20" src="data:image/svg+xml;base64,'
-                    . base64_encode(file_get_contents($dir . 'tpay.svg')) . '">' . $label;
-            } elseif ($channel === 'sbp_qr' && $discount > 0) {
+            [$name, $icon, $width, $height] = $methods[$channel];
+            $label = '<img alt="" width="' . $width . '" height="' . $height . '" src="data:image/svg+xml;base64,'
+                . base64_encode(file_get_contents($dir . $icon)) . '">' . $name;
+            if ($channel === 'sbp_qr' && $discount > 0) {
                 $label .= ' <strong>−' . rtrim(rtrim(number_format($discount, 1, '.', ''), '0'), '.') . '%</strong>';
             }
             $options .= '<label class="tb-option' . ($channel === $selected ? ' is-selected' : '') . '"><input type="radio" name="' . $inputName . '" value="' . $channel
