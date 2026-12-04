@@ -5,7 +5,8 @@
 .tbank-saved-card-opt.is-expired { opacity: 0.65; cursor: not-allowed; background: #f8fafc; }
 .tbank-saved-card-opt:last-child { margin-bottom: 0; }
 .tbank-card-brand { display: inline-block; padding: 1px 6px; border-radius: 4px; background: #111317; color: #FFDD2D; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
-.tbank-iframe-box { display: none; border: 1px solid #dfe5ec; border-radius: 8px; overflow: hidden; margin-bottom: 16px; background: #fff; }
+.tbank-iframe-box { border: 1px solid #dfe5ec; border-radius: 8px; overflow: hidden; margin-bottom: 16px; background: #fff; }
+.tbank-iframe-box[hidden], .tbank-iframe-box:not([hidden]) ~ .buttons[data-tb-choice] { display: none !important; }
 .tbank-iframe-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 9px 12px; background: #f8fafc; border-bottom: 1px solid #e5e7eb; font-size: 12.5px; color: #334155; }
 @media (max-width: 767px) {
   #tbank-payment-iframe { height: 480px !important; }
@@ -36,7 +37,7 @@
       Сейчас заказ будет оформлен без перехода к оплате. После проверки менеджер подтвердит заказ — оплата картой, по СБП или через T-Pay станет доступна в личном кабинете и по защищённой ссылке.
     </p>
     {% endif %}
-  <div id="tbank-error" class="alert alert-danger" style="display:none;"></div>
+  <div id="tbank-error" role="alert" class="alert alert-danger" style="display:none;"></div>
   <div class="buttons" data-tb-choice>
     <div class="pull-right">
       <button type="button" id="button-tbank-deferred" data-reason="{{ deferred_reason|default('deferred') }}" class="btn btn-primary tb-action">
@@ -92,11 +93,11 @@
   </div>
   {% endif %}
 
-  <div id="tbank-error" class="alert alert-danger" style="display:none;"></div>
+  <div id="tbank-error" role="alert" class="alert alert-danger" style="display:none;"></div>
 
   {{ checkout_panel|raw }}
 
-  <div id="tbank-iframe-box" class="tbank-iframe-box">
+  <div id="tbank-iframe-box" class="tbank-iframe-box" hidden>
     <div class="tbank-iframe-bar">
       <span><i class="fa fa-lock text-success"></i> <strong>Защищённая форма оплаты Т-Банк</strong> (PCI DSS)</span>
       <span>
@@ -132,6 +133,7 @@
   }
 
   var pollTimer = null;
+  var pollRequest = null;
   var closeSbp = null;
   var disposed = false;
   var PAYMENT_FORM_MODE = '{{ payment_form_mode|default("redirect")|e("js") }}';
@@ -151,6 +153,7 @@
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+    if (pollRequest) { pollRequest.abort(); }
     if (closeSbp) { closeSbp(); closeSbp = null; }
   }
 
@@ -209,12 +212,17 @@
   $(document).off('change.tbankCheckout').on('change.tbankCheckout', 'input[name="tbank_channel"], input[name="tbank_saved_card_id"]', syncCardControlsUi);
   syncCardControlsUi();
 
-  $('#btn-tbank-iframe-close').on('click', function() {
-    stopPolling();
+  function closeBankForm() {
+    $('#tbank-iframe-box').prop('hidden', true);
     $('#tbank-payment-iframe').attr('src', 'about:blank');
-    $('#tbank-iframe-box').hide();
     setActionButtonsDisabled(false);
     syncCardControlsUi();
+    $('#button-tbank-confirm').trigger('focus');
+  }
+
+  $('#btn-tbank-iframe-close').on('click', function() {
+    stopPolling();
+    closeBankForm();
   });
 
   function setActionButtonsDisabled(disabled) {
@@ -276,7 +284,6 @@
     stopPolling();
     $('#tbank-error').hide().text('');
     $('#button-tbank-shortage-deferred').remove();
-    $('#tbank-iframe-box').hide();
     setActionButtonsDisabled(true);
     $btn.text(savedCardId > 0 ? 'Оплата в 1 клик...' : 'Создание платежа...');
 
@@ -355,8 +362,8 @@
         if (channel === 'card' && PAYMENT_FORM_MODE === 'iframe' && isSafeHttps(res.payment_url)) {
           $('#tbank-iframe-external').attr('href', res.payment_url);
           $('#tbank-payment-iframe').attr('src', res.payment_url);
-          $('#tbank-iframe-box').show();
-          $btn.text('Ожидание завершения оплаты...');
+          $('#tbank-iframe-box').prop('hidden', false);
+          $('#tbank-payment-iframe').trigger('focus');
           startStatusPolling(res.payment_id, 1800);
           scrollIntoViewSmooth('#tbank-iframe-box');
           return;
@@ -379,18 +386,15 @@
     });
   });
 
-  var pollInFlight = false;
-
   function checkStatusOnce(paymentId, onDone) {
-    if (!paymentId || pollInFlight) {
+    if (!paymentId || pollRequest) {
       if (onDone) onDone(null);
       return;
     }
     var statusBase = decodeOcUrl('{{ url_status|e("js") }}');
     var successUrl = decodeOcUrl('{{ url_success|e("js") }}');
     var sep = (statusBase.indexOf('?') !== -1) ? '&' : '?';
-    pollInFlight = true;
-    $.ajax({
+    pollRequest = $.ajax({
       url: statusBase + sep + 'payment_id=' + encodeURIComponent(paymentId),
       type: 'GET',
       dataType: 'json',
@@ -404,18 +408,15 @@
       }
       if (st && st.failed) {
         stopPolling();
-        $('#tbank-iframe-box').hide();
-        $('#tbank-payment-iframe').attr('src', 'about:blank');
         $('#tbank-error').text('Оплата не была завершена (статус: ' + (st.status || 'REJECTED') + '). Попробуйте снова или выберите другой способ оплаты.').show();
-        setActionButtonsDisabled(false);
-        syncCardControlsUi();
+        closeBankForm();
         return;
       }
       if (onDone) onDone(st);
     }).fail(function() {
       if (onDone) onDone(null);
     }).always(function() {
-      pollInFlight = false;
+      pollRequest = null;
     });
   }
 
@@ -432,8 +433,10 @@
       var elapsedSec = (Date.now() - startedAt) / 1000;
       if (elapsedSec >= maxSec) {
         stopPolling();
-        setActionButtonsDisabled(false);
-        syncCardControlsUi();
+        if ($('#tbank-iframe-box').prop('hidden')) {
+          setActionButtonsDisabled(false);
+          syncCardControlsUi();
+        }
         return;
       }
       var delayMs = elapsedSec < 300 ? 3000 : (elapsedSec < 900 ? 5000 : 10000);
