@@ -1,0 +1,24 @@
+<section class="tb-sbp" hidden aria-label="Оплата по СБП">
+  <header class="tb-sbp-head"><h3 tabindex="-1">Оплата по СБП</h3><strong data-sbp="amount"></strong></header>
+  <div class="tb-sbp-body">
+    <img data-sbp="image" alt="QR-код для оплаты заказа через СБП" width="216" height="216" hidden>
+    <div class="tb-sbp-content">
+      <p data-sbp="instruction" hidden>Отсканируйте QR-код в приложении вашего банка.</p>
+      <a data-sbp="open" class="btn btn-primary tb-action" target="_blank" rel="noopener noreferrer" hidden>Открыть в приложении банка</a>
+      <button type="button" class="tb-link" data-sbp="toggle" aria-expanded="false" hidden>Показать QR-код</button>
+      <p data-sbp="status" role="status" aria-live="polite"></p>
+      <small data-sbp="time"></small>
+      <button type="button" class="tb-link" data-sbp="check" hidden>Я уже оплатил</button>
+      <button type="button" class="btn btn-primary tb-action" data-sbp="retry" hidden>Получить новый QR-код</button>
+      <button type="button" class="tb-link" data-sbp="back" hidden>Выбрать другой способ</button>
+      <details data-sbp="help">
+        <summary>Нужна помощь с оплатой?</summary>
+        <div class="tb-help-actions">
+          <a data-sbp="fallback" class="tb-link" target="_blank" rel="noopener noreferrer" hidden>Открыть ссылку банка</a>
+          <button type="button" class="tb-link" data-sbp="copy" hidden>Скопировать ссылку</button>
+          <span data-sbp="help-check"></span>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>

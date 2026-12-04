@@ -81,7 +81,8 @@ class ControllerExtensionPaymentTbank extends Controller
             }
         }
 
-        [$enableCard, $enableSbpQr, $enableTpay] = array_values($this->getCheckoutChannels((int)$this->config->get('config_store_id')));
+        $channels = $this->getCheckoutChannels((int)$this->config->get('config_store_id'));
+        [$enableCard, $enableSbpQr, $enableTpay] = array_values($channels);
         $defaultChannel = $enableCard ? 'card' : ($enableSbpQr ? 'sbp_qr' : 'tpay');
 
         $previewAmounts = [];
@@ -148,6 +149,10 @@ class ControllerExtensionPaymentTbank extends Controller
             'text_confirm'             => $defaultBtnLabel,
             'text_base_confirm'        => $this->language->get('button_confirm'),
         ];
+
+        if ($effectiveFlowMode !== 'deferred') {
+            $data += $this->checkoutUi($channels, $defaultChannel, $sbpDiscountPct, 'tbank_channel');
+        }
 
         return $this->load->view('extension/payment/tbank', $data);
     }
@@ -1311,13 +1316,15 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+        $checkUnavailable = false;
         if (TbankApi::isSavedCardChargePending($tx) || in_array($tx['status'], ['NEW', 'FORM_SHOWED', 'AUTHORIZING', 'CONFIRMING', '3DS_CHECKING', '3DS_CHECKED'], true)) {
             $this->load->model('checkout/order');
             $orderRow     = $this->model_checkout_order->getOrder((int)$tx['order_id']);
             $orderStoreId = (int)($orderRow['store_id'] ?? $this->config->get('config_store_id'));
             $api   = $this->createApiClient($orderStoreId);
             $state = $api->getState($paymentId);
-            if (!empty($state['Success']) && !empty($state['Status'])) {
+            $checkUnavailable = empty($state['Success']) || empty($state['Status']);
+            if (!$checkUnavailable) {
                 $newStatus = strtoupper(trim((string)$state['Status']));
                 if ($newStatus !== strtoupper((string)$tx['status']) && !TbankApi::isStatusRegression((string)$tx['status'], $newStatus)) {
                     $this->applyGatewayStatusUpdate(
@@ -1344,6 +1351,7 @@ class ControllerExtensionPaymentTbank extends Controller
             'status'             => $dbStatus,
             'paid'               => $isPaid,
             'failed'             => $isFailed,
+            'check_unavailable'  => $checkUnavailable,
             'reconcile_required' => $reconcileRequired,
             'redirectUrl'        => $isPaid ? str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', $isRepayTx ? 'repay=1' : '', true)) : '',
         ]);
@@ -3276,6 +3284,32 @@ class ControllerExtensionPaymentTbank extends Controller
         return $channels;
     }
 
+    private function checkoutUi(array $channels, string $selected, float $discount, string $inputName): array
+    {
+        $dir = DIR_SYSTEM . 'library/tbank/checkout/';
+        $labels = ['card' => 'Банковская карта / Mir Pay', 'sbp_qr' => 'СБП', 'tpay' => 'T-Pay'];
+        $options = '';
+        foreach (array_keys(array_filter($channels)) as $channel) {
+            $label = $labels[$channel];
+            if ($channel === 'tpay') {
+                $label = '<img alt="" width="48" height="20" src="data:image/svg+xml;base64,'
+                    . base64_encode(file_get_contents($dir . 'tpay.svg')) . '">' . $label;
+            } elseif ($channel === 'sbp_qr' && $discount > 0) {
+                $label .= ' <strong>−' . rtrim(rtrim(number_format($discount, 1, '.', ''), '0'), '.') . '%</strong>';
+            }
+            $options .= '<label class="tb-option' . ($channel === $selected ? ' is-selected' : '') . '"><input type="radio" name="' . $inputName . '" value="' . $channel
+                . '"' . ($channel === $selected ? ' checked' : '') . '>' . $label . '</label>';
+        }
+        $single = count(array_filter($channels)) === 1;
+        return [
+            'checkout_methods' => '<fieldset class="tb-methods" data-tb-choice' . ($single ? ' hidden' : '')
+                . '><legend>Чем оплатить?</legend><div class="tb-options">' . $options . '</div></fieldset>',
+            'checkout_panel' => '<style>' . file_get_contents($dir . 'checkout.css') . '</style>'
+                . ($channels['sbp_qr'] ? file_get_contents($dir . 'sbp.html')
+                    . '<script>' . file_get_contents($dir . 'sbp.js') . '</script>' : ''),
+        ];
+    }
+
     private function initOrderPayment(int $orderId, string $channel, array $options = []): array
     {
         $orderInfo = $this->model_checkout_order->getOrder($orderId);
@@ -3984,9 +4018,10 @@ class ControllerExtensionPaymentTbank extends Controller
         $currencyValue = (float)($orderInfo['currency_value'] ?? 1.0);
         $totalFmt      = htmlspecialchars($this->currency->format((float)($orderInfo['total'] ?? 0), $currencyCode, $currencyValue), ENT_QUOTES, 'UTF-8');
 
-        [$enableCard, $enableSbpQr, $enableTpay] = array_values($this->getCheckoutChannels($orderStoreId));
+        $channels = $this->getCheckoutChannels($orderStoreId);
+        $enableCard = $channels['card'];
+        $enableSbpQr = $channels['sbp_qr'];
         $defaultChannel = $enableCard ? 'card' : ($enableSbpQr ? 'sbp_qr' : 'tpay');
-        $payType        = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_pay_type', 'O') ?: 'O');
         $sbpDiscPct     = max(0.0, min(50.0, (float)($this->hasStoreSetting($orderStoreId, 'payment_tbank_sbp_discount_percent') ? $this->getStoreSettingValue($orderStoreId, 'payment_tbank_sbp_discount_percent', 0) : 0)));
         $instructionRaw = trim((string)($this->hasStoreSetting($orderStoreId, 'payment_tbank_checkout_instruction') ? $this->getStoreSettingValue($orderStoreId, 'payment_tbank_checkout_instruction', '') : ''));
 
@@ -4026,17 +4061,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $totalsHtml .= '<tr' . $rowCls . '><td>' . $tTitle . '</td><td class="num">' . $tVal . '</td></tr>';
         }
 
-        $channelsHtml = '';
-        if ($enableCard) {
-            $channelsHtml .= '<label class="ch"><input type="radio" name="repay_channel" value="card"' . ($defaultChannel === 'card' ? ' checked' : '') . '/><span>Банковская карта / Mir Pay</span></label>';
-        }
-        if ($enableSbpQr) {
-            $discLabel = ($sbpDiscPct > 0) ? ' <strong style="color:#047857;">−' . rtrim(rtrim(number_format($sbpDiscPct, 1, '.', ''), '0'), '.') . '%</strong>' : '';
-            $channelsHtml .= '<label class="ch"><input type="radio" name="repay_channel" value="sbp_qr"' . ($defaultChannel === 'sbp_qr' ? ' checked' : '') . '/><span>СБП (QR-код)' . $discLabel . '</span></label>';
-        }
-        if ($enableTpay) {
-            $channelsHtml .= '<label class="ch"><input type="radio" name="repay_channel" value="tpay"' . ($defaultChannel === 'tpay' ? ' checked' : '') . '/><span>T-Pay</span></label>';
-        }
+        $ui = $this->checkoutUi($channels, $defaultChannel, $sbpDiscPct, 'repay_channel');
 
         $instructionRendered = $instructionRaw !== ''
             ? $this->renderTemplateTags($instructionRaw, $orderInfo, $defaultChannel)
@@ -4044,12 +4069,6 @@ class ControllerExtensionPaymentTbank extends Controller
         $instrHtml = $instructionRendered !== ''
             ? '<div class="hold-note" style="background:#fffbeb;border-color:#fde68a;color:#78350f;">' . nl2br(htmlspecialchars($instructionRendered, ENT_QUOTES, 'UTF-8')) . '</div>'
             : '';
-        $holdTextCard = 'Средства будут временно заблокированы на карте (холдирование) и списаны после проверки заказа магазином.';
-        $holdTextSbp  = 'При оплате по СБП средства списываются сразу (одностадийно — НСПК не поддерживает холдирование).';
-        $holdNote = ($payType === 'T')
-            ? '<div id="repay-hold-note" class="hold-note">' . ($defaultChannel === 'sbp_qr' ? $holdTextSbp : $holdTextCard) . '</div>'
-            : '';
-
         $enableSavedCards = $this->hasStoreSetting($orderStoreId, 'payment_tbank_enable_saved_cards')
             ? (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_enable_saved_cards', false)
             : false;
@@ -4105,7 +4124,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     . '</label>';
             }
             $manageCardsUrl = htmlspecialchars($this->url->link('extension/payment/tbank/cards', '', true), ENT_QUOTES, 'UTF-8');
-            $savedCardsHtml = '<div id="repay-card-options" style="' . ($defaultChannel === 'card' ? '' : 'display:none;') . '">';
+            $savedCardsHtml = '<div id="repay-card-options" data-tb-choice style="' . ($defaultChannel === 'card' ? '' : 'display:none;') . '">';
             if ($cardsListHtml !== '') {
                 $savedCardsHtml .= '<div class="cards-box">'
                     . '<div class="cards-head"><span>Оплата сохранённой картой в 1 клик</span><a href="' . $manageCardsUrl . '" style="font-size:12px;color:#2563eb;text-decoration:none;">Управлять</a></div>'
@@ -4128,6 +4147,17 @@ class ControllerExtensionPaymentTbank extends Controller
         $jsCsrf      = json_encode($csrfToken, $jsonFlags);
         $jsChTotals  = json_encode($channelTotals, $jsonFlags);
 
+        $theme = (string)($this->config->get('theme_default_directory') ?: $this->config->get('config_template') ?: 'default');
+        $theme = preg_match('/^[a-zA-Z0-9_-]+$/D', $theme) ? $theme : 'default';
+        $basePath = rtrim((string)parse_url((string)($this->config->get('config_url') ?: (defined('HTTP_SERVER') ? HTTP_SERVER : '/')), PHP_URL_PATH), '/') . '/';
+        $themeCss = '';
+        foreach (['view/theme/' . $theme . '/stylesheet/stylesheet.css', 'view/stylesheet/stylesheet.css'] as $sheet) {
+            if (is_file(DIR_APPLICATION . $sheet)) {
+                $themeCss = '<link rel="stylesheet" href="' . htmlspecialchars($basePath . 'catalog/' . $sheet, ENT_QUOTES, 'UTF-8') . '">';
+                break;
+            }
+        }
+
         $html = '<!doctype html><html lang="ru"><head><meta charset="utf-8"/>'
             . '<meta name="viewport" content="width=device-width,initial-scale=1"/>'
             . '<title>Оплата заказа #' . $orderId . ' — ' . $storeName . '</title>'
@@ -4138,8 +4168,7 @@ class ControllerExtensionPaymentTbank extends Controller
             . '.body{padding:22px 24px;}table{width:100%;border-collapse:collapse;margin-bottom:18px;font-size:13.5px;}'
             . 'td{padding:8px 0;border-bottom:1px solid #f1f5f9;vertical-align:top;}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:500;}'
             . 'tr.grand td{border-top:2px solid #e2e8f0;border-bottom:0;padding-top:11px;font-weight:700;font-size:15px;}.muted{color:#64748b;font-size:12.5px;}'
-            . '.channels{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;}.ch{display:inline-flex;align-items:center;gap:6px;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;cursor:pointer;font-size:13.5px;background:#fff;}'
-            . '.ch input{margin:0;accent-color:#111317;}.hold-note{font-size:12px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:14px;}'
+            . '.hold-note{font-size:12px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:14px;}'
             . '.cards-box{border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;background:#f8fafc;margin-bottom:12px;}'
             . '.cards-head{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:8px;}'
             . '.card-opt{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;margin-bottom:6px;font-size:13px;cursor:pointer;}'
@@ -4147,57 +4176,47 @@ class ControllerExtensionPaymentTbank extends Controller
             . '.card-brand{background:#111317;color:#FFDD2D;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px;}'
             . '.card-badge{margin-left:auto;font-size:11px;padding:1px 6px;border-radius:4px;background:#e2e8f0;color:#334155;}.card-badge.is-exp{background:#fee2e2;color:#991b1b;}'
             . '.err{display:none;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:14px;}'
-            . '.qr-box{display:none;text-align:center;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;background:#f8fafc;}'
             . '.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}'
-            . '.pay-btn{background:#FFDD2D;border:1px solid #f0cb10;color:#111317;font-weight:700;padding:12px 22px;border-radius:8px;font-size:15px;cursor:pointer;flex:1 1 auto;}'
-            . '.pay-btn:disabled{opacity:.65;cursor:not-allowed;}.back{font-size:13px;color:#475569;text-decoration:none;}</style>'
+            . '.btn-primary{background:#324e42;color:#fff;border:0;border-radius:6px;cursor:pointer;}.btn-primary:disabled{opacity:.65;}'
+            . '.back{font-size:13px;color:#475569;text-decoration:none;}</style>'
+            . $themeCss
             . '</head><body><div class="wrap">'
             . '<div class="head"><div><div class="brand">' . $storeName . '</div><div class="title">Заказ №' . $orderId . ' к оплате</div></div><div class="sum" id="repay-head-sum">' . $initialPayFmt . '</div></div>'
             . '<div class="body">'
             . $instrHtml
             . '<table><tbody>' . $itemsHtml . $totalsHtml . '</tbody></table>'
-            . '<div style="font-size:13px;font-weight:600;margin-bottom:8px;">Выберите способ оплаты</div>'
-            . '<div class="channels">' . $channelsHtml . '</div>'
+            . $ui['checkout_methods']
             . $savedCardsHtml
-            . '<div id="repay-calc-note" class="hold-note" style="' . ($initialNoteEsc !== '' ? '' : 'display:none;') . '">' . $initialNoteEsc . '</div>'
-            . $holdNote
+            . '<div id="repay-calc-note" data-tb-choice class="hold-note" style="' . ($initialNoteEsc !== '' ? '' : 'display:none;') . '">' . $initialNoteEsc . '</div>'
             . '<div id="repay-err" class="err"></div>'
-            . '<div id="repay-qr" class="qr-box"><div style="font-weight:600;margin-bottom:8px;">Отсканируйте QR-код в приложении банка</div>'
-            . '<div id="repay-qr-img" style="margin:0 auto 10px;"></div><div id="repay-qr-links" style="margin-bottom:8px;"></div>'
-            . '<div id="repay-qr-timer" style="font-size:12.5px;font-weight:600;color:#334155;"></div></div>'
-            . '<div class="actions"><a class="back" href="' . $homeUrl . '">Вернуться в магазин</a><button type="button" id="btn-repay-submit" class="pay-btn">' . ($hasSavedCardsSection && $defaultChannel === 'card' && $defaultSavedCardId > 0 ? ('Оплатить в 1 клик ' . $initialPayFmt) : ('Оплатить ' . $initialPayFmt)) . '</button></div>'
+            . $ui['checkout_panel']
+            . '<div class="actions" data-tb-choice><a class="back" href="' . $homeUrl . '">Вернуться в магазин</a><button type="button" id="btn-repay-submit" class="btn btn-primary tb-action">' . ($hasSavedCardsSection && $defaultChannel === 'card' && $defaultSavedCardId > 0 ? ('Оплатить в 1 клик ' . $initialPayFmt) : ('Оплатить ' . $initialPayFmt)) . '</button></div>'
             . '</div></div><script>(function(){'
             . 'var PAY_URL=' . $repayPayUrl . ',STATUS_URL=' . $statusUrl . ',SUCCESS_URL=' . $successUrl . ',ORDER_ID=' . $orderId . ',SIG=' . $jsSig . ',CSRF=' . $jsCsrf . ',CH_TOTALS=' . $jsChTotals . ';'
-            . 'var HOLD_CARD=' . json_encode($holdTextCard, $jsonFlags) . ',HOLD_SBP=' . json_encode($holdTextSbp, $jsonFlags) . ';'
-            . 'var pollT=null,countT=null,pollBusy=false,activePid="",btn=document.getElementById("btn-repay-submit"),headSum=document.getElementById("repay-head-sum"),noteEl=document.getElementById("repay-calc-note"),holdEl=document.getElementById("repay-hold-note"),cardOptsEl=document.getElementById("repay-card-options"),saveWrapEl=document.getElementById("repay-save-card-wrap"),saveCbEl=document.getElementById("input-repay-save-card"),errEl=document.getElementById("repay-err"),qrBox=document.getElementById("repay-qr"),qrImg=document.getElementById("repay-qr-img"),qrLinks=document.getElementById("repay-qr-links"),qrTimer=document.getElementById("repay-qr-timer"),origText=btn.textContent;'
+            . 'var pollT=null,pollBusy=false,btn=document.getElementById("btn-repay-submit"),headSum=document.getElementById("repay-head-sum"),noteEl=document.getElementById("repay-calc-note"),cardOptsEl=document.getElementById("repay-card-options"),saveWrapEl=document.getElementById("repay-save-card-wrap"),saveCbEl=document.getElementById("input-repay-save-card"),errEl=document.getElementById("repay-err"),origText=btn.textContent;'
             . 'function getSelectedSavedCardId(){var el=document.querySelector("input[name=\"repay_saved_card_id\"]:checked");return el?(parseInt(el.value,10)||0):0;}'
-            . 'function syncChannelUi(){var chEl=document.querySelector("input[name=\"repay_channel\"]:checked"),ch=chEl?chEl.value:"card",isCard=(ch==="card"),savedId=isCard?getSelectedSavedCardId():0,info=CH_TOTALS&&CH_TOTALS[ch]?CH_TOTALS[ch]:null;if(cardOptsEl){cardOptsEl.style.display=isCard?"block":"none";}if(saveWrapEl){saveWrapEl.style.display=(isCard&&savedId===0)?"flex":"none";}if(info){if(headSum)headSum.textContent=info.formatted;origText=(savedId>0?"Оплатить в 1 клик ":"Оплатить ")+info.formatted;if(!btn.disabled)btn.textContent=origText;if(noteEl){noteEl.textContent=info.note||"";noteEl.style.display=info.note?"block":"none";}}if(holdEl){holdEl.textContent=(ch==="sbp_qr")?HOLD_SBP:HOLD_CARD;}}'
+            . 'function setBusy(busy){btn.disabled=busy;document.querySelector(".tb-methods").disabled=busy;}'
+            . 'function syncChannelUi(){var chEl=document.querySelector("input[name=\"repay_channel\"]:checked"),ch=chEl?chEl.value:"card",isCard=(ch==="card"),savedId=isCard?getSelectedSavedCardId():0,info=CH_TOTALS&&CH_TOTALS[ch]?CH_TOTALS[ch]:null;Array.prototype.forEach.call(document.querySelectorAll(".tb-option"),function(label){label.classList.toggle("is-selected",label.querySelector("input").checked);});if(cardOptsEl){cardOptsEl.style.display=isCard?"block":"none";}if(saveWrapEl){saveWrapEl.style.display=(isCard&&savedId===0)?"flex":"none";}if(info){if(headSum)headSum.textContent=info.formatted;origText=(savedId>0?"Оплатить в 1 клик ":"Оплатить ")+info.formatted;if(!btn.disabled)btn.textContent=origText;if(noteEl){noteEl.textContent=info.note||"";noteEl.style.display=info.note?"block":"none";}}}'
             . 'Array.prototype.forEach.call(document.querySelectorAll("input[name=\"repay_channel\"], input[name=\"repay_saved_card_id\"]"),function(el){el.addEventListener("change",syncChannelUi);});'
             . 'syncChannelUi();'
-            . 'function stopAll(){if(pollT){clearTimeout(pollT);pollT=null;}if(countT){clearInterval(countT);countT=null;}pollBusy=false;}'
+            . 'function stopAll(){if(pollT){clearTimeout(pollT);pollT=null;}pollBusy=false;}'
             . 'window.addEventListener("beforeunload",stopAll);'
-            . 'function copyTextFallback(text,onOk){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(onOk).catch(function(){var ta=document.createElement("textarea");ta.value=text;ta.style.cssText="position:fixed;left:-9999px;top:0;";document.body.appendChild(ta);ta.select();try{document.execCommand("copy");onOk();}catch(e){}document.body.removeChild(ta);});return;}var ta=document.createElement("textarea");ta.value=text;ta.style.cssText="position:fixed;left:-9999px;top:0;";document.body.appendChild(ta);ta.select();try{document.execCommand("copy");onOk();}catch(e){}document.body.removeChild(ta);}'
-            . 'function fmtTime(s){s=Math.max(0,s|0);var h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;var p=function(n){return n<10?"0"+n:""+n;};return h>0?(p(h)+":"+p(m)+":"+p(r)):(p(m)+":"+p(r));}'
-            . 'function checkStatusOnce(pid,onDone){if(!pid||pollBusy){if(typeof onDone==="function")onDone(null);return;}pollBusy=true;var sep=STATUS_URL.indexOf("?")!==-1?"&":"?";fetch(STATUS_URL+sep+"payment_id="+encodeURIComponent(pid),{cache:"no-store"}).then(function(r){return r.json();}).then(function(st){pollBusy=false;if(st&&st.paid){stopAll();window.location.href=SUCCESS_URL;return;}if(st&&st.failed){stopAll();qrBox.style.display="none";errEl.textContent="Оплата не завершена ("+(st.status||"REJECTED")+"). Попробуйте снова.";errEl.style.display="block";btn.disabled=false;syncChannelUi();return;}if(onDone)onDone(st);}).catch(function(){pollBusy=false;if(onDone)onDone(null);});}'
-            . 'function startAdaptivePoll(pid,ttl){activePid=pid;var maxSec=Math.min(3600,Math.max(120,parseInt(ttl,10)||3600)),started=Date.now();function nextTick(){var elapsed=(Date.now()-started)/1000;if(elapsed>=maxSec){stopAll();btn.disabled=false;syncChannelUi();return;}var delay=elapsed<300?3000:(elapsed<900?5000:10000);pollT=setTimeout(function(){checkStatusOnce(pid,function(){if(pollT!==null)nextTick();});},delay);}nextTick();}'
-            . 'function startQrTimers(pid,ttl){stopAll();var left=Math.min(43200,Math.max(60,parseInt(ttl,10)||3600));qrTimer.textContent="QR действителен ещё: "+fmtTime(left);'
-            . 'countT=setInterval(function(){left--;if(left<=0){stopAll();qrTimer.style.color="#b91c1c";qrTimer.textContent="QR-код истёк — нажмите кнопку оплаты повторно";btn.disabled=false;syncChannelUi();return;}qrTimer.textContent="QR действителен ещё: "+fmtTime(left);},1000);'
-            . 'startAdaptivePoll(pid,left);}'
-            . 'btn.addEventListener("click",function(){stopAll();errEl.style.display="none";qrBox.style.display="none";var chEl=document.querySelector("input[name=\"repay_channel\"]:checked"),ch=chEl?chEl.value:"card",savedId=(ch==="card")?getSelectedSavedCardId():0,saveCard=(ch==="card"&&savedId===0&&saveCbEl&&saveCbEl.checked)?1:0;btn.disabled=true;btn.textContent=savedId>0?"Оплата в 1 клик...":"Создание платежа...";'
+            . 'function checkStatusOnce(pid,onDone){if(!pid||pollBusy){if(typeof onDone==="function")onDone(null);return;}pollBusy=true;var sep=STATUS_URL.indexOf("?")!==-1?"&":"?";fetch(STATUS_URL+sep+"payment_id="+encodeURIComponent(pid),{cache:"no-store"}).then(function(r){return r.json();}).then(function(st){pollBusy=false;if(st&&st.paid){stopAll();window.location.href=SUCCESS_URL;return;}if(st&&st.failed){stopAll();errEl.textContent="Оплата не завершена ("+(st.status||"REJECTED")+"). Попробуйте снова.";errEl.style.display="block";setBusy(false);syncChannelUi();return;}if(onDone)onDone(st);}).catch(function(){pollBusy=false;if(onDone)onDone(null);});}'
+            . 'function startAdaptivePoll(pid,ttl){var maxSec=Math.min(3600,Math.max(120,parseInt(ttl,10)||3600)),started=Date.now();function nextTick(){var elapsed=(Date.now()-started)/1000;if(elapsed>=maxSec){stopAll();setBusy(false);syncChannelUi();return;}var delay=elapsed<300?3000:(elapsed<900?5000:10000);pollT=setTimeout(function(){checkStatusOnce(pid,function(){if(pollT!==null)nextTick();});},delay);}nextTick();}'
+            . 'btn.addEventListener("click",function(){stopAll();errEl.style.display="none";var chEl=document.querySelector("input[name=\"repay_channel\"]:checked"),ch=chEl?chEl.value:"card",savedId=(ch==="card")?getSelectedSavedCardId():0,saveCard=(ch==="card"&&savedId===0&&saveCbEl&&saveCbEl.checked)?1:0;setBusy(true);btn.textContent=savedId>0?"Оплата в 1 клик...":"Создание платежа...";'
             . 'var fd=new FormData();fd.append("order_id",String(ORDER_ID));fd.append("sig",SIG);fd.append("csrf_token",CSRF);fd.append("channel",ch);fd.append("saved_card_id",String(savedId));fd.append("save_card",String(saveCard));'
             . 'fetch(PAY_URL,{method:"POST",body:fd}).then(function(r){return r.json();}).then(function(res){'
-            . 'if(!res||!res.success){if(res&&res.fallback_to_new_card){var nr=document.querySelector("input[name=\"repay_saved_card_id\"][value=\"0\"]");if(nr)nr.checked=true;}errEl.textContent=(res&&res.error)?res.error:"Не удалось создать платёж.";errEl.style.display="block";btn.disabled=false;syncChannelUi();return;}'
+            . 'if(!res||!res.success){if(res&&res.fallback_to_new_card){var nr=document.querySelector("input[name=\"repay_saved_card_id\"][value=\"0\"]");if(nr)nr.checked=true;}errEl.textContent=(res&&res.error)?res.error:"Не удалось создать платёж.";errEl.style.display="block";setBusy(false);syncChannelUi();return;}'
             . 'if(res.paid&&res.redirect){window.location.href=String(res.redirect).replace(/&amp;/g,"&");return;}'
             . 'if(res.pending&&res.payment_id){btn.textContent=res.message||"Проверка статуса оплаты...";startAdaptivePoll(res.payment_id,180);return;}'
             . 'var hasQrImg=Boolean(res.qr_img_src&&res.qr_img_src.indexOf("data:image/svg+xml;base64,")===0);'
             . 'var hasQrPayload=Boolean(res.qr_payload&&/^https:\/\//i.test(res.qr_payload));'
             . 'if(ch==="sbp_qr"&&(hasQrImg||hasQrPayload)){'
-            . 'qrImg.innerHTML="";if(hasQrImg){var im=document.createElement("img");im.src=res.qr_img_src;im.alt="QR-код СБП";im.style.width="210px";im.style.height="210px";qrImg.appendChild(im);}'
-            . 'qrLinks.innerHTML="";if(hasQrPayload){var a=document.createElement("a");a.href=res.qr_payload;a.target="_blank";a.rel="noopener noreferrer";a.textContent="Открыть в приложении банка";a.style.cssText="display:inline-block;padding:6px 12px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:#111317;font-size:13px;background:#fff;margin:3px;";qrLinks.appendChild(a);var cp=document.createElement("button");cp.type="button";cp.textContent="Скопировать ссылку";cp.style.cssText="display:inline-block;padding:6px 12px;border:1px solid #cbd5e1;border-radius:6px;color:#334155;font-size:13px;background:#fff;cursor:pointer;margin:3px;";cp.addEventListener("click",function(){copyTextFallback(res.qr_payload,function(){cp.textContent="Ссылка скопирована";setTimeout(function(){cp.textContent="Скопировать ссылку";},1800);});});qrLinks.appendChild(cp);}'
-            . 'var chk=document.createElement("button");chk.type="button";chk.textContent="Проверить статус оплаты";chk.style.cssText="display:inline-block;padding:6px 12px;border:1px solid #cbd5e1;border-radius:6px;color:#111317;font-size:13px;background:#fff;cursor:pointer;margin:3px;";chk.addEventListener("click",function(){var prev=chk.textContent;chk.textContent="Проверяем...";checkStatusOnce(res.payment_id,function(){chk.textContent=prev;});});qrLinks.appendChild(chk);'
-            . 'qrBox.style.display="block";qrTimer.style.color="#334155";btn.textContent="Ожидание оплаты по СБП...";startQrTimers(res.payment_id,res.ttl_seconds||3600);return;}'
-            . 'if(res.payment_url&&/^https:\/\//i.test(res.payment_url)){window.location.href=res.payment_url;}else{errEl.textContent="Не получена ссылка на оплату.";errEl.style.display="block";btn.disabled=false;syncChannelUi();}'
-            . '}).catch(function(){errEl.textContent="Ошибка соединения с сервером магазина.";errEl.style.display="block";btn.disabled=false;syncChannelUi();});});'
+            . 'var panel=document.querySelector(".tb-sbp"),scope=panel.parentNode;scope.classList.add("tb-paying");'
+            . 'window.TbankSbp(panel,res,{statusUrl:STATUS_URL,amount:headSum.textContent,multiple:document.querySelectorAll(".tb-option").length>1,'
+            . 'paid:function(){window.location.href=SUCCESS_URL;},restore:function(retry){scope.classList.remove("tb-paying");setBusy(false);syncChannelUi();btn.focus();if(retry)btn.click();}});return;}'
+            . 'if(res.payment_url&&/^https:\/\//i.test(res.payment_url)){window.location.href=res.payment_url;}else{errEl.textContent="Не получена ссылка на оплату.";errEl.style.display="block";setBusy(false);syncChannelUi();}'
+            . '}).catch(function(){errEl.textContent="Ошибка соединения с сервером магазина.";errEl.style.display="block";setBusy(false);syncChannelUi();});});'
             . '})();</script></body></html>';
 
         $this->response->addHeader('Content-Type: text/html; charset=utf-8');
