@@ -31,6 +31,8 @@ function checkFiscalDelivery($test, $description) {
 }
 $receipt = ['FfdVersion' => '1.2', 'Taxation' => 'osn', 'Email' => 'fixture@example.invalid',
     'Items' => [['Name' => 'Товар', 'Price' => 789, 'Amount' => 789, 'Quantity' => 1, 'Tax' => 'none', 'PaymentMethod' => 'full_payment']]];
+checkFiscalDelivery(strpos(TbankClosingReceipt::cashboxMessage(['terminal_key' => 'exampleDEMO']), 'карту из задания') !== false, 'Missing DEMO test guidance');
+checkFiscalDelivery(TbankClosingReceipt::cashboxMessage(['terminal_key' => 'example']) === TbankClosingReceipt::CASHBOX_MESSAGE, 'Wrong production cashbox guidance');
 $id = 0;
 foreach ([
     [['Success' => true, 'ErrorCode' => '0'], 'accepted'],
@@ -54,6 +56,7 @@ foreach ([
     $before = $read();
     $calls = $gateway->calls;
     $result = TbankClosingReceipt::deliver($db, $gateway, $before, $receipt, true);
+    checkFiscalDelivery($result['receipt_outcome'] === $expected, 'Incorrect manager-facing delivery outcome');
     $after = $read();
     $current = $after['closing_receipt_state'];
     $saved = json_decode($after['closing_refund_receipt'], true);

@@ -620,7 +620,7 @@
   .tbank-txm-summary-main { font-size: 14px; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
   .tbank-txm-summary-sub { font-size: 12px; color: #475569; font-variant-numeric: tabular-nums; }
   .tbank-txm-summary-sub.is-error { color: #b91c1c; font-weight: 600; }
-  .tbank-txm-alert { margin-top: 12px; margin-bottom: 0; font-size: 12.5px; padding: 9px 12px; }
+  .tbank-txm-alert { color:#842029; background:#fff1f2; border:1px solid #e6a3ab; border-radius:6px; margin-top: 12px; margin-bottom: 0; font-size: 12.5px; padding: 9px 12px; }
   .tbank-txm-loading { text-align: center; padding: 28px 10px; color: #64748b; font-size: 13px; }
   .tbank-txm .modal-footer { background: #f8fafc; border-top: 1px solid #e8edf2; padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .tbank-txm .modal-footer:before, .tbank-txm .modal-footer:after { display: none; }
@@ -698,11 +698,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.14' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.15' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.14), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.15), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -843,7 +843,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.14') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.15') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -2064,6 +2064,7 @@
         <div class="tbank-txm-subtitle" id="tbank-tx-modal-subtitle"></div>
       </div>
       <div class="modal-body">
+        <div class="tbank-txm-callout tbank-txm-receipt-result" tabindex="-1" role="status" style="display:none;"></div>
         <div class="tbank-txm-loading" id="tbank-tx-modal-loading">
           <i class="fa fa-spinner fa-spin"></i> Загрузка состава заказа и параметров чека...
         </div>
@@ -2139,14 +2140,14 @@
             <div class="tbank-txm-summary-sub" id="tbank-tx-modal-summary-sub"></div>
           </div>
 
-          <div class="alert alert-danger tbank-txm-alert" id="tbank-tx-modal-error" style="display:none;"></div>
+          <div class="tbank-txm-alert" role="alert" tabindex="-1" id="tbank-tx-modal-error" style="display:none;"></div>
         </div>
       </div>
       <div class="modal-footer">
         <div class="tbank-txm-footer-note" id="tbank-tx-modal-footer-note"></div>
         <div class="tbank-txm-footer-actions">
-          <button type="button" class="btn btn-default" data-dismiss="modal">Отмена</button>
-          <button type="button" class="btn btn-primary" id="tbank-tx-modal-submit">Подтвердить</button>
+          <button type="button" class="btn btn-default tbank-txm-dismiss" data-dismiss="modal">Отмена</button>
+          <button type="button" class="btn btn-primary tbank-txm-submit" id="tbank-tx-modal-submit">Подтвердить</button>
         </div>
       </div>
     </div>
@@ -2824,7 +2825,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.14') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.15') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -3444,10 +3445,12 @@
       return parseRubToKop($('#' + MID + '-custom-rub').val());
     }
 
+    {{ closing_receipt_result_js|raw }}
+
     function showModalError(msg) {
       var $err = $('#' + MID + '-error');
       if (msg) {
-        $err.text(String(msg)).show();
+        $err.text(String(msg)).show().focus();
       } else {
         $err.hide().text('');
       }
@@ -3489,6 +3492,9 @@
             vatLabel +
             ') и зачёт ранее внесённой предоплаты (AdvancePayment). После успешной отправки повторная отправка будет заблокирована.'
           );
+        }
+        if (tx.closing_cashbox_message) {
+          $c.removeClass('is-ok').addClass('is-warn').prepend($('<p/>').text(tx.closing_cashbox_message));
         }
         return;
       }
@@ -4384,6 +4390,8 @@
 
     function openTxModal(action, paymentId) {
       var requestSequence = ++txDetailsSequence;
+      $modal.find('.tbank-txm-receipt-result').hide().empty();
+      $modal.find('.tbank-txm-dismiss').text('Отмена');
       state.action = action;
       state.paymentId = paymentId;
       state.mode = 'full';
@@ -4721,7 +4729,17 @@
       if (txActionBusy || !txListReady) return;
       txActionBusy = true;
       state.submitting = true;
-      var $btn = $(this).prop('disabled', true).text('Выполняется...');
+      var closing = state.action === 'closing_receipt';
+      $(this).prop('disabled', true).text(closing ? 'Отправляем чек…' : 'Выполняется...');
+
+      function finishReceipt(response) {
+        var result = showClosingReceiptResult($modal, response);
+        if (!result) return false;
+        state.data = null;
+        if (!$modal.is(':visible')) showToast(result.tone, result.title, result.detail);
+        loadTransactionsServer(activeTxPage);
+        return true;
+      }
 
       $.ajax({
         url: URL_TX_ACTION,
@@ -4732,6 +4750,7 @@
       }).done(function(res) {
         txActionBusy = false;
         state.submitting = false;
+        if (closing && finishReceipt(res)) return;
         if (res && res.Success) {
           $modal.modal('hide');
           showToast('success', 'Операция выполнена', '');
@@ -4744,6 +4763,10 @@
       }).fail(function(xhr, textStatus, errorThrown) {
         txActionBusy = false;
         state.submitting = false;
+        if (closing) {
+          finishReceipt(null);
+          return;
+        }
         $modal.modal('hide');
         showToast('warning', 'Ответ на операцию не получен', 'Перед повтором сверьте статус платежа.');
         loadTransactionsServer(activeTxPage);

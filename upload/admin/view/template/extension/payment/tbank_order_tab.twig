@@ -49,7 +49,7 @@
   .tbank-txm-summary-main { font-size: 14px; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
   .tbank-txm-summary-sub { font-size: 12px; color: #475569; font-variant-numeric: tabular-nums; }
   .tbank-txm-summary-sub.is-error { color: #b91c1c; font-weight: 600; }
-  .tbank-txm-alert { margin-top: 12px; margin-bottom: 0; font-size: 12.5px; padding: 9px 12px; }
+  .tbank-txm-alert { color:#842029; background:#fff1f2; border:1px solid #e6a3ab; border-radius:6px; margin-top: 12px; margin-bottom: 0; font-size: 12.5px; padding: 9px 12px; }
   .tbank-txm-loading { text-align: center; padding: 28px 10px; color: #64748b; font-size: 13px; }
   .tbank-txm .modal-footer { background: #f8fafc; border-top: 1px solid #e8edf2; padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .tbank-txm .modal-footer:before, .tbank-txm .modal-footer:after { display: none; }
@@ -85,6 +85,7 @@
   .tbank-txm-rec-locked { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11.5px; font-weight: 600; background: #dcfce7; color: #166534; }
   .tbank-txm-rec-nosub { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11.5px; font-weight: 500; background: #f1f5f9; color: #64748b; }
 
+.tbank-order-notice { padding:9px 12px; border:1px solid; border-radius:5px; }
 .tbank-paylink-card { border: 1px solid #dfe5ec; border-radius: 6px; padding: 14px 16px; background: #f8fafc; margin-bottom: 16px; }
 .tbank-paylink-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .tbank-paylink-title { font-weight: 700; font-size: 13.5px; color: #111317; }
@@ -263,6 +264,7 @@
         <div class="tbank-txm-subtitle" id="tbank-order-tx-modal-subtitle"></div>
       </div>
       <div class="modal-body">
+        <div class="tbank-txm-callout tbank-txm-receipt-result" tabindex="-1" role="status" style="display:none;"></div>
         <div class="tbank-txm-loading" id="tbank-order-tx-modal-loading">
           <i class="fa fa-spinner fa-spin"></i> Загрузка состава заказа и параметров чека...
         </div>
@@ -338,14 +340,14 @@
             <div class="tbank-txm-summary-sub" id="tbank-order-tx-modal-summary-sub"></div>
           </div>
 
-          <div class="alert alert-danger tbank-txm-alert" id="tbank-order-tx-modal-error" style="display:none;"></div>
+          <div class="tbank-txm-alert" role="alert" tabindex="-1" id="tbank-order-tx-modal-error" style="display:none;"></div>
         </div>
       </div>
       <div class="modal-footer">
         <div class="tbank-txm-footer-note" id="tbank-order-tx-modal-footer-note"></div>
         <div class="tbank-txm-footer-actions">
-          <button type="button" class="btn btn-default" data-dismiss="modal">Отмена</button>
-          <button type="button" class="btn btn-primary" id="tbank-order-tx-modal-submit">Подтвердить</button>
+          <button type="button" class="btn btn-default tbank-txm-dismiss" data-dismiss="modal">Отмена</button>
+          <button type="button" class="btn btn-primary tbank-txm-submit" id="tbank-order-tx-modal-submit">Подтвердить</button>
         </div>
       </div>
     </div>
@@ -368,7 +370,7 @@
 
   function showOrderAlert(type, text) {
     var $box = $('#tbank-order-tab-alert').empty();
-    var $alert = $('<div/>', { 'class': 'alert alert-' + type, 'style': 'margin-bottom:0;' }).text(text);
+    var $alert = $('<div/>', { 'class': 'tbank-order-notice alert-' + type }).text(text);
     $box.append($alert);
     return $alert;
   }
@@ -814,10 +816,12 @@
       return parseRubToKop($('#' + MID + '-custom-rub').val());
     }
 
+    {{ closing_receipt_result_js|raw }}
+
     function showModalError(msg) {
       var $err = $('#' + MID + '-error');
       if (msg) {
-        $err.text(String(msg)).show();
+        $err.text(String(msg)).show().focus();
       } else {
         $err.hide().text('');
       }
@@ -859,6 +863,9 @@
             vatLabel +
             ') и зачёт ранее внесённой предоплаты (AdvancePayment). После успешной отправки повторная отправка будет заблокирована.'
           );
+        }
+        if (tx.closing_cashbox_message) {
+          $c.removeClass('is-ok').addClass('is-warn').prepend($('<p/>').text(tx.closing_cashbox_message));
         }
         return;
       }
@@ -1754,6 +1761,8 @@
 
     function openTxModal(action, paymentId) {
       var requestSequence = ++txDetailsSequence;
+      $modal.find('.tbank-txm-receipt-result').hide().empty();
+      $modal.find('.tbank-txm-dismiss').text('Отмена');
       state.action = action;
       state.paymentId = paymentId;
       state.mode = 'full';
@@ -2091,7 +2100,16 @@
       if (orderRequestBusy || orderPanelStale) return;
       orderRequestBusy = true;
       state.submitting = true;
-      var $btn = $(this).prop('disabled', true).text('Выполняется...');
+      var closing = state.action === 'closing_receipt';
+      $(this).prop('disabled', true).text(closing ? 'Отправляем чек…' : 'Выполняется...');
+
+      function finishReceipt(response) {
+        var result = showClosingReceiptResult($modal, response);
+        if (!result) return false;
+        state.data = null;
+        refreshOrderPanel(result.title + '. ' + result.detail, result.tone);
+        return true;
+      }
 
       $.ajax({
         url: URL_ORDER_TX_ACTION,
@@ -2102,6 +2120,7 @@
       }).done(function(res) {
         orderRequestBusy = false;
         state.submitting = false;
+        if (closing && finishReceipt(res)) return;
         if (res && res.Success) {
           $modal.modal('hide');
           refreshOrderPanel('Операция выполнена. Статус платежа обновлён.');
@@ -2113,6 +2132,10 @@
       }).fail(function() {
         orderRequestBusy = false;
         state.submitting = false;
+        if (closing) {
+          finishReceipt(null);
+          return;
+        }
         $modal.modal('hide');
         refreshOrderPanel('Ответ на операцию не получен. Перед повтором сверьте статус платежа.', 'warning');
       });
