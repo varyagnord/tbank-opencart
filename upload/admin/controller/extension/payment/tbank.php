@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.15)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.16)
  * Route: extension/payment/tbank
  */
 
@@ -422,7 +422,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.15';
+        $data['tbank_controller_version'] = '3.12.16';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -3368,33 +3368,6 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
             }
 
-            $markingCodesCount = 0;
-            $rawMarkData = trim((string)($row['marking_data'] ?? ''));
-            if ($rawMarkData !== '') {
-                $decodedMark = json_decode($rawMarkData, true);
-                if (is_array($decodedMark)) {
-                    foreach ($decodedMark as $mEntry) {
-                        if (is_array($mEntry) && !empty($mEntry['codes']) && is_array($mEntry['codes'])) {
-                            $markingCodesCount += count($mEntry['codes']);
-                        }
-                    }
-                }
-            }
-
-            $fiscalSummary = '';
-            if ($closingSent) {
-                $fiscalSummary = $markingCodesCount > 0
-                    ? ('Закрывающий чек отправлен · ЧЗ: ' . $markingCodesCount . ' код.')
-                    : 'Закрывающий чек отправлен';
-            } elseif ($needsClosing) {
-                $fiscalSummary = $this->resolveClosingReceiptMode($rowStoreId) === 'auto_on_status'
-                    ? 'Настроена отправка по статусу заказа.' : 'Чек отправляет менеджер.';
-            } elseif ($closingReview !== '') {
-                $fiscalSummary = $closingReview;
-            } elseif ($isHoldActive && !empty($row['fiscal_receipt_json'])) {
-                $fiscalSummary = 'Проверьте в кассе чек предоплаты на дату и время холда.';
-            }
-
             $isErrorOrCancel  = in_array($status, ['REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED', 'REVERSED', 'REFUNDED'], true);
             $reconcileReq     = !empty($row['reconcile_required']);
             $hasPendingSync   = trim((string)($row['order_sync_progress'] ?? '')) !== '';
@@ -3404,6 +3377,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 && (int)($row['amount'] ?? 0) > 0
                 && in_array($status, ['AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'REVERSED', 'PARTIAL_REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED'], true);
 
+            $fiscalSummary = $closingReview;
             if ($row['closing_review']) {
                 $needsClosing = false;
                 $fiscalSummary = \TbankClosingReceipt::REVIEW_MESSAGE;
@@ -3413,6 +3387,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 $fiscalSummary = 'Выдачу закрывающего чека подтвердил менеджер по данным кассы.';
             } elseif ($closingSent) {
                 $fiscalSummary = 'Запрос на закрывающий чек принят. Фискальный документ можно проверить в кассе.';
+            } elseif ($isHoldActive && !empty($row['fiscal_receipt_json'])) {
+                $fiscalSummary = 'Проверьте в кассе чек предоплаты на дату и время холда.';
             }
             $row['hold_info']           = $holdInfo;
             $row['closing_help'] = '';

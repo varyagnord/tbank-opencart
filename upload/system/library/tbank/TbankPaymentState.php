@@ -14,7 +14,7 @@ final class TbankPaymentState
             return ['attention', 'Сверить сумму возврата'];
         }
         if (!empty($tx['closing_review'])) {
-            return ['attention', 'Сверить чек в кассе'];
+            return ['attention', $status === 'CONFIRMED' ? 'Оплачено · сверить чек в кассе' : 'Сверить чек в кассе'];
         }
 
         $terminal = [
@@ -39,7 +39,7 @@ final class TbankPaymentState
             $sent = !empty($tx['closing_receipt_sent']);
             $state = (string)($tx['closing_receipt_state'] ?? '');
             if (!$sent && $state === 'cashbox_missing') {
-                return ['attention', 'Проверить подключение кассы'];
+                return ['attention', $status === 'CONFIRMED' ? 'Оплачено · проверить подключение кассы' : 'Частичный возврат · проверить подключение кассы'];
             }
             if ($status === 'PARTIAL_REFUNDED') {
                 return !$sent && $prepayment !== false
@@ -50,16 +50,16 @@ final class TbankPaymentState
                 return ['complete', $state === 'verified' ? 'Оплачено · чек подтверждён' : 'Оплачено · чек отправлен'];
             }
             if ($state === 'manual_retry') {
-                return ['attention', 'Повторить отправку чека'];
+                return ['attention', 'Оплачено · повторить отправку чека'];
             }
             if ($closingBlocked || $prepayment === null) {
-                return ['attention', 'Сверить исходный чек'];
+                return ['attention', 'Оплачено · сверить исходный чек'];
             }
             if ($prepayment && $awaitingTrigger) {
-                return ['pending', 'Чек по статусу заказа'];
+                return ['pending', 'Оплачено · чек отправится по статусу заказа'];
             }
             if ($prepayment) {
-                return ['attention', !empty($tx['needs_closing']) ? 'Ожидает закрывающего чека' : 'Проверить зачёт в кассе'];
+                return ['attention', !empty($tx['needs_closing']) ? 'Оплачено · нужен закрывающий чек' : 'Оплачено · проверить зачёт в кассе'];
             }
             return ['complete', 'Оплачено'];
         }

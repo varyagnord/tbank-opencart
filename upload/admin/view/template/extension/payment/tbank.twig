@@ -698,11 +698,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.15' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.16' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.15), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.16), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -843,7 +843,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.15') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.16') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -1877,8 +1877,7 @@
                         <td class="text-right tbank-mono">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
                         <td class="text-right tbank-mono">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
                         <td>
-                          <strong>{{ tx.payment_label|e('html') }}</strong>
-                          <span class="tbank-bank-status">{{ tx.status|e('html') }}</span>
+                          <strong title="Статус Т-Банка: {{ tx.status|e('html') }}">{{ tx.payment_label|e('html') }}</strong>
                           {% if tx.hold_info is defined and tx.hold_info.is_hold_active and tx.hold_info.label %}
                           <div class="tbank-tx-sub {% if tx.hold_info.is_expired or tx.hold_info.is_expiring_soon %}text-danger{% else %}text-warning{% endif %}" style="font-weight:600;">
                             <i class="fa fa-clock-o"></i> {{ tx.hold_info.label }}
@@ -2825,7 +2824,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.15') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.16') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -3031,8 +3030,7 @@
         $tdConfRef.append($('<div/>', { 'class': 'text-muted' }).text('Снято с холда ' + formatRubKop(tx.released_amount)));
       }
 
-      var $tdStatus = $('<td/>').append($('<strong/>').text(tx.payment_label))
-        .append($('<span/>', { 'class': 'tbank-bank-status' }).text(st));
+      var $tdStatus = $('<td/>').append($('<strong/>', { title: 'Статус Т-Банка: ' + st }).text(tx.payment_label));
       if (tx.hold_info && tx.hold_info.is_hold_active && tx.hold_info.label) {
         var hCls = (tx.hold_info.is_expired || tx.hold_info.is_expiring_soon) ? 'text-danger' : 'text-warning';
         $tdStatus.append($('<div/>', { 'class': 'tbank-tx-sub ' + hCls, style: 'font-weight:600;' }).html('<i class="fa fa-clock-o"></i> ').append(document.createTextNode(String(tx.hold_info.label))));
