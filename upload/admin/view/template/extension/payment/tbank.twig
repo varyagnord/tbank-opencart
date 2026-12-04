@@ -1,6 +1,7 @@
 {{ header }}{{ column_left }}
 <div id="content">
 <style>
+{{ payment_state_css|raw }}
   .tbank-closing-help { max-width: 38em; margin-top: 4px; white-space: normal; }
   .tbank-closing-help summary { color: #245580; cursor: pointer; }
 
@@ -697,11 +698,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.13' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.14' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.13), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.12.14), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -842,7 +843,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.13') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.14') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -1862,7 +1863,7 @@
                   <tbody id="tbank-tx-tbody">
                     {% if transactions %}
                       {% for tx in transactions %}
-                      <tr class="js-tbank-tx-row"
+                      <tr class="js-tbank-tx-row tbank-payment-row--{{ tx.payment_tone }}"
                           data-status="{{ tx.status }}"
                           data-order="{{ tx.order_id }}"
                           data-payment-id="{{ tx.payment_id }}"
@@ -1871,15 +1872,13 @@
                           data-need-closing="{{ tx.needs_closing ? '1' : '0' }}"
                           data-error="{{ tx.is_error_canceled ? '1' : '0' }}">
                         <td>{% if tx.order_url %}<a href="{{ tx.order_url }}" target="_blank" rel="noopener noreferrer" title="Открыть заказ #{{ tx.order_id }}"><strong>#{{ tx.order_id }}</strong></a>{% else %}<strong>#{{ tx.order_id }}</strong>{% endif %}</td>
-                        <td><code class="tbank-mono">{{ tx.payment_id }}</code></td>
+                        <td><span class="tbank-payment-id">{{ tx.payment_id|e('html') }}</span></td>
                         <td>{{ tx.pay_type == 'T' ? 'Hold (T)' : '1-stage (O)' }} · {{ tx.payment_channel }}</td>
                         <td class="text-right tbank-mono">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
                         <td class="text-right tbank-mono">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
                         <td>
-                          <strong>{{ tx.status }}</strong>
-                          {% if tx.reconcile_required or tx.has_pending_sync %}
-                          <div class="tbank-tx-sub" style="margin-top:2px;"><span class="label label-warning"><i class="fa fa-exclamation-triangle"></i> Требуется сверка</span></div>
-                          {% endif %}
+                          <strong>{{ tx.payment_label|e('html') }}</strong>
+                          <span class="tbank-bank-status">{{ tx.status|e('html') }}</span>
                           {% if tx.hold_info is defined and tx.hold_info.is_hold_active and tx.hold_info.label %}
                           <div class="tbank-tx-sub {% if tx.hold_info.is_expired or tx.hold_info.is_expiring_soon %}text-danger{% else %}text-warning{% endif %}" style="font-weight:600;">
                             <i class="fa fa-clock-o"></i> {{ tx.hold_info.label }}
@@ -2825,7 +2824,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.13') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.14') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -3014,7 +3013,7 @@
     for (var i = 0; i < list.length; i++) {
       var tx = list[i];
       var st = String(tx.status || '');
-      var $tr = $('<tr/>', { 'class': 'js-tbank-tx-row' });
+      var $tr = $('<tr/>', { 'class': 'js-tbank-tx-row tbank-payment-row--' + tx.payment_tone });
 
       var $tdOrder = $('<td/>');
       if (tx.order_url) {
@@ -3023,7 +3022,7 @@
         $tdOrder.append($('<strong/>').text('#' + tx.order_id));
       }
 
-      var $tdPid = $('<td/>').append($('<code/>', { 'class': 'tbank-mono' }).text(String(tx.payment_id || '')));
+      var $tdPid = $('<td/>').append($('<span/>', { 'class': 'tbank-payment-id' }).text(String(tx.payment_id || '')));
       var $tdScheme = $('<td/>').text((tx.pay_type === 'T' ? 'Hold (T)' : '1-stage (O)') + ' · ' + String(tx.payment_channel || 'card'));
       var $tdAmt = $('<td/>', { 'class': 'text-right tbank-mono' }).text(formatRubKop(tx.amount));
       var $tdConfRef = $('<td/>', { 'class': 'text-right tbank-mono' }).text(formatRubKop(tx.confirmed_amount) + ' / ' + formatRubKop(tx.refunded_amount));
@@ -3031,10 +3030,8 @@
         $tdConfRef.append($('<div/>', { 'class': 'text-muted' }).text('Снято с холда ' + formatRubKop(tx.released_amount)));
       }
 
-      var $tdStatus = $('<td/>').append($('<strong/>').text(st));
-      if (tx.reconcile_required || tx.has_pending_sync) {
-        $tdStatus.append($('<div/>', { 'class': 'tbank-tx-sub', style: 'margin-top:2px;' }).append($('<span/>', { 'class': 'label label-warning' }).html('<i class="fa fa-exclamation-triangle"></i> Требуется сверка')));
-      }
+      var $tdStatus = $('<td/>').append($('<strong/>').text(tx.payment_label))
+        .append($('<span/>', { 'class': 'tbank-bank-status' }).text(st));
       if (tx.hold_info && tx.hold_info.is_hold_active && tx.hold_info.label) {
         var hCls = (tx.hold_info.is_expired || tx.hold_info.is_expiring_soon) ? 'text-danger' : 'text-warning';
         $tdStatus.append($('<div/>', { 'class': 'tbank-tx-sub ' + hCls, style: 'font-weight:600;' }).html('<i class="fa fa-clock-o"></i> ').append(document.createTextNode(String(tx.hold_info.label))));

@@ -1123,7 +1123,7 @@ class ModelExtensionPaymentTbank extends Model
 
     public function getTransactions(array $filter = []): array
     {
-        $sql = "SELECT t.*, COALESCE(o.`store_id`, 0) AS `order_store_id` "
+        $sql = "SELECT t.*, COALESCE(o.`store_id`, 0) AS `order_store_id`, o.`order_status_id` AS `current_order_status_id` "
             . "FROM `" . DB_PREFIX . "tbank_transaction` t "
             . "LEFT JOIN `" . DB_PREFIX . "order` o ON (o.`order_id` = t.`order_id`)"
             . $this->buildTransactionsWhere($filter)
@@ -1135,6 +1135,22 @@ class ModelExtensionPaymentTbank extends Model
 
         $query = $this->db->query($sql);
         return $query->rows;
+    }
+
+    /** Statuses already reached by orders on the current admin page. */
+    public function getReachedOrderStatuses(array $orderIds): array
+    {
+        $ids = array_unique(array_map('intval', $orderIds));
+        if (!$ids) {
+            return [];
+        }
+        $rows = $this->db->query("SELECT DISTINCT order_id, order_status_id FROM `" . DB_PREFIX . "order_history`"
+            . " WHERE order_id IN (" . implode(',', $ids) . ")")->rows;
+        $reached = [];
+        foreach ($rows as $row) {
+            $reached[(int)$row['order_id']][(int)$row['order_status_id']] = true;
+        }
+        return $reached;
     }
 
     public function getTransactionsByOrderId(int $orderId): array

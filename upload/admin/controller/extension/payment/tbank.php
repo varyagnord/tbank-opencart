@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.13)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.14)
  * Route: extension/payment/tbank
  */
 
@@ -422,7 +422,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.13';
+        $data['tbank_controller_version'] = '3.12.14';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -709,6 +709,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['tx_store_scope']  = $txStoreScope;
         $txTotal                 = $this->model_extension_payment_tbank->getTransactionsTotal($txFilter);
         $rawTransactions         = $this->model_extension_payment_tbank->getTransactions($txFilter);
+        $data['payment_state_css'] = file_get_contents(DIR_SYSTEM . 'library/tbank/payment-state.css');
         $data['transactions']    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing);
         $data['tx_total']        = $txTotal;
         $data['tx_page']         = $txPage;
@@ -789,7 +790,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $orderStoreId    = (int)($orderInfo['store_id'] ?? 0);
         $rawTransactions = $this->model_extension_payment_tbank->getTransactionsByOrderId($orderId);
         $canSendClosing  = $this->isClosingReceiptAllowed($orderStoreId);
-        $transactions    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing, $orderStoreId);
+        $transactions    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing, $orderStoreId, (int)$orderInfo['order_status_id']);
 
         $isOrderPaid = false;
         foreach ($transactions as $txRow) {
@@ -863,6 +864,7 @@ class ControllerExtensionPaymentTbank extends Controller
             'order_id'                 => $orderId,
             'order_status_id'          => (int)($orderInfo['order_status_id'] ?? 0),
             'fragment_only'            => !empty($args['fragment_only']),
+            'payment_state_css'        => empty($args['fragment_only']) ? file_get_contents(DIR_SYSTEM . 'library/tbank/payment-state.css') : '',
             'transactions'             => $transactions,
             'is_order_paid'            => $isOrderPaid,
             'pay_link_url'             => $payLinkUrl,
@@ -3281,8 +3283,26 @@ class ControllerExtensionPaymentTbank extends Controller
         return $merged;
     }
 
-    private function enrichTransactionsForUi(array $rows, bool $canSendClosing, int $defaultStoreId = 0): array
+    private function stoppedOrderStatusIds(int $storeId): array
     {
+        // A store may map successful and unsuccessful payments to the same order status.
+        $stopped = [];
+        $active = [0];
+        foreach (['rejected', 'refunded'] as $name) {
+            $stopped[] = (int)$this->getStoreSettingValue($storeId, 'payment_tbank_order_status_' . $name, 0);
+        }
+        foreach (['new', 'authorized', 'confirmed', 'partial_refund'] as $name) {
+            $active[] = (int)$this->getStoreSettingValue($storeId, 'payment_tbank_order_status_' . $name, 0);
+        }
+        return array_diff($stopped, $active);
+    }
+
+    private function enrichTransactionsForUi(array $rows, bool $canSendClosing, int $defaultStoreId = 0, int $orderStatusId = 0): array
+    {
+        require_once DIR_SYSTEM . 'library/tbank/TbankPaymentState.php';
+        require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+        $stoppedByStore = [];
+        $reachedStatuses = null;
         $now       = time();
         $userToken = (string)($this->session->data['user_token'] ?? '');
         $out       = [];
@@ -3329,10 +3349,10 @@ class ControllerExtensionPaymentTbank extends Controller
             $closingSent = !empty($row['closing_receipt_sent']);
             $rowStoreId = isset($row['order_store_id']) ? (int)$row['order_store_id'] : $defaultStoreId;
             $rowCanClose = isset($row['order_store_id']) ? $this->isClosingReceiptAllowed($rowStoreId) : $canSendClosing;
+            $prepayment = in_array($status, ['CONFIRMED', 'PARTIAL_REFUNDED'], true) ? TbankReceiptBuilder::recordedPrepayment($row) : null;
             $needsClosing = false;
             $closingReview = '';
-            if (!$closingSent && $rowCanClose && $status === 'CONFIRMED' && ($row['fiscal_receipt_json'] ?? null) !== '') {
-                require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+            if (!$closingSent && $rowCanClose && $status === 'CONFIRMED' && $prepayment !== false) {
                 try {
                     $terminal = trim((string)$this->getStoreSettingValue($rowStoreId, 'payment_tbank_terminal_key', ''));
                     TbankReceiptBuilder::closingSource($row, $terminal);
@@ -3361,7 +3381,8 @@ class ControllerExtensionPaymentTbank extends Controller
                     ? ('Закрывающий чек отправлен · ЧЗ: ' . $markingCodesCount . ' код.')
                     : 'Закрывающий чек отправлен';
             } elseif ($needsClosing) {
-                $fiscalSummary = 'Зачёт предоплаты ещё не отправлен';
+                $fiscalSummary = $this->resolveClosingReceiptMode($rowStoreId) === 'auto_on_status'
+                    ? 'Настроена отправка по статусу заказа.' : 'Чек отправляет менеджер.';
             } elseif ($closingReview !== '') {
                 $fiscalSummary = $closingReview;
             } elseif ($isHoldActive && !empty($row['fiscal_receipt_json'])) {
@@ -3390,8 +3411,6 @@ class ControllerExtensionPaymentTbank extends Controller
             $row['hold_info']           = $holdInfo;
             $row['closing_help'] = '';
             if ($status === 'PARTIAL_REFUNDED' && !$closingSent && !$row['closing_review'] && $closingState !== 'verified') {
-                require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
-                $prepayment = TbankReceiptBuilder::recordedPrepayment($row);
                 if ($prepayment !== false) {
                     $confirmed = (int)($row['confirmed_amount'] ?? 0);
                     $refunded = (int)($row['refunded_amount'] ?? 0);
@@ -3413,7 +3432,27 @@ class ControllerExtensionPaymentTbank extends Controller
             $row['reconcile_required']  = $reconcileReq;
             $row['has_pending_sync']    = $hasPendingSync;
             $row['can_reconcile_order'] = $canReconcileOrd;
-            $row['marking_codes_count'] = $markingCodesCount;
+            if (!isset($stoppedByStore[$rowStoreId])) {
+                $stoppedByStore[$rowStoreId] = $this->stoppedOrderStatusIds($rowStoreId);
+            }
+            $currentStatus = (int)($row['current_order_status_id'] ?? $orderStatusId);
+            $orderStopped = in_array($currentStatus, $stoppedByStore[$rowStoreId], true);
+            $trigger = 0;
+            if ($needsClosing && $this->resolveClosingReceiptMode($rowStoreId) === 'auto_on_status') {
+                $trigger = (int)$this->getStoreSettingValue($rowStoreId, 'payment_tbank_closing_receipt_status_id', 0);
+            } elseif ($isHoldActive && ($row['pay_type'] ?? '') === 'T'
+                && $this->getStoreSettingValue($rowStoreId, 'payment_tbank_pay_type', 'O') === 'T'
+                && $this->getStoreSettingValue($rowStoreId, 'payment_tbank_auto_confirm_mode', 'manual') === 'auto_on_status') {
+                $trigger = (int)$this->getStoreSettingValue($rowStoreId, 'payment_tbank_auto_confirm_status_id', 0);
+            }
+            $awaitingTrigger = false;
+            if ($trigger > 0 && $currentStatus > 0 && $currentStatus !== $trigger) {
+                if ($reachedStatuses === null) {
+                    $reachedStatuses = $this->model_extension_payment_tbank->getReachedOrderStatuses(array_column($rows, 'order_id'));
+                }
+                $awaitingTrigger = empty($reachedStatuses[(int)$row['order_id']][$trigger]);
+            }
+            list($row['payment_tone'], $row['payment_label']) = \TbankPaymentState::describe($row, $prepayment, $closingReview !== '', $orderStopped, $awaitingTrigger);
             $row['order_url']           = $userToken !== ''
                 ? $this->url->link('sale/order/info', 'user_token=' . $userToken . '&order_id=' . (int)($row['order_id'] ?? 0), true)
                 : '';

@@ -1,0 +1,5 @@
+.table > tbody > .tbank-payment-row--attention > td { --bs-table-bg:#fff9eb; background-color:#fff9eb; }
+.table > tbody > .tbank-payment-row--negative > td { --bs-table-bg:#fdf2f2; background-color:#fdf2f2; }
+.table > tbody > .tbank-payment-row--complete > td { --bs-table-bg:#f1f8f3; background-color:#f1f8f3; }
+.tbank-payment-id { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.tbank-bank-status { display:block; font-size:12px; color:#52606b; }

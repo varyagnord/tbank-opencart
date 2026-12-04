@@ -1,5 +1,6 @@
 {% if not fragment_only %}
 <style>
+{{ payment_state_css|raw }}
   .tbank-closing-help { max-width: 38em; margin-top: 4px; white-space: normal; }
   .tbank-closing-help summary { color: #245580; cursor: pointer; }
 
@@ -160,16 +161,14 @@
     <tbody>
       {% if transactions %}
         {% for tx in transactions %}
-        <tr>
-          <td><code>{{ tx.payment_id }}</code></td>
+        <tr class="tbank-payment-row--{{ tx.payment_tone }}">
+          <td><span class="tbank-payment-id">{{ tx.payment_id|e('html') }}</span></td>
           <td>{{ tx.pay_type == 'T' ? 'Холдирование' : 'Одностадийная' }}</td>
           <td class="text-right">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
           <td class="text-right">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
           <td>
-            <strong>{{ tx.status }}</strong>
-            {% if tx.reconcile_required or tx.has_pending_sync %}
-            <div style="margin-top:2px;"><span class="label label-warning"><i class="fa fa-exclamation-triangle"></i> Требуется сверка</span></div>
-            {% endif %}
+            <strong>{{ tx.payment_label|e('html') }}</strong>
+            <span class="tbank-bank-status">{{ tx.status|e('html') }}</span>
             {% if tx.hold_info is defined and tx.hold_info.is_hold_active and tx.hold_info.label %}
             <div class="{% if tx.hold_info.is_expired or tx.hold_info.is_expiring_soon %}text-danger{% else %}text-warning{% endif %}" style="font-size:11.5px; font-weight:600; margin-top:2px;">
               <i class="fa fa-clock-o"></i> {{ tx.hold_info.label }}
