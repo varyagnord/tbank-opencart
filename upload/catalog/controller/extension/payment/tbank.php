@@ -196,7 +196,8 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
         $orderStoreId = (int)($orderInfo['store_id'] ?? $this->config->get('config_store_id'));
-        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false);
+        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false)
+            && $this->storeSettings()->allowsNewPayment($orderStoreId, (string)($this->request->server['HTTP_HOST'] ?? ''));
         if (!$isEnabled) {
             http_response_code(403);
             $this->sendJson(['success' => false, 'error' => 'Способ оплаты Т-Банк отключён в настройках магазина.']);
@@ -329,7 +330,8 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         $orderStoreId = (int)($orderInfo['store_id'] ?? $this->config->get('config_store_id'));
-        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false);
+        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false)
+            && $this->storeSettings()->allowsNewPayment($orderStoreId, (string)($this->request->server['HTTP_HOST'] ?? ''));
         if (!$isEnabled) {
             http_response_code(403);
             $this->sendJson(['success' => false, 'error' => 'Способ оплаты Т-Банк отключён в настройках магазина.']);
@@ -547,7 +549,8 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $orderStoreId = (int)($orderInfo['store_id'] ?? 0);
         $secretKey    = trim((string)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_secret_key', ''));
-        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false);
+        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false)
+            && $this->storeSettings()->allowsNewPayment($orderStoreId, (string)($this->request->server['HTTP_HOST'] ?? ''));
         if ($secretKey === '' || !$isEnabled) {
             $this->renderPayStatusPage('Ссылка недоступна', 'Оплата по данной ссылке сейчас недоступна. Обратитесь к менеджеру магазина.');
             return;
@@ -620,7 +623,8 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $orderStoreId = (int)($orderInfo['store_id'] ?? 0);
         $secretKey    = trim((string)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_secret_key', ''));
-        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false);
+        $isEnabled    = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_status', false)
+            && $this->storeSettings()->allowsNewPayment($orderStoreId, (string)($this->request->server['HTTP_HOST'] ?? ''));
         if ($secretKey === '' || !$isEnabled) {
             $this->sendJson(['success' => false, 'error' => 'Оплата по данной ссылке сейчас недоступна.']);
             return;

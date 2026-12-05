@@ -65,6 +65,30 @@ final class TbankStoreSettings
         return $this->effective[$group][$storeId][$key] ?? $default;
     }
 
+    /** Local gate for starting a new payment; callbacks and servicing past orders stay independent. */
+    public function allowsNewPayment(int $storeId, string $host): bool
+    {
+        $key = $this->module . '_activation_receipt';
+        $receipt = $this->value($this->module, $storeId, $key);
+        // A store configured before 3.13 keeps taking payments until its next settings save.
+        if ($receipt === null) {
+            return true;
+        }
+        if ($storeId > 0) {
+            $local = $this->read($this->module, $storeId);
+            if (!array_key_exists($key, $local) && !empty($local[$this->module . '_status'])
+                && !empty($local[$this->module . '_cron_token'])) {
+                return true;
+            }
+        }
+        require_once __DIR__ . '/TbankActivation.php';
+        $terminal = $this->value($this->module, $storeId, $this->module . '_terminal_key', '');
+        $env = $this->value($this->module, $storeId, $this->module . '_environment', '');
+        $custom = $this->value($this->module, $storeId, $this->module . '_custom_api_url', '');
+        return TbankActivation::isTest($terminal, $env, $custom)
+            || TbankActivation::validReceipt($receipt, TbankActivation::domain($host));
+    }
+
     public function inheritsCredentials(int $storeId): bool
     {
         $local = $this->read($this->module, $storeId);

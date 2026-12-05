@@ -15,7 +15,7 @@
 
 class TbankApi
 {
-    public const MODULE_VERSION = '3.12.16';
+    public const MODULE_VERSION = '3.13.0';
     public const ENDPOINT_PROD_TINKOFF = 'https://securepay.tinkoff.ru/v2/';
     public const ENDPOINT_TEST         = 'https://rest-api-test.tinkoff.ru/v2/';
 

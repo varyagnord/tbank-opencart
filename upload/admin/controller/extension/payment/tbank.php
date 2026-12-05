@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.12.16)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.13.0)
  * Route: extension/payment/tbank
  */
 
@@ -77,6 +77,7 @@ class ControllerExtensionPaymentTbank extends Controller
             ],
         ];
         $validStoreIds = [0 => true];
+        $licenseUrls = [0 => $defaultStoreUrl];
         try {
             foreach ($this->model_setting_store->getStores() as $stRow) {
                 $stId = (int)($stRow['store_id'] ?? 0);
@@ -89,6 +90,7 @@ class ControllerExtensionPaymentTbank extends Controller
                         'url'      => $stSsl !== '' ? $stSsl : ($stUrl !== '' ? $stUrl : $defaultStoreUrl),
                     ];
                     $validStoreIds[$stId] = true;
+                    $licenseUrls[$stId] = $stSsl !== '' ? $stSsl : $stUrl;
                 }
             }
         } catch (\Throwable $e) {
@@ -121,8 +123,43 @@ class ControllerExtensionPaymentTbank extends Controller
             return $this->hasStoreSetting($storeId, $key);
         };
 
-        if (($this->request->server['REQUEST_METHOD'] === 'POST') && $this->validate($storeId)) {
+        require_once DIR_SYSTEM . 'library/tbank/TbankActivation.php';
+        $licenseDomain = \TbankActivation::domain($licenseUrls[$storeId]);
+        $localSettings = $this->model_setting_setting->getSetting('payment_tbank', $storeId);
+        $receipt = (string)($localSettings['payment_tbank_activation_receipt'] ?? '');
+        $activated = \TbankActivation::validReceipt($receipt, $licenseDomain);
+        $saving = $this->request->server['REQUEST_METHOD'] === 'POST' && $this->validate($storeId);
+        if ($saving) {
+            $input = $this->request->post;
+            $terminal = $input['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key');
+            $enabled = $input['payment_tbank_status'] ?? $getStoreCfg('payment_tbank_status');
+            $test = \TbankActivation::isTest($terminal, $input['payment_tbank_environment'] ?? $getStoreCfg('payment_tbank_environment'),
+                (string)$getStoreCfg('payment_tbank_custom_api_url'));
+            if ($enabled && !$test && !$activated) {
+                require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+                $grant = \TbankActivation::activate($licenseDomain, TbankApi::MODULE_VERSION);
+                if (isset($grant['receipt'])) {
+                    $receipt = $grant['receipt'];
+                    $activated = true;
+                } else {
+                    $messages = [
+                        'domain' => 'Укажите домен выбранной витрины в настройках OpenCart.',
+                        'purchase' => 'Покупка для домена %s ещё не найдена. Проверьте домен в заказе на площадке и повторите сохранение.',
+                        'inactive' => 'Лицензия на %s неактивна. Обратитесь в поддержку через заказ на площадке.',
+                        'openssl' => 'Для проверки активации включите расширение PHP OpenSSL.',
+                        'unavailable' => 'Не удалось подтвердить активацию %s. Повторите сохранение через несколько минут.',
+                    ];
+                    $this->error['warning'] = sprintf($messages[$grant['error']], $licenseDomain);
+                    $saving = false;
+                }
+            }
+        }
+        $activationLabel = $activated ? 'Активировано для ' . $licenseDomain
+            : 'Тестовый режим свободный. При включении боевого терминала покупка для ' . ($licenseDomain ?: 'домена витрины') . ' проверится автоматически.';
+        if ($saving) {
             $post = $this->request->post;
+            // Trust only the signed receipt read from this store or received from Strizh.
+            $post['payment_tbank_activation_receipt'] = $receipt;
             $isApplyAction = !empty($post['apply']);
             unset($post['apply'], $post['store_id']);
 
@@ -334,7 +371,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $this->model_extension_payment_tbank->ensureEvents();
             $message = $this->lang('text_success', 'Настройки модуля Т-Банк успешно сохранены!');
             if ($applyInline) {
-                unset($post['payment_tbank_secret_key']);
+                unset($post['payment_tbank_secret_key'], $post['payment_tbank_activation_receipt']);
                 $post['payment_tbank_terminal_key'] = $postedTerminal;
                 $post['payment_tbank_environment'] = $post['payment_tbank_environment'] ?? $getStoreCfg('payment_tbank_environment');
                 $this->sendJson([
@@ -344,6 +381,7 @@ class ControllerExtensionPaymentTbank extends Controller
                         return strpos((string)$key, 'payment_tbank_') === 0;
                     }, ARRAY_FILTER_USE_KEY),
                     'has_secret_saved' => $hasSavedSecret,
+                    'activation_label' => $activationLabel,
                 ]);
                 return;
             }
@@ -372,6 +410,7 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         // Explicit UI labels with guaranteed Russian fallbacks (prevents blank tabs on partial/cached lang files)
+        $data['activation_label'] = $activationLabel;
         $data['heading_title']    = $headingTitle;
         $data['text_edit']        = $this->lang('text_edit', 'Настройки платёжного модуля Т-Банк');
         $data['text_enabled']     = $this->lang('text_enabled', 'Включено');
@@ -422,7 +461,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.12.16';
+        $data['tbank_controller_version'] = '3.13.0';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -2575,6 +2614,13 @@ class ControllerExtensionPaymentTbank extends Controller
     {
         $this->load->model('extension/payment/tbank');
         $this->model_extension_payment_tbank->install();
+        $this->load->model('setting/setting');
+        $saved = $this->model_setting_setting->getSetting('payment_tbank', 0);
+        // Mark a fresh install before OpenCart can enable the method from its extension list.
+        if (empty($saved['payment_tbank_terminal_key']) && !array_key_exists('payment_tbank_activation_receipt', $saved)) {
+            $saved['payment_tbank_activation_receipt'] = '';
+            $this->model_setting_setting->editSetting('payment_tbank', $saved, 0);
+        }
         if ('O' === 'T') {
             $this->model_extension_payment_tbank->ensureAuthorizedHoldStatus();
         }

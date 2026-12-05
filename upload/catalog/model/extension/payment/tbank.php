@@ -407,6 +407,12 @@ class ModelExtensionPaymentTbank extends Model
     {
         $this->load->language('extension/payment/tbank');
 
+        require_once DIR_SYSTEM . 'library/tbank/TbankStoreSettings.php';
+        $settings = new \TbankStoreSettings($this->db, $this->config, 'payment_tbank');
+        if (!$settings->allowsNewPayment((int)$this->config->get('config_store_id'), (string)($this->request->server['HTTP_HOST'] ?? ''))) {
+            return [];
+        }
+
         // Admin-only mode: hide method at public storefront checkout while keeping Admin API & /repay links active
         $adminOnly = $this->config->has('payment_tbank_admin_only')
             ? (bool)$this->config->get('payment_tbank_admin_only')

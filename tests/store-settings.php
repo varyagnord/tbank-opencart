@@ -46,6 +46,10 @@ foreach (['payment_tbank', 'tbank'] as $group) {
         4 => [$group => [$pwd => 'orphaned']],
         5 => [$group => [$tid => 'default']],
     ];
+    $receipt = $group . '_activation_receipt';
+    $db->rows[0][$group][$receipt] = 'parent-only';
+    $db->rows[6][$group] = [$status => '1', $group . '_cron_token' => 'previously-configured'];
+    $db->rows[7][$group] = $db->rows[6][$group] + [$receipt => ''];
     foreach ([0, 1, 2, 3, 4, 5] as $active) {
         $native = array_replace($db->rows[0][$group], $db->rows[$active][$group] ?? []);
         $settings = new TbankStoreSettings($db, new StoreFixtureConfig($active, $native + ['config_complete_status' => $active === 1 ? [7] : [5, 6]]), $group);
@@ -64,6 +68,9 @@ foreach (['payment_tbank', 'tbank'] as $group) {
         expectSame($settings->secretForTerminal(1, 'other', 'new'), 'new', 'New submitted pair');
         expectSame($settings->inheritsCredentials(2), true, 'Keep a store linked to inherited password rotations');
         expectSame($settings->inheritsCredentials(1), false, 'Preserve an explicit local password');
+        expectSame($settings->allowsNewPayment(6, 'existing.example'), true, 'Keep a pre-activation store running after a parent save');
+        expectSame($settings->allowsNewPayment(7, 'new.example'), false, 'An explicit empty grant belongs to the new activation flow');
+        expectSame($settings->allowsNewPayment(8, 'new.example'), false, 'A new store cannot inherit the parent domain grant');
         $before = $db->reads;
         $settings->value($group, 2, $pwd);
         expectSame($db->reads, $before, 'Per-request cache');

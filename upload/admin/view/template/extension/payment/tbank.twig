@@ -698,11 +698,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.12.16' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.13.0' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.12.16), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.13.0), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -769,6 +769,7 @@
                 </label>
                 <div class="col-sm-9">
                   <input type="text" name="payment_tbank_terminal_key" id="input-tbank-terminal-key" value="{{ payment_tbank_terminal_key }}" class="form-control tbank-mono" placeholder="1700000000000" />
+                  <p class="help-block" id="tbank-activation-label" aria-live="polite">{{ activation_label }}</p>
                   {% if error_terminal_key %}<div class="text-danger" style="margin-top:4px;">{{ error_terminal_key }}</div>{% endif %}
                   <p id="tbank-demo-notice" class="alert alert-warning" style="display:none; margin:8px 0 0;" role="status"><strong>Терминал DEMO.</strong> Заказ может получить статус «Оплачен» без поступления денег. На время проверки в поле «Разрешённые группы покупателей» оставьте только закрытую тестовую группу.</p>
                 </div>
@@ -843,7 +844,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.12.16') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.13.0') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -2271,6 +2272,7 @@
 
   function applySavedSettings($form, res) {
     var saved = res.settings;
+    if (res.activation_label) $('#tbank-activation-label').text(res.activation_label);
     $form.find(':input[name]').not('button, :password, :file').each(function() {
       var name = this.name;
       var match = name.match(/^([^\[]+)\[([^\]]*)\]$/);
@@ -2824,7 +2826,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.12.16') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.13.0') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
