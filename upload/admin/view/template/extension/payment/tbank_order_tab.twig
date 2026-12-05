@@ -725,10 +725,14 @@
       };
     }
 
+    var MARK_ITEMS_URL = URL_ORDER_TX_ITEMS;
+    {{ mark_check_js|raw }}
+
     function getPartialMarkingMessage() {
       if (state.mode !== 'items' || !state.data) return '';
       if (isMarkingActive()) {
         var items = state.data.items || [];
+        if ((state.data.fiscal && state.data.fiscal.strict_marking)) return '';
         var partialNames = [];
         for (var i = 0; i < items.length; i++) {
           var opKey = String(items[i].order_product_id);
@@ -1051,6 +1055,7 @@
             var $mStatus = $('<span/>', {
               'class': 'tbank-txm-mark-status js-tbank-mark-badge',
               'data-op-id': opKey,
+              'aria-live': 'polite',
               'data-expected': expectedUnits
             });
             $mHead.append($mStatus);
@@ -1058,10 +1063,12 @@
             var $ta = $('<textarea/>', {
               'class': 'tbank-txm-mark-input',
               'rows': Math.min(4, Math.max(2, expectedUnits)),
-              'placeholder': 'Отсканируйте DataMatrix 2D-сканером (1 строка = 1 код) или оставьте пустым для немаркированного товара'
+              'aria-label': 'DataMatrix · ' + it.name,
+              'placeholder': it.mark_requirement === 'required' ? 'Отсканируйте каждую единицу, один код в строке' : 'Отсканируйте DataMatrix 2D-сканером (1 строка = 1 код) или оставьте пустым для немаркированного товара'
             }).val(mObj.raw);
             $ta.on('input', function() {
               mObj.raw = $(this).val();
+              scheduleMarkChecks(600);
               state.markPartialConfirmed = false;
               refreshAllMarkBadges();
               updateSummary();
@@ -1091,6 +1098,29 @@
             });
 
             $mBox.append($mHead, $ta, $fracToggle, $fracWrap);
+            if ((state.data.fiscal && state.data.fiscal.strict_marking)) {
+              var $retryMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs js-tb-mark-retry'}).text('Повторить проверку').hide();
+              $retryMark.on('click', function() {
+                markCodes(opKey).forEach(function(c) { delete markResults[markKey(opKey, c)]; });
+                scheduleMarkChecks(0);
+              });
+              $mBox.append($retryMark);
+              if (it.mark_requirement === 'unknown') {
+                $ta.hide();
+                $fracToggle.hide();
+              } else if (it.mark_requirement === 'plain' && !mObj.raw && !mObj.expanded) {
+                $ta.hide();
+                $fracToggle.hide();
+                var $addMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs'}).text('Добавить код с упаковки');
+                $addMark.on('click', function() {
+                  mObj.expanded = true;
+                  $addMark.remove();
+                  $ta.show().focus();
+                  $fracToggle.show();
+                });
+                $mBox.append($addMark);
+              }
+            }
             $mTd.append($mBox);
             $mTr.append($mTd);
             $tbody.append($mTr);
@@ -1253,12 +1283,21 @@
           if (dupInfo.crossSet[codes[i]]) { hasCrossDup = true; break; }
         }
         $badge.removeClass('is-ok is-warn is-err');
+        var item = (state.data.items || []).filter(function(row) { return String(row.order_product_id) === opKey; })[0];
+        var strictMessage = item ? markStatus(item, Number(state.selectedQty[opKey] || 0)) : '';
+        $badge.closest('.tbank-txm-mark-box').find('.js-tb-mark-retry').toggle(markCodes(opKey).some(function(c) {
+          var r = markResults[markKey(opKey, c)]; return r && r.error;
+        }));
         if (dupInfo.cyrillicByOp[opKey]) {
           $badge.addClass('is-err').text('Кириллица в коде! Переключите раскладку на EN');
         } else if (dupInfo.internalByOp[opKey] || hasCrossDup) {
           $badge.addClass('is-err').text('Обнаружен дубль DataMatrix (' + cnt + ')');
         } else if (dupInfo.excessByOp[opKey]) {
           $badge.addClass('is-err').text('Лишние коды: ' + cnt + ' / ' + expectedUnits + ' (удалите лишние)');
+        } else if (strictMessage) {
+          $badge.addClass('is-warn').text(strictMessage);
+        } else if (cnt > 0 && (state.data.fiscal && state.data.fiscal.strict_marking)) {
+          $badge.addClass('is-ok').text('Проверено кассой: ' + cnt + ' из ' + expectedUnits);
         } else if (cnt === 0) {
           $badge.text('Немаркированный товар (пропустить)');
         } else if (cnt === expectedUnits) {
@@ -1306,6 +1345,7 @@
           : { hasDuplicates: false, hasCyrillicCodes: false, hasExcessCodes: false };
         $main.text('Сумма закрывающего чека: ' + fmtRub(closingKop));
         if (state.mode === 'items') {
+          var markBlocked = blockingMarkMessage();
           var partialBlocked = !!(partialMsg && !state.markPartialConfirmed);
           if (closingKop <= 0) {
             $sub.addClass('is-error').text('Отметьте хотя бы одну переданную позицию');
@@ -1317,6 +1357,8 @@
             $sub.addClass('is-error').text('Удалите повторяющиеся коды DataMatrix перед отправкой чека');
           } else if (dupCheck.hasExcessCodes) {
             $sub.addClass('is-error').text('Отсканировано больше кодов DataMatrix, чем количество товара — удалите лишние');
+          } else if (markBlocked) {
+            $sub.addClass('is-error').text(markBlocked);
           } else if (partialBlocked) {
             $sub.addClass('is-error').text('Подтвердите неполное количество кодов DataMatrix выше');
           } else {
@@ -1328,7 +1370,7 @@
             !dupCheck.hasCyrillicCodes &&
             !dupCheck.hasDuplicates &&
             !dupCheck.hasExcessCodes &&
-            !partialBlocked
+            !partialBlocked && !markBlocked
           );
           $submit.removeClass('btn-danger btn-success btn-primary').addClass('btn-info')
             .prop('disabled', state.submitting || !closingItemsValid)
@@ -1769,6 +1811,7 @@
       state.selectedQty = {};
       state.includeShipping = false;
       state.includeFee = false;
+      resetMarkChecks();
       state.marking = {};
       state.returnMarking = {};
       state.markPartialConfirmed = false;
@@ -1933,7 +1976,7 @@
         );
         var showModes = (action !== 'closing_receipt' || closingNeedsItems)
           && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked && !(action === 'confirm' && tx.confirm_requires_items);
-        $('#' + MID + '-modes').toggle(showModes);
+        $('#' + MID + '-modes').toggle(showModes && !(action === 'closing_receipt' && res.fiscal && res.fiscal.strict_marking));
         $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && (action !== 'confirm' || (tx.confirm_custom_allowed && !tx.confirm_requires_items)) && (action !== 'cancel' || tx.refund_custom_allowed !== false) && !hasMarkedReturn && !tx.refund_marked);
         var allowRefundAmount = refundItemsUnavailable && tx.refund_custom_allowed !== false && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
         $('#' + MID + '-btn-to-custom-from-full').toggle(allowRefundAmount);
@@ -1974,6 +2017,11 @@
 
     $('#' + MID + '-submit').on('click', function() {
       if (state.submitting || !state.data) return;
+      if (state.action === 'closing_receipt' && blockingMarkMessage()) {
+        showModalError(blockingMarkMessage());
+        scheduleMarkChecks(0);
+        return;
+      }
       showModalError('');
 
       var payload = {

@@ -698,11 +698,11 @@
   </div>
 
   <div class="container-fluid">
-    {% if tbank_controller_version is not defined or tbank_controller_version != '3.13.0' %}
+    {% if tbank_controller_version is not defined or tbank_controller_version != '3.14.0' %}
     <div id="tbank-stale-controller-notice" class="alert alert-warning">
       <i class="fa fa-exclamation-triangle"></i>
       <strong>Обнаружен устаревший PHP-контроллер модуля!</strong>
-      Шаблон <code>tbank.twig</code> обновлён (v3.13.0), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
+      Шаблон <code>tbank.twig</code> обновлён (v3.14.0), но файл <code>admin/controller/extension/payment/tbank.php</code> на сервере ещё от старой версии (или закэширован в <code>storage/modification/</code> / PHP OPcache).
       Перезапишите все файлы из папки <code>upload/</code> свежего архива <code>.ocmod.zip</code> и очистите кэш модификаторов / PHP OPcache.
     </div>
     {% endif %}
@@ -844,7 +844,7 @@
                 </div>
               </div>
 
-              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.13.0') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              {% set cert_has_problem = (tbank_controller_version is defined and tbank_controller_version == '3.14.0') and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
               <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
                   Сертификаты Минцифры РФ
@@ -1723,6 +1723,57 @@
                         Включить ввод кодов DataMatrix (<code>MarkCode</code> / <code>MarkQuantity</code>) в окне закрывающего чека
                       </label>
                     </div>
+                    <div id="tb-mark-config" style="display:none; margin-top:12px">
+                      <label for="tb-mark-provider">Касса для проверки кодов перед отгрузкой</label>
+                      <select id="tb-mark-provider" name="mark_config[provider]" class="form-control">
+                        <option value="">Выберите кассу</option>
+                        {% for p in mark_providers %}<option value="{{ p.id }}" data-supported="{% if p.supported %}1{% else %}0{% endif %}" {% if mark_cfg.provider == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+                      </select>
+                      <div id="tb-mark-contact" class="alert alert-info" style="margin:8px 0">
+                        Для вашей кассы требуется проверка интеграции. Напишите разработчику и укажите название кассы и версию OpenCart.
+                        <a href="mailto:varyagnord@yandex.ru">varyagnord@yandex.ru</a> · <a href="https://t.me/shadow_toiler" target="_blank" rel="noopener noreferrer">@shadow_toiler</a>
+                      </div>
+                      <p id="tb-mark-ferma-hint" class="help-block">Для проверки кодов подключите в OFD Ferma тариф «Ferma ПИоТ Ultra».</p>
+                      <p id="tb-mark-komtet-hint" class="help-block">Возьмите ID и секретный ключ магазина в личном кабинете КОМТЕТ. К магазину должна быть подключена касса с ТС ПИоТ.</p>
+                      <p id="tb-mark-business-hint" class="help-block">Возьмите доступы API v5 и идентификатор интеграции в Бизнес.Ру. Если у вас несколько касс, укажите ID кассы с ТС ПИоТ. При неполном ответе проверка остановится. <a href="mailto:varyagnord@yandex.ru">Помощь с подключением</a>.</p>
+                      <div id="tb-mark-credentials" class="row" style="margin-top:8px">
+                        <div class="col-sm-4"><label for="tb-mark-login"></label><input id="tb-mark-login" class="form-control" name="mark_config[login]" value="{{ mark_cfg.login|e('html') }}" autocomplete="off"></div>
+                        <div class="col-sm-4"><label for="tb-mark-pw"></label><input id="tb-mark-pw" class="form-control" type="password" name="mark_config[password]" autocomplete="new-password" placeholder="{% if mark_has_password %}Сохранён{% endif %}"></div>
+                        <div class="col-sm-4" id="tb-mark-inn"><label for="tb-mark-inn-input">ИНН владельца кассы</label><input class="form-control" id="tb-mark-inn-input" name="mark_config[inn]" value="{{ mark_cfg.inn|e('html') }}" inputmode="numeric"></div>
+                        <div class="col-sm-4" id="tb-mark-integration"><label for="tb-mark-integration-input">Идентификатор интеграции</label><input class="form-control" id="tb-mark-integration-input" name="mark_config[integration]" value="{{ mark_cfg.integration|e('html') }}" autocomplete="off"></div>
+                        <div class="col-sm-4" id="tb-mark-group"><label for="tb-mark-group-input">Код группы касс</label><input class="form-control" id="tb-mark-group-input" name="mark_config[group]" value="{{ mark_cfg.group|e('html') }}"></div>
+                      </div>
+                      <details style="margin-top:12px">
+                        <summary style="cursor:pointer;padding:8px 0"><strong>Каким товарам нужен DataMatrix</strong></summary>
+                        <label for="tb-mark-attr">Источник признака</label>
+                        <select id="tb-mark-attr" class="form-control" name="mark_config[attribute]">
+                          <option value="0">Задать в модуле по категориям и товарам</option>
+                          {% for col in mark_columns %}<option value="{{ col }}" {% if col == mark_cfg.column %}selected{% endif %}>Поле товара · {{ col }}</option>{% endfor %}
+                          {% for a in mark_attributes %}<option value="{{ a.attribute_id }}" {% if a.attribute_id == mark_cfg.attribute %}selected{% endif %}>Атрибут · {{ a.name|e('html') }} (#{{ a.attribute_id }})</option>{% endfor %}
+                        </select>
+                        <div class="row" id="tb-mark-values">
+                          <div class="col-sm-4"><label for="tb-mark-yes">Код обязателен при значении</label><input id="tb-mark-yes" class="form-control" name="mark_config[yes]" value="{{ mark_cfg.yes|e('html') }}"></div>
+                          <div class="col-sm-4"><label for="tb-mark-no">Код не нужен при значении</label><input id="tb-mark-no" class="form-control" name="mark_config[no]" value="{{ mark_cfg.no|e('html') }}"></div>
+                          <div class="col-sm-4"><label for="tb-mark-lang">Язык значения в каталоге</label><select class="form-control" id="tb-mark-lang" name="mark_config[language]">{% for l in mark_languages %}<option value="{{ l.language_id }}" {% if l.language_id == mark_cfg.language %}selected{% endif %}>{{ l.name|e('html') }}</option>{% endfor %}</select></div>
+                        </div>
+                        <div style="margin-top:10px"><strong>Маркируемые категории</strong> <span class="help-block">Правило охватывает подкатегории и новые товары. Заполненный атрибут имеет приоритет.</span></div>
+                        <input id="tb-mark-category-filter" class="form-control" aria-label="Поиск категории" placeholder="Найти категорию">
+                        <input type="hidden" name="mark_config[categories]" id="tb-mark-category-ids" value="{{ mark_cfg.category_ids|e('html') }}">
+                        <div id="tb-mark-categories" style="max-height:150px;overflow:auto;padding:5px">
+                          {% for c in mark_categories %}<label style="display:block;font-weight:normal"><input type="checkbox" value="{{ c.category_id }}" {% if c.selected %}checked{% endif %}> {{ c.name|e('html') }}</label>{% endfor %}
+                        </div>
+                        <strong>Отдельные товары</strong>
+                        <div class="help-block">Добавьте товар по названию или артикулу либо вставьте сразу список ID через запятую. Выбор отдельного товара имеет приоритет над атрибутом и категорией.</div>
+                        <input type="search" class="form-control" id="tb-mark-product-search" placeholder="Название, модель или артикул" aria-label="Найти товар">
+                        <div id="tb-mark-product-results" aria-live="polite"></div>
+                        <div class="row">
+                          <div class="col-sm-6"><label for="tb-mark-marked">Требуют код · ID товаров</label><textarea rows="2" class="form-control" id="tb-mark-marked" name="mark_config[marked]">{{ mark_cfg.marked|e('html') }}</textarea></div>
+                          <div class="col-sm-6"><label for="tb-mark-plain">Без маркировки · ID товаров</label><textarea rows="2" class="form-control" id="tb-mark-plain" name="mark_config[plain]">{{ mark_cfg.plain|e('html') }}</textarea></div>
+                        </div>
+                        <label style="margin-top:10px"><input type="checkbox" name="mark_config[default_plain]" value="1" {% if mark_cfg.default_plain %}checked{% endif %}> Остальные товары считаются немаркированными</label>
+                        <p class="help-block">По умолчанию менеджер видит «Признак не определён». Для такой позиции чек ждёт уточнения. Незнакомое значение атрибута также требует уточнения.</p>
+                      </details>
+                    </div>
                     <div id="tbank-marking-ffd-hint" class="tbank-disabled-reason" style="{% if not payment_tbank_fiscal_enabled or (payment_tbank_ffd_version == '1.2' and payment_tbank_send_basket_items) %}display:none;{% endif %}">
                       <i class="fa fa-lock"></i> <span id="tbank-marking-ffd-hint-text">Маркировка «Честный Знак» поддерживается только в <strong>ФФД 1.2</strong> и при потоварной передаче корзины.</span>
                     </div>
@@ -2241,6 +2292,7 @@
           reportApplyError(res);
           return;
         }
+        $('#tb-mark-pw').val('').attr('placeholder', res.mark_has_password ? 'Сохранён' : '');
         applySavedSettings($form, res);
         showToast('success', 'Настройки применены', res.message || '');
       }).fail(function(xhr, textStatus, errorThrown) {
@@ -2509,6 +2561,69 @@
     syncFiscalFieldsState();
   });
 
+  function renderMarkConfig() {
+    var id = $('#tb-mark-provider').val();
+    var cloud = id === 'cloud';
+    var active = $('#tb-mark-provider option:selected').attr('data-supported') === '1';
+    $('#tb-mark-contact').toggle(!!id && !active);
+    $('#tb-mark-credentials').toggle(active);
+    $('#tb-mark-inn').toggle(cloud);
+    var business = id === 'business', komtet = id === 'komtet';
+    $('#tb-mark-ferma-hint').toggle(id === 'ferma');
+    $('#tb-mark-komtet-hint').toggle(komtet);
+    $('#tb-mark-business-hint,#tb-mark-integration').toggle(business);
+    $('#tb-mark-group').toggle(business || id === 'atol' || id === 'evotor');
+    $('label[for="tb-mark-group-input"]').text(business ? 'ID кассы (при необходимости)' : 'Код группы касс');
+    $('label[for="tb-mark-login"]').text(cloud ? 'Public ID' : (komtet ? 'ID магазина' : 'Логин API кассы'));
+    $('label[for="tb-mark-pw"]').text(cloud ? 'API Secret' : (komtet ? 'Секретный ключ магазина' : 'Пароль API кассы'));
+    $('#tb-mark-lang').parent().toggle(!/[a-z]/i.test($('#tb-mark-attr').val() || ''));
+    $('#tb-mark-values').toggle($('#tb-mark-attr').val() !== '0');
+  }
+  $('#tb-mark-provider').on('change', function() {
+    $('#tb-mark-login,#tb-mark-pw,#tb-mark-inn-input,#tb-mark-group-input,#tb-mark-integration-input').val('');
+    $('#tb-mark-pw').attr('placeholder', '');
+  });
+  $('#tb-mark-attr').on('change', function() {
+    var isColumn = /[a-z]/i.test(this.value);
+    if (isColumn) { $('#tb-mark-yes').val('1'); $('#tb-mark-no').val('0'); }
+    renderMarkConfig();
+  });
+  $('#tb-mark-provider').on('change', renderMarkConfig);
+  renderMarkConfig();
+  $('#tb-mark-categories').on('change', 'input', function() {
+    $('#tb-mark-category-ids').val($('#tb-mark-categories input:checked').map(function(){ return this.value; }).get().join(','));
+  });
+  $('#tb-mark-category-filter').on('input', function() {
+    var term = this.value.toLowerCase();
+    $('#tb-mark-categories label').each(function() { $(this).toggle($(this).text().toLowerCase().indexOf(term) >= 0); });
+  });
+  var markSearchTimer, markSearchId = 0;
+  $('#tb-mark-product-search').on('input', function() {
+    var term = this.value.trim(), request = ++markSearchId, $results = $('#tb-mark-product-results').empty();
+    clearTimeout(markSearchTimer);
+    if (term.length < 2) return;
+    markSearchTimer = setTimeout(function() {
+      $.post('{{ mark_search_url|e('js') }}', {q:term, store_id:'{{ store_id }}'}, null, 'json').done(function(res) {
+        if (request !== markSearchId) return;
+        if (!res.rows || !res.rows.length) { $results.text('Товары не найдены'); return; }
+        $.each(res.rows, function(i, row) {
+          var $line = $('<div>').css('padding','4px 0').text(row.name + ' · ' + row.model + ' · #' + row.product_id + ' ');
+          $.each(['marked','plain'], function(n, key) {
+            $('<button type="button" class="btn btn-default btn-sm">').text(n ? 'Без маркировки' : 'Нужен код').on('click', function() {
+              $.each(['marked','plain'], function(j, field) {
+                var $input = $('#tb-mark-' + field);
+                var ids = $input.val().split(/[\s,;]+/).filter(function(v){ return v && v !== String(row.product_id); });
+                if (field === key) ids.push(String(row.product_id));
+                $input.val(ids.join(', ')).trigger('change');
+              });
+              $line.text(row.name + (n ? ' · без маркировки' : ' · нужен код'));
+            }).appendTo($line);
+          });
+          $results.append($line);
+        });
+      }).fail(function(){ if (request === markSearchId) $results.text('Не удалось загрузить список товаров. Повторите поиск.'); });
+    }, 350);
+  });
   function updateClosingSameStatusWarn() {
     var $warn = $('#tbank-closing-same-status-warn');
     if (!$warn.length) return;
@@ -2564,6 +2679,7 @@
     $('#tbank-marking-ffd-hint').toggle(enabled && !markingAllowed);
 
     var markingChecked = $('#input-tbank-marking-enabled').is(':checked');
+    $('#tb-mark-config').toggle(Boolean(enabled && markingAllowed && markingChecked));
     $('#tbank-marking-method-warn').toggle(Boolean(enabled && markingAllowed && markingChecked && !isPrepay));
     $('#tbank-marking-auto-closing-warn').toggle(Boolean(enabled && isPrepay && markingAllowed && markingChecked && activeClosingMode === 'auto_on_status'));
 
@@ -2826,7 +2942,7 @@
 
   // Completely silent background check & auto-renewal on settings open:
   // Shows NOTHING when healthy; reveals emergency manual upload + error toast ONLY on failure.
-  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.13.0') ? 'true' : 'false' }};
+  var isControllerCurrent = {{ (tbank_controller_version is defined and tbank_controller_version == '3.14.0') ? 'true' : 'false' }};
   var certNeedsAutoRefresh = {{ cert_info.needs_auto_refresh ? 'true' : 'false' }};
   $(document).ready(function() {
     if (isControllerCurrent && certNeedsAutoRefresh) {
@@ -3355,10 +3471,14 @@
       };
     }
 
+    var MARK_ITEMS_URL = URL_TX_ITEMS;
+    {{ mark_check_js|raw }}
+
     function getPartialMarkingMessage() {
       if (state.mode !== 'items' || !state.data) return '';
       if (isMarkingActive()) {
         var items = state.data.items || [];
+        if ((state.data.fiscal && state.data.fiscal.strict_marking)) return '';
         var partialNames = [];
         for (var i = 0; i < items.length; i++) {
           var opKey = String(items[i].order_product_id);
@@ -3681,6 +3801,7 @@
             var $mStatus = $('<span/>', {
               'class': 'tbank-txm-mark-status js-tbank-mark-badge',
               'data-op-id': opKey,
+              'aria-live': 'polite',
               'data-expected': expectedUnits
             });
             $mHead.append($mStatus);
@@ -3688,10 +3809,12 @@
             var $ta = $('<textarea/>', {
               'class': 'tbank-txm-mark-input',
               'rows': Math.min(4, Math.max(2, expectedUnits)),
-              'placeholder': 'Отсканируйте DataMatrix 2D-сканером (1 строка = 1 код) или оставьте пустым для немаркированного товара'
+              'aria-label': 'DataMatrix · ' + it.name,
+              'placeholder': it.mark_requirement === 'required' ? 'Отсканируйте каждую единицу, один код в строке' : 'Отсканируйте DataMatrix 2D-сканером (1 строка = 1 код) или оставьте пустым для немаркированного товара'
             }).val(mObj.raw);
             $ta.on('input', function() {
               mObj.raw = $(this).val();
+              scheduleMarkChecks(600);
               state.markPartialConfirmed = false;
               refreshAllMarkBadges();
               updateSummary();
@@ -3721,6 +3844,29 @@
             });
 
             $mBox.append($mHead, $ta, $fracToggle, $fracWrap);
+            if ((state.data.fiscal && state.data.fiscal.strict_marking)) {
+              var $retryMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs js-tb-mark-retry'}).text('Повторить проверку').hide();
+              $retryMark.on('click', function() {
+                markCodes(opKey).forEach(function(c) { delete markResults[markKey(opKey, c)]; });
+                scheduleMarkChecks(0);
+              });
+              $mBox.append($retryMark);
+              if (it.mark_requirement === 'unknown') {
+                $ta.hide();
+                $fracToggle.hide();
+              } else if (it.mark_requirement === 'plain' && !mObj.raw && !mObj.expanded) {
+                $ta.hide();
+                $fracToggle.hide();
+                var $addMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs'}).text('Добавить код с упаковки');
+                $addMark.on('click', function() {
+                  mObj.expanded = true;
+                  $addMark.remove();
+                  $ta.show().focus();
+                  $fracToggle.show();
+                });
+                $mBox.append($addMark);
+              }
+            }
             $mTd.append($mBox);
             $mTr.append($mTd);
             $tbody.append($mTr);
@@ -3883,12 +4029,21 @@
           if (dupInfo.crossSet[codes[i]]) { hasCrossDup = true; break; }
         }
         $badge.removeClass('is-ok is-warn is-err');
+        var item = (state.data.items || []).filter(function(row) { return String(row.order_product_id) === opKey; })[0];
+        var strictMessage = item ? markStatus(item, Number(state.selectedQty[opKey] || 0)) : '';
+        $badge.closest('.tbank-txm-mark-box').find('.js-tb-mark-retry').toggle(markCodes(opKey).some(function(c) {
+          var r = markResults[markKey(opKey, c)]; return r && r.error;
+        }));
         if (dupInfo.cyrillicByOp[opKey]) {
           $badge.addClass('is-err').text('Кириллица в коде! Переключите раскладку на EN');
         } else if (dupInfo.internalByOp[opKey] || hasCrossDup) {
           $badge.addClass('is-err').text('Обнаружен дубль DataMatrix (' + cnt + ')');
         } else if (dupInfo.excessByOp[opKey]) {
           $badge.addClass('is-err').text('Лишние коды: ' + cnt + ' / ' + expectedUnits + ' (удалите лишние)');
+        } else if (strictMessage) {
+          $badge.addClass('is-warn').text(strictMessage);
+        } else if (cnt > 0 && (state.data.fiscal && state.data.fiscal.strict_marking)) {
+          $badge.addClass('is-ok').text('Проверено кассой: ' + cnt + ' из ' + expectedUnits);
         } else if (cnt === 0) {
           $badge.text('Немаркированный товар (пропустить)');
         } else if (cnt === expectedUnits) {
@@ -3936,6 +4091,7 @@
           : { hasDuplicates: false, hasCyrillicCodes: false, hasExcessCodes: false };
         $main.text('Сумма закрывающего чека: ' + fmtRub(closingKop));
         if (state.mode === 'items') {
+          var markBlocked = blockingMarkMessage();
           var partialBlocked = !!(partialMsg && !state.markPartialConfirmed);
           if (closingKop <= 0) {
             $sub.addClass('is-error').text('Отметьте хотя бы одну переданную позицию');
@@ -3947,6 +4103,8 @@
             $sub.addClass('is-error').text('Удалите повторяющиеся коды DataMatrix перед отправкой чека');
           } else if (dupCheck.hasExcessCodes) {
             $sub.addClass('is-error').text('Отсканировано больше кодов DataMatrix, чем количество товара — удалите лишние');
+          } else if (markBlocked) {
+            $sub.addClass('is-error').text(markBlocked);
           } else if (partialBlocked) {
             $sub.addClass('is-error').text('Подтвердите неполное количество кодов DataMatrix выше');
           } else {
@@ -3958,7 +4116,7 @@
             !dupCheck.hasCyrillicCodes &&
             !dupCheck.hasDuplicates &&
             !dupCheck.hasExcessCodes &&
-            !partialBlocked
+            !partialBlocked && !markBlocked
           );
           $submit.removeClass('btn-danger btn-success btn-primary').addClass('btn-info')
             .prop('disabled', state.submitting || !closingItemsValid)
@@ -4399,6 +4557,7 @@
       state.selectedQty = {};
       state.includeShipping = false;
       state.includeFee = false;
+      resetMarkChecks();
       state.marking = {};
       state.returnMarking = {};
       state.markPartialConfirmed = false;
@@ -4563,7 +4722,7 @@
         );
         var showModes = (action !== 'closing_receipt' || closingNeedsItems)
           && !refundItemsUnavailable && !cancelNeedsItemsOnly && !refundBlocked && !(action === 'confirm' && tx.confirm_requires_items);
-        $('#' + MID + '-modes').toggle(showModes);
+        $('#' + MID + '-modes').toggle(showModes && !(action === 'closing_receipt' && res.fiscal && res.fiscal.strict_marking));
         $('#' + MID + '-btn-to-custom').toggle(action !== 'closing_receipt' && (action !== 'confirm' || (tx.confirm_custom_allowed && !tx.confirm_requires_items)) && (action !== 'cancel' || tx.refund_custom_allowed !== false) && !hasMarkedReturn && !tx.refund_marked);
         var allowRefundAmount = refundItemsUnavailable && tx.refund_custom_allowed !== false && !refundBlocked && !hasMarkedReturn && (tx.is_hold || !(res.fiscal && res.fiscal.enabled));
         $('#' + MID + '-btn-to-custom-from-full').toggle(allowRefundAmount);
@@ -4604,6 +4763,11 @@
 
     $('#' + MID + '-submit').on('click', function() {
       if (state.submitting || !state.data) return;
+      if (state.action === 'closing_receipt' && blockingMarkMessage()) {
+        showModalError(blockingMarkMessage());
+        scheduleMarkChecks(0);
+        return;
+      }
       showModalError('');
 
       var payload = {

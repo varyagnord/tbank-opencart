@@ -80,17 +80,21 @@ class TbankReceiptBuilder
     }
 
     /** Store only the fiscal lines required for settlement. NULL in the DB means the source is unknown. */
-    public static function snapshotForClosing(?array $receipt, bool $partialPrepayment): string
+    public static function snapshotForClosing(?array $receipt, bool $partialPrepayment, ?array $markRules = null): string
     {
         if (!self::containsPrepayment($receipt['Items'] ?? [])) {
             return '';
         }
-        $json = json_encode([
+        $snapshot = [
             'FfdVersion' => $receipt['FfdVersion'],
             'Taxation' => $receipt['Taxation'],
             'Items' => $receipt['Items'],
             'partial_prepayment' => $partialPrepayment,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        ];
+        if ($markRules !== null) {
+            $snapshot['marking_rules'] = $markRules;
+        }
+        $json = json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
             throw new \RuntimeException('Не удалось сохранить состав исходного чека.');
         }
@@ -133,7 +137,7 @@ class TbankReceiptBuilder
         }
         $init = json_decode((string)($tx['fiscal_receipt_json'] ?? ''), true);
         $partial = isset($init['partial_prepayment']) ? $init['partial_prepayment'] : in_array($tx['amount_mode'] ?? '', ['percent', 'fixed'], true);
-        return self::snapshotForClosing($receipt, $partial);
+        return self::snapshotForClosing($receipt, $partial, $init['marking_rules'] ?? null);
     }
 
     public static function closingSource(array $tx, string $terminal): array

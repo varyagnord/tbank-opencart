@@ -3186,7 +3186,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 return;
             }
             $confirmedSelection = json_decode((string)($tx['confirmed_items_json'] ?? ''), true);
-            $marking = $source['FfdVersion'] === '1.2' && $this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
+            $marking = $this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
+            $marking = $marking || isset($source['marking_rules']);
             if ($marking || !empty($source['partial_prepayment']) || ($confirmedSelection['mode'] ?? '') === 'custom') {
                 $reason = $marking ? 'Отсканируйте коды маркировки и оформите чек вручную.'
                     : 'Проверьте фактически переданные позиции и окончательный расчёт при вручении.';
@@ -3543,7 +3544,19 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $partialPrepayment = in_array($calc['amount_mode'], ['percent', 'fixed'], true) && $calc['base_kop'] < $calc['full_kop'];
         require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
-        $fiscalSnapshot = TbankReceiptBuilder::snapshotForClosing($initParams['Receipt'] ?? null, $partialPrepayment);
+        $markRules = null;
+        if (!empty($initParams['Receipt']) && $this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false)) {
+            require_once DIR_SYSTEM . 'library/tbank/TbankMarkingPolicy.php';
+            $profile = \TbankMarkingPolicy::local($this->db, $orderStoreId, 'payment_tbank_mark_profile', false);
+            if (($initParams['Receipt']['FfdVersion'] ?? '') === '1.2') {
+                $markRules = \TbankMarkingPolicy::classify($this->db, $products, $profile);
+                if (!TbankReceiptBuilder::isPrepaymentMethod($initParams['Receipt']['Items'][0]['PaymentMethod'] ?? '')
+                    && array_diff($markRules, ['plain'])) {
+                    return ['success' => false, 'error' => 'Для заказа с маркировкой настройте предоплату и закрывающий чек при передаче товара.'];
+                }
+            }
+        }
+        $fiscalSnapshot = TbankReceiptBuilder::snapshotForClosing($initParams['Receipt'] ?? null, $partialPrepayment, $markRules);
         $res = $api->init($initParams);
 
         if (empty($res['Success']) || empty($res['PaymentId'])) {

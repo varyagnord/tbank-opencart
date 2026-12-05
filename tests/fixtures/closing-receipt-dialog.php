@@ -11,5 +11,6 @@ echo $engine->render($order ? 'tbank_order_tab.twig' : 'tbank.twig', [
     'transactions' => [['order_id' => 1, 'payment_id' => '42', 'status' => 'CONFIRMED', 'needs_closing' => true,
         'amount' => 104000, 'confirmed_amount' => 104000, 'remaining_kop' => 104000]],
     'url_tx_items' => '/items', 'url_tx_action' => '/action', 'url_order_panel' => '/panel', 'url_tx_list' => '/list',
+    'mark_check_js' => file_get_contents($upload . 'system/library/tbank/marking-check.js'),
     'closing_receipt_result_js' => file_get_contents($upload . 'system/library/tbank/closing-receipt-result.js'),
 ]);
