@@ -21,7 +21,7 @@ class TbankMarkingPolicy
         if (!is_array($profile)) {
             throw new RuntimeException('Настройки маркировки повреждены. Проверьте настройки выбранной витрины.');
         }
-        if ($openSecret && !empty($profile['cipher'])) {
+        if ($openSecret && ($profile['mode'] ?? 'scan') !== 'registration' && !empty($profile['cipher'])) {
             $profile['password'] = TbankMarkingCredentials::open($profile['cipher'], $store);
         }
         return $profile;
@@ -62,9 +62,54 @@ class TbankMarkingPolicy
         return array_values($ids);
     }
 
-    public static function form(array $in, array $old)
+    // A site operator records a connection only after testing SendClosingReceipt in both directions.
+    // These are installation settings, outside the OpenCart form and its request parameters.
+    public static function registration($store, $terminal, $environment)
     {
-        $p = [];
+        if (!defined('TBANK_VERIFIED_MARKING_REGISTRATIONS') || !is_string(TBANK_VERIFIED_MARKING_REGISTRATIONS) || $terminal === ''
+            || !in_array($environment, ['', 'production_tinkoff'], true)) {
+            return [];
+        }
+        $records = json_decode(TBANK_VERIFIED_MARKING_REGISTRATIONS, true);
+        $record = $records[(int)$store][$terminal] ?? [];
+        if (!is_array($record) || !is_string($record['provider'] ?? null)
+            || !array_key_exists($record['provider'], TbankMarkingProviders::NAMES)
+            || !is_string($record['allowed_test'] ?? null) || trim($record['allowed_test']) === ''
+            || !is_string($record['denied_test'] ?? null) || trim($record['denied_test']) === ''
+            || $record['allowed_test'] === $record['denied_test']
+            || !is_string($record['denied_code'] ?? null) || !preg_match('/^[1-9][0-9]{0,9}$/D', $record['denied_code'])
+            || !is_string($record['denied_message'] ?? null) || trim($record['denied_message']) === '') {
+            return [];
+        }
+        $record['binding'] = hash('sha256', serialize([(int)$store, $terminal, $record['provider'],
+            $record['allowed_test'], $record['denied_test'], $record['denied_code'], $record['denied_message']]));
+        return $record;
+    }
+
+    public static function mode(array $profile, array $registration)
+    {
+        $mode = $profile['mode'] ?? 'scan';
+        if ($mode === 'registration' && (!$registration || ($registration['binding'] ?? '') !== ($profile['registration_binding'] ?? null))) {
+            throw new RuntimeException('Для этой витрины и терминала проверка при регистрации чека не подтверждена. Откройте настройки маркировки и выберите проверку при сканировании.');
+        }
+        if (!in_array($mode, ['scan', 'registration'], true)) {
+            throw new RuntimeException('Выберите способ проверки DataMatrix в настройках маркировки.');
+        }
+        return $mode;
+    }
+
+    public static function form(array $in, array $old, array $registration = [])
+    {
+        $p = ['mode' => $in['mode'] ?? ($old['mode'] ?? 'scan')];
+        if ($p['mode'] === 'registration') {
+            $p['registration_binding'] = $in['registration_binding'] ?? ($old['registration_binding'] ?? null);
+            // Hidden scan credentials belong to their original provider.
+            foreach (['provider','login','group','integration','inn'] as $key) {
+                $in[$key] = $old[$key] ?? '';
+            }
+            unset($in['password']);
+        }
+        self::mode($p, $registration);
         foreach (['provider','login','group','integration','inn','yes','no'] as $k) {
             if (isset($in[$k]) && !is_string($in[$k])) {
                 throw new RuntimeException('Проверьте поля настройки маркировки.');

@@ -1,5 +1,6 @@
 {% if not fragment_only %}
 <style>
+{{ admin_help_css|raw }}
 {{ payment_state_css|raw }}
   .tbank-closing-help { max-width: 38em; margin-top: 4px; white-space: normal; }
   .tbank-closing-help summary { color: #245580; cursor: pointer; }
@@ -353,6 +354,12 @@
   </div>
 </div>
 
+<script type="text/javascript">
+(function($) {
+  var TBANK_HELP_DATA = {{ marking_help_json|default('{}')|raw }};
+  {{ admin_help_js|raw }}
+})(jQuery);
+</script>
 <script type="text/javascript">
 (function($) {
   function decodeOcUrl(raw) {
@@ -1058,7 +1065,7 @@
               'aria-live': 'polite',
               'data-expected': expectedUnits
             });
-            $mHead.append($mStatus);
+            $mHead.append(window.TbankHelp.button('mark_scan_field'), $mStatus);
 
             var $ta = $('<textarea/>', {
               'class': 'tbank-txm-mark-input',
@@ -1097,28 +1104,32 @@
               $(this).text(mObj.showFrac ? 'Скрыть дробное кол-во (MarkQuantity)' : '+ Дробное кол-во из упаковки (MarkQuantity)');
             });
 
-            $mBox.append($mHead, $ta, $fracToggle, $fracWrap);
+            $mBox.append($mHead, $ta, $fracToggle, window.TbankHelp.button('mark_fraction').addClass('js-tb-frac-help'), $fracWrap);
             if ((state.data.fiscal && state.data.fiscal.strict_marking)) {
               var $retryMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs js-tb-mark-retry'}).text('Повторить проверку').hide();
               $retryMark.on('click', function() {
                 markCodes(opKey).forEach(function(c) { delete markResults[markKey(opKey, c)]; });
                 scheduleMarkChecks(0);
               });
-              $mBox.append($retryMark);
+              $mBox.append($retryMark, window.TbankHelp.button('mark_retry').addClass('js-tb-mark-retry').hide());
               if (it.mark_requirement === 'unknown') {
                 $ta.hide();
                 $fracToggle.hide();
+                $mBox.find('.js-tb-frac-help').hide();
               } else if (it.mark_requirement === 'plain' && !mObj.raw && !mObj.expanded) {
                 $ta.hide();
                 $fracToggle.hide();
+                $mBox.find('.js-tb-frac-help').hide();
                 var $addMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs'}).text('Добавить код с упаковки');
                 $addMark.on('click', function() {
                   mObj.expanded = true;
+                  $mBox.find('.js-tb-add-help').remove();
                   $addMark.remove();
                   $ta.show().focus();
                   $fracToggle.show();
+                  $mBox.find('.js-tb-frac-help').show();
                 });
-                $mBox.append($addMark);
+                $mBox.append($addMark, window.TbankHelp.button('mark_add').addClass('js-tb-add-help'));
               }
             }
             $mTd.append($mBox);
@@ -1296,6 +1307,8 @@
           $badge.addClass('is-err').text('Лишние коды: ' + cnt + ' / ' + expectedUnits + ' (удалите лишние)');
         } else if (strictMessage) {
           $badge.addClass('is-warn').text(strictMessage);
+        } else if (cnt > 0 && atRegistration()) {
+          $badge.addClass('is-warn').text('Отсканировано: ' + cnt + ' из ' + expectedUnits + ' · проверит касса при регистрации');
         } else if (cnt > 0 && (state.data.fiscal && state.data.fiscal.strict_marking)) {
           $badge.addClass('is-ok').text('Проверено кассой: ' + cnt + ' из ' + expectedUnits);
         } else if (cnt === 0) {
@@ -2125,6 +2138,7 @@
               };
             }
           }
+          payload.marking_mode = state.data.fiscal.marking_mode || 'scan';
           payload.marking_json = JSON.stringify(markPayload);
         } else if (isReturnMarkingActive()) {
           var retMarkPayload = {};

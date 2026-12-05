@@ -13,6 +13,9 @@ function showClosingReceiptResult($modal, response) {
     title = 'Т-Банк принял запрос на закрывающий чек';
     detail = 'Фискальный документ можно проверить в кассе. Повторная отправка заблокирована.';
     tone = 'success';
+  } else if (outcome === 'mark_denied') {
+    title = 'Касса отклонила закрывающий чек';
+    detail = response.Message;
   } else if (outcome === 'cashbox_missing') {
     title = 'Закрывающий чек не принят';
     detail = response.Message;

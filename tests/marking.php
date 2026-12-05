@@ -187,3 +187,37 @@ verifyThat(!isset($requests[1][1]['cashbox_id']), 'Optional Business.Ru cashbox'
 $offlineProof = verifyPiotFixture($business, [$businessToken,businessAnswer(['isCheckedOffline'=>true]+$local)], $raw, $requests);
 verifyThat(strpos($offlineProof['sector']['Value'], '&Ver=') !== false, 'Complete Business.Ru offline proof');
 echo "Additional TS PIoT contracts, rejection paths, request signatures and fiscal proof verified.\n";
+
+// Registration is available only for the tested terminal and store, independently of form input.
+$record = ['provider'=>'atol', 'allowed_test'=>'receipt-A', 'denied_test'=>'receipt-B',
+    'denied_code'=>'123', 'denied_message'=>'fixture rejection'];
+define('TBANK_VERIFIED_MARKING_REGISTRATIONS', json_encode([3=>['fixture-terminal'=>$record,
+    'incomplete'=>['denied_test'=>'']+$record], 4=>['other'=>$record]]));
+$connection = TbankMarkingPolicy::registration(3, 'fixture-terminal', 'production_tinkoff');
+verifyThat($connection['provider'] === 'atol' && TbankMarkingPolicy::mode([], $connection) === 'scan', 'Existing profiles default to scan');
+foreach ([[0,'fixture-terminal',''],[3,'other',''],[3,'incomplete',''],[3,'fixture-terminal','custom']] as $identity) {
+    verifyThat(!call_user_func_array(['TbankMarkingPolicy','registration'], $identity), 'Unconfirmed connection exposed');
+}
+$scan = TbankMarkingPolicy::form(['provider'=>'cloud','login'=>'prior','password'=>'saved'], []);
+$input = ['mode'=>'registration', 'registration_binding'=>$connection['binding'], 'provider'=>'evotor', 'password'=>'unrelated'];
+$delegated = TbankMarkingPolicy::form($input, $scan, $connection);
+verifyThat(TbankMarkingPolicy::mode($delegated, $connection)==='registration' && $delegated['password']==='saved'
+    && $delegated['provider']==='cloud', 'Delegated mode preserves the isolated scan credentials');
+refuses(function() use ($input,$scan) { TbankMarkingPolicy::form($input,$scan); });
+refuses(function() use ($connection) { TbankMarkingPolicy::form(['mode'=>'registration'], [], $connection); });
+refuses(function() use ($delegated) { TbankMarkingPolicy::mode($delegated, TbankMarkingPolicy::registration(4,'other','')); });
+refuses(function() { TbankMarkingPolicy::form(['mode'=>'unknown'],[]); });
+$codes = [87=>['codes'=>[$raw,'another-mark']]];
+$items = [['order_product_id'=>87,'quantity'=>2,'name'=>'Обувь']];
+$check = new TbankMarkingCheck($delegated,new MarkingTransportFixture([]));
+TbankMarkingPolicy::assertItems($items,[87=>'required'],$codes);
+refuses(function() use ($items,$raw) { TbankMarkingPolicy::assertItems($items,[87=>'required'],[87=>['codes'=>[$raw]]]); });
+refuses(function() use ($items,$codes) { TbankMarkingPolicy::assertItems($items,[87=>'unknown'],$codes); });
+$doc = ['Items'=>[['MarkCode'=>['Value'=>$raw],'Price'=>110],['MarkCode'=>['Value'=>'another-mark'],'Price'=>120]]];
+$check->attach($doc,$codes,[],'42','registration');
+verifyThat(!isset($doc['Items'][0]['SectoralItemProps']) && $doc['Items'][1]['PaymentObject']==='goods_with_marking_code','Delegation passes codes without fabricated fiscal proof');
+refuses(function() use ($check,$codes,$doc) { $check->attach($doc,$codes,[],'42','scan'); });
+refuses(function() use ($check,$raw,$doc) { $check->attach($doc,[87=>['codes'=>[$raw,$raw]]],[],'42','registration'); });
+refuses(function() use ($check,$codes,$doc) { $doc['Items'][0]['MarkCode']['Value']='substitute'; $check->attach($doc,$codes,[],'42','registration'); });
+refuses(function() use ($check,$codes,$doc) { $doc['Items'][0]['SectoralItemProps']=[['Value'=>'prior-proof']]; $check->attach($doc,$codes,[],'42','registration'); });
+echo "Store-specific registration, credentials, mandatory marks, uniqueness and proof boundaries passed.\n";

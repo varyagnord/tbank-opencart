@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.14.0)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.15.0)
  * Route: extension/payment/tbank
  */
 
@@ -134,13 +134,16 @@ class ControllerExtensionPaymentTbank extends Controller
         require_once DIR_SYSTEM . 'library/tbank/TbankMarkingPolicy.php';
         $profileKey = 'payment_tbank_mark_profile';
         $markProfile = \TbankMarkingPolicy::decode($localSettings[$profileKey] ?? '', $storeId);
+        $registration = \TbankMarkingPolicy::registration($storeId,
+            trim((string)($this->request->post['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key'))),
+            (string)($this->request->post['payment_tbank_environment'] ?? $getStoreCfg('payment_tbank_environment')));
         $saving = $this->request->server['REQUEST_METHOD'] === 'POST' && $this->validate($storeId);
         if ($saving && isset($this->request->post['mark_config'])) {
             try {
                 if (!is_array($this->request->post['mark_config'])) {
                     throw new \RuntimeException('Обновите страницу и повторите сохранение настроек маркировки.');
                 }
-                $markProfile = \TbankMarkingPolicy::form($this->request->post['mark_config'], $markProfile);
+                $markProfile = \TbankMarkingPolicy::form($this->request->post['mark_config'], $markProfile, $registration);
                 \TbankMarkingPolicy::validateCatalog($this->db, $storeId, $markProfile);
                 $markEncoded = \TbankMarkingPolicy::encode($markProfile, $storeId);
             } catch (\RuntimeException $e) {
@@ -404,7 +407,9 @@ class ControllerExtensionPaymentTbank extends Controller
                         return strpos((string)$key, 'payment_tbank_') === 0;
                     }, ARRAY_FILTER_USE_KEY),
                     'has_secret_saved' => $hasSavedSecret,
-                    'mark_has_password' => !empty($markProfile['password']),
+                    'mark_has_password' => (!empty($markProfile['password']) || !empty($markProfile['cipher'])),
+                    'mark_registration_name' => $registration ? \TbankMarkingProviders::NAMES[$registration['provider']] : '',
+                    'mark_registration_binding' => $registration['binding'] ?? '',
                     'activation_label' => $activationLabel,
                 ]);
                 return;
@@ -477,13 +482,15 @@ class ControllerExtensionPaymentTbank extends Controller
         ];
 
         $data['stores']                = $stores;
+        $data['mark_registration_binding'] = $registration['binding'] ?? '';
+        $data['mark_registration_name'] = $registration ? \TbankMarkingProviders::NAMES[$registration['provider']] : '';
         $data['mark_providers'] = [];
         foreach (\TbankMarkingProviders::NAMES as $id => $name) {
             $data['mark_providers'][] = ['id' => $id, 'name' => $name, 'supported' => array_key_exists($id, \TbankMarkingProviders::ADAPTERS)];
         }
-        $data['mark_has_password'] = !empty($markProfile['password']);
+        $data['mark_has_password'] = (!empty($markProfile['password']) || !empty($markProfile['cipher']));
         unset($markProfile['password'], $markProfile['cipher']);
-        $data['mark_cfg'] = $markProfile + ['yes' => 'Да', 'no' => 'Нет', 'attribute' => 0, 'provider' => ''];
+        $data['mark_cfg'] = $markProfile + ['yes' => 'Да', 'no' => 'Нет', 'attribute' => 0, 'provider' => '', 'mode' => 'scan'];
         foreach (['marked','plain'] as $k) {
             $data['mark_cfg'][$k] = implode(', ', $markProfile[$k] ?? []);
         }
@@ -509,7 +516,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.14.0';
+        $data['tbank_controller_version'] = '3.15.0';
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -796,6 +803,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['tx_store_scope']  = $txStoreScope;
         $txTotal                 = $this->model_extension_payment_tbank->getTransactionsTotal($txFilter);
         $rawTransactions         = $this->model_extension_payment_tbank->getTransactions($txFilter);
+        $data += $this->adminHelp();
         $data['mark_check_js'] = file_get_contents(DIR_SYSTEM . 'library/tbank/marking-check.js');
         $data['closing_receipt_result_js'] = file_get_contents(DIR_SYSTEM . 'library/tbank/closing-receipt-result.js');
         $data['payment_state_css'] = file_get_contents(DIR_SYSTEM . 'library/tbank/payment-state.css');
@@ -992,6 +1000,9 @@ class ControllerExtensionPaymentTbank extends Controller
                 true
             ),
         ];
+        if (empty($args['fragment_only'])) {
+            $data += $this->adminHelp();
+        }
 
         return $this->load->view('extension/payment/tbank_order_tab', $data);
     }
@@ -1511,11 +1522,13 @@ class ControllerExtensionPaymentTbank extends Controller
         $markingFlag   = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
 
         $strictMarking = false;
+        $markMode = 'scan';
         if ($operation === 'closing_receipt' || $operation === 'check_mark') {
             try {
                 $strictMarking = isset($source['marking_rules']) || ($markingFlag && $ffdVersion === '1.2');
                 if ($strictMarking) {
                     $profile = $this->markProfile($orderStoreId);
+                    $markMode = \TbankMarkingPolicy::mode($profile, $this->markRegistration($orderStoreId, $tx));
                     $rules = $this->markRules($orderId, $profile, $source ?: []);
                     foreach ($breakdown['items'] as &$row) {
                         $row['mark_requirement'] = !empty($row['is_voucher']) ? 'plain' : ($rules[$row['order_product_id']] ?? 'unknown');
@@ -1523,7 +1536,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     unset($row);
                 }
                 if ($operation === 'check_mark') {
-                    if (!$strictMarking || !$markingFlag || !$orderInfo || ($source['FfdVersion'] ?? '') !== '1.2' || $txStatus !== 'CONFIRMED' || !empty($tx['closing_receipt_sent'])) {
+                    if ($markMode !== 'scan' || !$strictMarking || !$markingFlag || !$orderInfo || ($source['FfdVersion'] ?? '') !== '1.2' || $txStatus !== 'CONFIRMED' || !empty($tx['closing_receipt_sent'])) {
                         throw new \RuntimeException('Проверка недоступна для этого платежа. Обновите заказ и проверьте настройки маркировки.');
                     }
                     $this->checkScannedMark($profile, $paymentId, $breakdown['items']);
@@ -1630,6 +1643,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 'default_vat'        => TbankReceiptBuilder::normalizeVatForMethod($defaultVat, $pm),
                 'default_vat_direct' => TbankReceiptBuilder::toDirectVat($defaultVat),
                 'strict_marking' => $strictMarking,
+                'marking_mode' => $markMode,
                 'marking_enabled'    => $fiscalEnabled
                     && $ffdVersion === '1.2'
                     && $sendBasketEnabled
@@ -2538,14 +2552,23 @@ class ControllerExtensionPaymentTbank extends Controller
                         return;
                     }
                     require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+                    $registration = [];
                     if ($strict) {
+                        $connection = $this->markRegistration($orderStoreId, $tx);
+                        $markMode = \TbankMarkingPolicy::mode($profile, $connection);
+                        if (($this->request->post['marking_mode'] ?? 'scan') !== $markMode) {
+                            throw new \RuntimeException('Способ проверки изменился. Откройте заказ снова.');
+                        }
+                        if ($markMode === 'registration' && $markingMap) {
+                            $registration = $connection;
+                        }
                         require_once DIR_SYSTEM . 'library/tbank/TbankMarkingCheck.php';
                         $checker = new \TbankMarkingCheck($profile);
-                        $checker->attach($receipt, $markingMap, $this->session->data['tbank_mark_checks'] ?? [], $paymentId);
+                        $checker->attach($receipt, $markingMap, $this->session->data['tbank_mark_checks'] ?? [], $paymentId, $markMode);
                     }
                     // Preserve the known receipt outcome if writing the order history or audit log fails.
                     $closingResult = ['Success' => false, 'receipt_outcome' => 'review', 'Message' => \TbankClosingReceipt::REVIEW_MESSAGE];
-                    $closingResult = \TbankClosingReceipt::deliver($this->db, $api, $tx, $receipt, false, $markingMap);
+                    $closingResult = \TbankClosingReceipt::deliver($this->db, $api, $tx, $receipt, false, $markingMap, $registration);
                     if (!empty($closingResult['Success'])) {
                         $orderCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId);
                         $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
@@ -3290,6 +3313,26 @@ class ControllerExtensionPaymentTbank extends Controller
         }
         $converted = (float)$this->currency->convert(1.0, $storeCurrency, $targetCode);
         return $converted > 0 ? $converted : 1.0;
+    }
+
+    private function adminHelp()
+    {
+        $base = DIR_SYSTEM . 'library/tbank/';
+        return [
+            'admin_help_css' => file_get_contents($base . 'admin-help.css'),
+            'admin_help_js' => file_get_contents($base . 'admin-help.js'),
+            'marking_help_json' => file_get_contents($base . 'marking-help.json'),
+        ];
+    }
+
+    private function markRegistration($storeId, array $tx)
+    {
+        $terminal = trim((string)$this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', ''));
+        if ($terminal !== ($tx['terminal_key'] ?? '')) {
+            return [];
+        }
+        return \TbankMarkingPolicy::registration($storeId, $terminal,
+            (string)$this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''));
     }
 
     private function markProfile($storeId)

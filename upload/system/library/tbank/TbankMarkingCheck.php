@@ -36,14 +36,16 @@ class TbankMarkingCheck
         return $adapter->verify($code, $previous, $auth, $unitPrice);
     }
 
-    public function attach(array &$receipt, array $marking, array $checks, $payment)
+    public function attach(array &$receipt, array $marking, array $checks, $payment, $mode = 'scan')
     {
+        // A delegated receipt still has to contain exactly the codes scanned for the selected items.
+        $atRegistration = $mode === 'registration';
         $verified = [];
         foreach ($marking as $line => $entry) {
             foreach ($entry['codes'] as $code) {
                 $key = $this->key($payment, $line, $code);
                 $saved = $checks[$key] ?? [];
-                if (isset($verified[$code]) || empty($saved['sector']) || $saved['expires'] <= time()) {
+                if (!self::validCode($code) || isset($verified[$code]) || (!$atRegistration && (empty($saved['sector']) || $saved['expires'] <= time()))) {
                     throw new RuntimeException('Для каждого кода нужна действующая проверка кассы. Проверьте коды ещё раз.');
                 }
                 $verified[$code] = $saved;
@@ -54,6 +56,15 @@ class TbankMarkingCheck
                 $code = $item['MarkCode']['Value'];
                 if (!isset($verified[$code])) {
                     throw new RuntimeException('Код в чеке отличается от проверенного. Откройте заказ снова.');
+                }
+                $item['PaymentObject'] = in_array($item['PaymentObject'] ?? '', ['excise','excisable_goods_with_marking_code','excisable_goods_without_marking_code'], true)
+                    ? 'excisable_goods_with_marking_code' : 'goods_with_marking_code';
+                if ($atRegistration) {
+                    if (!empty($item['SectoralItemProps'])) {
+                        throw new RuntimeException('В маркированной строке уже есть отраслевые реквизиты. Сверьте исходный чек перед проверкой кассой при регистрации.');
+                    }
+                    unset($verified[$code]);
+                    continue;
                 }
                 $proof = $verified[$code];
                 // A discount split can move the last kopek to a different unit. Ask the same cashbox
@@ -68,8 +79,6 @@ class TbankMarkingCheck
                     throw new RuntimeException('Проверьте срок годности и цену маркированной единицы с учётом скидок.');
                 }
                 $item['SectoralItemProps'] = [$proof['sector']];
-                $item['PaymentObject'] = in_array($item['PaymentObject'] ?? '', ['excise','excisable_goods_with_marking_code','excisable_goods_without_marking_code'], true)
-                    ? 'excisable_goods_with_marking_code' : 'goods_with_marking_code';
                 unset($verified[$code]);
             }
         }

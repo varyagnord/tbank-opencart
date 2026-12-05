@@ -13,6 +13,9 @@ function markCodes(line) {
   var entry = state.marking[String(line)];
   return entry ? String(entry.raw).split(/\r?\n/).map(function(v){ return v.replace(/^[ \t]+|[ \t]+$/g, ''); }).filter(Boolean) : [];
 }
+function atRegistration() {
+  return !!(state.data && state.data.fiscal && state.data.fiscal.marking_mode === 'registration');
+}
 function markStatus(it, qty) {
   if (!state.data || !(state.data.fiscal && state.data.fiscal.strict_marking) || it.is_voucher || !qty) return '';
   if (it.mark_requirement === 'unknown') return 'Признак не определён. Уточните его в каталоге или настройках модуля.';
@@ -24,6 +27,7 @@ function markStatus(it, qty) {
   }
   if ((it.mark_requirement === 'required' || codes.length) && codes.length !== expected)
     return 'Нужно кодов: ' + expected + ' · отсканировано: ' + codes.length;
+  if (atRegistration()) return '';
   for (var j = 0; j < codes.length; j++) {
     var p = markResults[markKey(it.order_product_id, codes[j])];
     if (!p || !p.until || p.until <= Date.now()) return 'Проверяем код ' + (j + 1) + ' из ' + codes.length + '…';
@@ -44,7 +48,7 @@ function scheduleMarkChecks(delay) {
   markTimer = setTimeout(nextMarkCheck, delay);
 }
 function nextMarkCheck() {
-  if (markBusy || !state.data || !isMarkingActive() || !(state.data.fiscal && state.data.fiscal.strict_marking) || !$modal.is(':visible')) return;
+  if (markBusy || atRegistration() || !state.data || !isMarkingActive() || !(state.data.fiscal && state.data.fiscal.strict_marking) || !$modal.is(':visible')) return;
   var items = state.data.items || [], job, earliest = Infinity, now = Date.now();
   for (var i = 0; !job && i < items.length; i++) {
     var line = items[i].order_product_id;

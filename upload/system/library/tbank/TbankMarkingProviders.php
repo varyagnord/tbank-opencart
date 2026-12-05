@@ -17,6 +17,9 @@ class TbankMarkingProviders
     public static function create(array $profile, $http)
     {
         $id = $profile['provider'] ?? '';
+        if ($id === '') {
+            throw new RuntimeException('Выберите кассу в настройках маркировки этой витрины и укажите доступы для проверки при сканировании.');
+        }
         if (!array_key_exists($id, self::ADAPTERS)) {
             throw new RuntimeException('Для этой кассы требуется проверка интеграции. Обратитесь к разработчику в настройках маркировки.');
         }

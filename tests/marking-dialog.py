@@ -1,0 +1,131 @@
+"""Chromium regression for marking settings and both order dialogs. Uses the same environment as closing-receipt-dialog.py."""
+import os
+import subprocess
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+fixtures = Path(__file__).parent / 'fixtures'
+assets = Path(os.environ['OC3_ROOT']) / 'catalog/view/javascript'
+static = {'/jquery.js': assets / 'jquery/jquery-2.1.1.min.js',
+          '/bootstrap.js': assets / 'bootstrap/js/bootstrap.min.js',
+          '/bootstrap.css': assets / 'bootstrap/css/bootstrap.min.css'}
+
+
+def open_view(browser, view, mode, width=1080):
+    page = browser.new_page(viewport={'width': width, 'height': 820})
+    page.set_default_timeout(4500)
+    errors, checks, sends = [], [], []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    html = subprocess.check_output(['php', str(fixtures / 'closing-receipt-dialog.php'), view, mode])
+    def route(request):
+        path = urlsplit(request.request.url).path
+        form = parse_qs(request.request.post_data or '')
+        if path == '/':
+            request.fulfill(body=html, content_type='text/html; charset=utf-8')
+        elif path in static:
+            request.fulfill(path=static[path])
+        elif path == '/product-search':
+            request.fulfill(json={'rows':[{'product_id':42,'name':'Обувь','model':'RS-01'}]})
+        elif path == '/items' and form.get('operation') == ['check_mark']:
+            code = form['code'][0]
+            checks.append(code)
+            request.fulfill(json={'success':code != 'denied01','error':'Продажа запрещена','ttl':300})
+        elif path == '/items':
+            request.fulfill(json={'success':True,'fiscal':{'enabled':True,'marking_enabled':True,'strict_marking':True,'marking_mode':mode},
+                'items':[{'name':'Товар','order_product_id':3,'quantity':2,'line_total_kop':104000,'unit_price_kop':52000,'mark_requirement':'required'}],
+                'transaction':{'payment_id':'42','order_id':1,'status':'CONFIRMED','remaining_kop':104000,'amount_kop':104000},'shipping':{'available':False}})
+        elif path == '/action':
+            sends.append(form)
+            request.fulfill(json={'Success':False,'receipt_outcome':'mark_denied','ErrorCode':'123','Message':'Проверьте марки.'})
+        elif path in ('/panel','/list'):
+            request.fulfill(json={'success':True,'transactions':[],'html':'<div></div>'})
+        else:
+            request.abort()
+    page.route('**/*',route)
+    page.goto('https://shop.invalid/' + ('#tab-transactions' if view == 'list' else ''))
+    return page, errors, checks, sends
+
+
+def check_help(page, key):
+    button = page.locator('[data-help-id="mark_' + key + '"]:visible').first
+    button.focus()
+    expect(button.locator('..').locator('[role=tooltip]')).to_be_visible()
+    button.press('Enter')
+    portal = page.locator('#tbank-help-portal')
+    expect(portal).to_be_visible()
+    portal.get_by_role('tab', name='Кейсы', exact=False).click()
+    expect(portal.locator('.tbank-hp-case-text').first).to_be_visible()
+    box = portal.bounding_box()
+    assert box['x'] >= 0 and box['x'] + box['width'] <= page.viewport_size['width'] + 1
+    page.keyboard.press('Escape')
+    expect(portal).to_be_hidden()
+    expect(button).to_be_focused()
+
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
+    for width, connection in ((390,'unverified'), (1080,'verified')):
+        page, errors, _, _ = open_view(browser,'settings',connection,width)
+        pane = page.locator('#tb-mark-mode').evaluate("e => e.closest('.tab-pane').id")
+        page.locator('a[href="#'+pane+'"]').first.click()
+        option = page.locator('#tb-mark-mode option[value=registration]')
+        expect(page.locator('#tb-mark-mode')).to_have_value('scan')
+        if connection == 'unverified':
+            expect(option).to_be_disabled()
+        else:
+            expect(option).to_be_enabled()
+            page.locator('#tb-mark-mode').select_option('registration')
+            expect(page.locator('#tb-mark-provider')).to_be_hidden()
+            expect(page.locator('#tb-mark-mode-hint')).to_contain_text('АТОЛ Онлайн')
+            page.locator('#tb-mark-mode').select_option('scan')
+        for provider in ('atol','cloud','business'):
+            page.locator('#tb-mark-provider').select_option(provider)
+            for btn in page.locator('#tb-mark-scan-settings [data-help-id]:visible').all():
+                check_help(page,btn.get_attribute('data-help-id').removeprefix('mark_'))
+        check_help(page,'mode')
+        check_help(page,'rules')
+        page.locator('#tb-mark-config summary').click()
+        page.locator('#tb-mark-attr').select_option('2')
+        page.locator('#tb-mark-product-search').fill('RS')
+        expect(page.locator('#tb-mark-product-results button').first).to_be_visible()
+        for key in ('source','yes','no','language','categories','category_search','product_search','marked','plain',
+                    'default_plain','set_required','set_plain'):
+            check_help(page,key)
+        page.get_by_role('button',name='Нужен код',exact=True).click()
+        expect(page.locator('#tb-mark-marked')).to_have_value('42')
+        assert not errors, errors
+        page.close()
+    for view in ('order','list'):
+        for mode in ('scan','registration'):
+            page, errors, checks, sends = open_view(browser,view,mode)
+            page.locator('button[data-action="closing_receipt"]').first.click()
+            dialog = page.locator('.modal:visible').last
+            submit = dialog.locator('[id$="-submit"]')
+            scan = dialog.locator('.tbank-txm-mark-input')
+            if not scan.count():
+                dialog.locator('[id$="-items-body"] input[type=checkbox]').first.check()
+            check_help(page,'scan_field')
+            scan.fill('valid001')
+            expect(submit).to_be_disabled()
+            expect(dialog.locator('.js-tbank-mark-badge')).to_contain_text('отсканировано: 1')
+            scan.fill('valid001\nvalid001')
+            expect(submit).to_be_disabled()
+            if mode == 'scan':
+                scan.fill('valid001\ndenied01')
+                expect(dialog.locator('.js-tbank-mark-badge')).to_contain_text('Продажа запрещена')
+                expect(submit).to_be_disabled()
+                check_help(page,'retry')
+            scan.fill('valid001\nvalid002')
+            expect(submit).to_be_enabled()
+            expect(dialog.locator('.js-tbank-mark-badge')).to_contain_text(
+                'проверит касса при регистрации' if mode == 'registration' else 'Проверено кассой')
+            submit.click()
+            expect(dialog.locator('.tbank-txm-title')).to_contain_text('Касса отклонила')
+            assert len(sends) == 1 and sends[0]['marking_mode'] == [mode] and bool(checks) == (mode == 'scan')
+            assert not errors, errors
+            page.close()
+    browser.close()
+    print('Settings help, phone and desktop layouts, both modes and order entry points verified.')

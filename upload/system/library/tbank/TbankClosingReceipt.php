@@ -34,7 +34,7 @@ final class TbankClosingReceipt
         return $db->countAffected() === 1;
     }
 
-    public static function deliver($db, $api, array $tx, array $receipt, bool $automatic, array $marking = []): array
+    public static function deliver($db, $api, array $tx, array $receipt, bool $automatic, array $marking = [], array $registration = []): array
     {
         $state = (string)($tx['closing_receipt_state'] ?? '');
         if (!empty($tx['closing_receipt_sent'])) {
@@ -70,6 +70,13 @@ final class TbankClosingReceipt
         } elseif ($validResponse && ($http < 300 || $http >= 400) && ($response['Success'] ?? null) === false) {
             $reason = (is_string($response['Message'] ?? null) ? $response['Message'] : '')
                 . ' ' . (is_string($response['Details'] ?? null) ? $response['Details'] : '');
+            // Only a tested, definitive refusal allows correcting the codes and submitting again.
+            if ($registration && $http < 500 && $code === $registration['denied_code']
+                && ($response['Message'] ?? '') === $registration['denied_message']
+                && self::transition($db, $paymentId, $attempt, 'manual_retry', false)) {
+                return ['Success' => false, 'receipt_outcome' => 'mark_denied', 'ErrorCode' => $code,
+                    'Message' => 'Касса запретила продажу маркированного товара. Чек не зарегистрирован. Проверьте коды на упаковках перед повторной отправкой.'];
+            }
             if ($code === '315' || ($code === '9999' && stripos($reason, 'rs.cashbox.not.found') !== false)) {
                 if (self::transition($db, $paymentId, $attempt, 'cashbox_missing', false)) {
                     return ['Success' => false, 'ErrorCode' => $code, 'receipt_outcome' => 'cashbox_missing', 'Message' => self::cashboxMessage($tx)];

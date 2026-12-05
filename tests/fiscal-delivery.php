@@ -82,4 +82,16 @@ foreach ([
     checkFiscalDelivery($calls + ($retry ? 2 : 1) === $gateway->calls, 'Wrong number of final attempts');
     checkFiscalDelivery((int)$read()['closing_receipt_sent'] === 1, 'Completion not recorded');
 }
-echo "11 closing receipt delivery and reconciliation cases passed.\n";
+$registration = ['denied_code'=>'123','denied_message'=>'mark not authorized'];
+foreach (['mark_denied','review'] as $expected) {
+    $id++;
+    $db->query("INSERT INTO `$table` SET payment_id = '$id'");
+    $gateway->response = ['Success'=>false, 'ErrorCode'=>'123', 'Message'=>$expected === 'mark_denied' ? 'mark not authorized' : 'different reason'];
+    $tx = ['payment_id'=>(string)$id];
+    $result = TbankClosingReceipt::deliver($db,$gateway,$tx,$receipt,false,[1=>['codes'=>['marked-item']]],$registration);
+    $saved = $db->query("SELECT * FROM `$table` WHERE payment_id='$id'")->row;
+    checkFiscalDelivery($result['receipt_outcome'] === $expected && !(int)$saved['closing_receipt_sent'], 'Delegated rejection must not complete the receipt');
+    checkFiscalDelivery($expected === 'review' ? TbankClosingReceipt::needsReview($saved['closing_receipt_state'])
+        : $saved['closing_receipt_state'] === 'manual_retry', 'Only a proven refusal allows a new attempt');
+}
+echo "13 closing receipt delivery and reconciliation cases passed.\n";
