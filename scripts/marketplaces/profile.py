@@ -24,6 +24,7 @@ GROUPS = (
 )
 LIVE_NAME = "Т-Банк Эквайринг для OpenCart — карты, СБП, T-Pay и чеки 54-ФЗ"
 PROD_NAME = "Эквайринг Т-Банка для OpenCart и ocStore — СБП, карты, T-Pay"
+EDIT_PRODELO = "https://prodelo.biz/index.php?route=developer/extension/edit&extension_id=3023"
 
 
 def require(condition, message):

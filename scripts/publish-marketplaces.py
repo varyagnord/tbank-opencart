@@ -71,7 +71,7 @@ class Publisher:
             "SHA256SUMS mismatch",
         )
 
-    def command(self, name, args, *, auth_fallback=False):
+    def command(self, name, args):
         result = subprocess.run(args, cwd=LOADER, capture_output=True)
         if result.returncode:
             (self.run / (name + ".log")).write_bytes(result.stderr + result.stdout)
@@ -79,15 +79,19 @@ class Publisher:
                 code = json.loads(result.stderr or result.stdout).get("code", "")
             except ValueError:
                 code = ""
-            if auth_fallback and code == "AUTH_REQUIRED":
-                return None
+            if code == "AUTH_REQUIRED" and name.startswith("prod-"):
+                raise RuntimeError(
+                    "ProDelo: требуется сессия автора. "
+                    "Запустите python3 scripts/publish-marketplaces.py --authorize-prodelo "
+                    "и повторите прежнюю команду релиза."
+                )
             raise RuntimeError(f"{name} failed ({code or result.returncode}); see private run log")
         data = json.loads(result.stdout)
         require(data.get("ok") is True, f"{name} returned no success receipt")
         save(self.run / (name + ".json"), data)
         return data
 
-    def backup(self, market, card, key, *, auth_fallback=False):
+    def backup(self, market, card, key):
         return self.command(
             key,
             [
@@ -100,7 +104,6 @@ class Publisher:
                 "--backup-root",
                 self.run / key,
             ],
-            auth_fallback=auth_fallback,
         )
 
     def live(self):
@@ -237,18 +240,31 @@ class Publisher:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version")
+    parser.add_argument("version", nargs="?")
     parser.add_argument(
         "--apply", action="store_true", help="Upload and save; default is read-only"
     )
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--only", choices=["liveopencart", "prodelo"])
+    parser.add_argument(
+        "--authorize-prodelo", action="store_true", help="Sign in once in an isolated browser"
+    )
     args = parser.parse_args()
-    require(re.fullmatch(r"\d+\.\d+\.\d+", args.version), "Version must be X.Y.Z")
+    if args.authorize_prodelo:
+        require(not (args.version or args.apply or args.artifacts or args.only), "Run authorization separately")
+    else:
+        require(args.version and re.fullmatch(r"\d+\.\d+\.\d+", args.version), "Version must be X.Y.Z")
     require(BIN is not None, "Install ocpublish or set OCPUBLISH_ROOT")
     if Path(sys.prefix) != BIN.parent:
         os.execv(BIN / "python", [str(BIN / "python"), *sys.argv])
     os.umask(0o077)
+    if args.authorize_prodelo or args.only != "liveopencart":
+        from marketplaces.session import authorize_prodelo, enable_encrypted_sessions
+
+        enable_encrypted_sessions()
+        if args.authorize_prodelo:
+            asyncio.run(authorize_prodelo())
+            return
     publisher = Publisher(args)
     with (publisher.run / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
