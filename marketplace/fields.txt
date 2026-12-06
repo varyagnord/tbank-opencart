@@ -33,10 +33,4 @@ PHP 5.6–8.6 с учётом требований версии OpenCart, рас
 
 ВИДЕООБЗОР
 
-В обоих описаниях место для ролика отмечено {{ВИДЕООБЗОР}} сразу после вступления. Перед публикацией замените метку выбранным плеером. Если ролик появится позже, удалите строку с меткой целиком.
-
-LiveOpenCart. Для YouTube удалите метку и вставьте ролик кнопкой YouTube в SCEditor. Для RuTube в режиме исходного текста используйте [rutube]ID_РОЛИКА[/rutube], подставив идентификатор опубликованного видео.
-
-ProDelo. Для YouTube вставьте ссылку в штатное поле видео и удалите абзац с меткой в описании. Для показа RuTube внутри текста замените абзац с меткой следующим блоком в режиме «Источник». Подставьте реальный ID и проверьте плеер в предпросмотре.
-
-<div style="position:relative;width:100%;height:0;padding-bottom:56.25%"><iframe src="https://rutube.ru/play/embed/ID_РОЛИКА" title="Видеообзор модуля Т-Банк Эквайринг для OpenCart" width="640" height="360" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0" allowfullscreen></iframe></div>
+В описания встроен обзор https://rutube.ru/video/0c4eedeadebaf64bc65afc19aeb83431/ через BBCode LiveOpenCart и адаптивный плеер ProDelo.
