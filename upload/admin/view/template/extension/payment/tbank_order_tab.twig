@@ -148,7 +148,7 @@
 {% endif %}
 
 <div class="table-responsive">
-  <table class="table table-bordered">
+  <table class="table table-bordered tbank-transaction-table">
     <thead>
       <tr>
         <th>PaymentId</th>
@@ -164,11 +164,11 @@
       {% if transactions %}
         {% for tx in transactions %}
         <tr class="tbank-payment-row--{{ tx.payment_tone }}">
-          <td><span class="tbank-payment-id">{{ tx.payment_id|e('html') }}</span></td>
-          <td>{{ tx.pay_type == 'T' ? 'Холдирование' : 'Одностадийная' }}</td>
-          <td class="text-right">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
-          <td class="text-right">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
-          <td>
+          <td data-label="Платёж"><span class="tbank-payment-id">{{ tx.payment_id|e('html') }}</span></td>
+          <td data-label="Схема">{{ tx.pay_type == 'T' ? 'Холдирование' : 'Одностадийная' }}</td>
+          <td data-label="Сумма" class="text-right">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
+          <td data-label="Списано / возвращено" class="text-right">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
+          <td class="tbank-transaction-status">
             <strong title="Статус Т-Банка: {{ tx.status|e('html') }}">{{ tx.payment_label|e('html') }}</strong>
             {% if tx.hold_info is defined and tx.hold_info.is_hold_active and tx.hold_info.label %}
             <div class="{% if tx.hold_info.is_expired or tx.hold_info.is_expiring_soon %}text-danger{% else %}text-warning{% endif %}" style="font-size:11.5px; font-weight:600; margin-top:2px;">
@@ -178,6 +178,26 @@
             {% if tx.fiscal_summary %}
             <div class="text-muted" style="font-size:11.5px; margin-top:2px;">{{ tx.fiscal_summary|e('html') }}</div>
             {% endif %}
+            {% if tx.receipt_icons %}
+            <div class="tbank-document-icons" aria-label="Кассовые чеки">
+              {% for doc in tx.receipt_icons %}
+              <button type="button" class="tbank-document-icon" aria-haspopup="dialog" aria-label="{{ doc.title|e('html') }}" data-payment-id="{{ tx.payment_id|e('html') }}" data-document-id="{{ doc.id|e('html') }}" data-document="{{ doc.json|e('html') }}">
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 3l2.4 1.5L9.7 3 12 4.5 14.3 3l2.3 1.5L19 3v18l-2.4-1.5-2.3 1.5-2.3-1.5L9.7 21l-2.3-1.5L5 21z"/><path d="M9 9h6m-6 4h6m-6 3h3"/></svg>
+              </button>
+              {% endfor %}
+              <span data-mark-help="mark_document"></span>
+            </div>
+            {% elseif tx.receipt_read_error %}
+            <div class="tbank-tx-sub text-danger">Не удалось прочитать сохранённые реквизиты. Сверьте чек в кассе.</div>
+            {% elseif tx.awaiting_receipt %}
+            <div class="tbank-tx-sub text-muted">Ожидаем уведомление кассы <span data-mark-help="mark_document"></span></div>
+            {% endif %}
+            {% if can_manage_documents and (tx.awaiting_receipt or tx.closing_receipt_state == 'accepted') %}
+            <button type="button" class="btn btn-xs btn-default js-document-refresh">Обновить чеки</button>
+            {% endif %}
+            {% if tx.fiscal_evidence_label %}
+            <div class="tbank-tx-sub text-muted">{{ tx.fiscal_evidence_label|e('html') }}</div>
+            {% endif %}
             {% if tx.closing_help %}
             <details class="tbank-closing-help">
               <summary>Как оформить зачёт предоплаты</summary>
@@ -185,9 +205,20 @@
               <a href="https://developer.tbank.ru/eacq/scenarios/fiscalization/" target="_blank" rel="noopener noreferrer">Условия Т-Банка</a>
             </details>
             {% endif %}
-          </td>
-          <td>{{ tx.pan ?: '—' }}</td>
-          <td style="white-space:nowrap;">
+          {% if tx.closing_review %}
+            <details class="tbank-fiscal-actions">
+              <summary>Сверить чек в кассе</summary>
+            <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_review_key }}" data-outcome="found">Чек найден в кассе</button>
+            <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_review_key }}" data-outcome="absent">Касса подтвердила отсутствие</button>
+            <span data-mark-help="mark_fiscal_review"></span>
+            </details>
+            {% elseif tx.needs_closing %}
+            <button type="button" class="btn btn-xs btn-info js-tbank-order-btn" data-action="closing_receipt" data-payment-id="{{ tx.payment_id }}">Отправить закрывающий чек</button>
+            <span data-mark-help="mark_fiscal_send"></span>
+            {% endif %}
+            </td>
+          <td data-label="Карта">{{ tx.pan ?: '—' }}</td>
+          <td class="tbank-transaction-actions">
             <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="sync" data-payment-id="{{ tx.payment_id }}">Сверить статус</button>
             {% if tx.can_reconcile_order %}
             <button type="button" class="btn btn-xs btn-warning js-tbank-order-btn" data-action="reconcile_order" data-payment-id="{{ tx.payment_id }}" title="Подтвердить фактические остатки и завершить синхронизацию заказа"><i class="fa fa-wrench"></i> Завершить сверку</button>
@@ -199,15 +230,10 @@
             <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}">Возврат</button>
             {% endif %}
             {% if tx.closing_receipt_sent %}
-            <span class="label label-success" title="Закрывающий чек (полный расчёт) уже отправлен">Закрывающий чек отправлен</span>
+            <span class="label label-success" title="Закрывающий чек (полный расчёт) уже отправлен">{% if tx.closing_receipt_state == "verified" %}Подтверждён в кассе{% else %}Закрывающий чек отправлен{% endif %}</span>
             {% if tx.marking_codes_count is defined and tx.marking_codes_count > 0 %}
             <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="view_marking" data-payment-id="{{ tx.payment_id }}" title="Посмотреть коды DataMatrix («Честный Знак»), переданные в закрывающем чеке"><i class="fa fa-qrcode"></i> ЧЗ: {{ tx.marking_codes_count }}</button>
             {% endif %}
-            {% elseif tx.closing_review %}
-            <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_receipt_state }}" data-outcome="found">Чек найден в кассе</button>
-            <button type="button" class="btn btn-xs btn-default js-tbank-order-btn" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_receipt_state }}" data-outcome="absent">Касса подтвердила отсутствие</button>
-            {% elseif tx.needs_closing %}
-            <button type="button" class="btn btn-xs btn-info js-tbank-order-btn" data-action="closing_receipt" data-payment-id="{{ tx.payment_id }}">Закрывающий чек</button>
             {% endif %}
           </td>
         </tr>
@@ -255,6 +281,48 @@
 </div>
 
 {% if not fragment_only %}
+<div class="modal fade tbank-txm" id="tbank-document-modal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="tbank-document-title" data-endpoint="{{ url_receipt_document|e('html') }}" data-email="{{ receipt_email|e('html') }}">
+  <div class="modal-dialog" role="document"><div class="modal-content">
+    <div class="modal-header">
+      <button type="button" class="close" data-dismiss="modal" aria-label="Закрыть окно чека">&times;</button>
+      <div class="tbank-txm-subtitle">По уведомлению Т-Банка</div>
+      <h4 class="tbank-txm-title" id="tbank-document-title"></h4>
+    </div>
+    <div class="modal-body">
+      <div class="tbank-document-paper">
+        <dl class="tbank-document-fields"></dl>
+      </div>
+      <div class="tbank-document-tools">
+        <p class="js-document-note"></p>
+        {% if can_manage_documents %}
+        <details class="js-document-kind"><summary>Указать вид по оригиналу</summary>
+          <label for="tbank-document-kind">Вид чека</label> <span data-mark-help="mark_document_kind" data-control="#tbank-document-kind"></span>
+          <select id="tbank-document-kind" class="form-control">
+            <option value="unassigned">Не определён</option><option value="prepayment">Чек предоплаты</option><option value="closing">Закрывающий чек</option><option value="sale">Чек полного расчёта</option><option value="refund">Чек возврата</option>
+          </select>
+          <button type="button" class="btn btn-default js-document-save-kind">Сохранить вид</button>
+        </details>
+        {% endif %}
+        <p class="tbank-document-feedback" role="status" aria-live="polite"></p>
+        <div class="tbank-document-controls">
+          <button type="button" class="btn btn-default js-document-copy">Скопировать чек</button>
+          {% if can_manage_documents %}<button type="button" class="btn btn-primary js-document-email">Отправить по e-mail</button>{% endif %}
+          <span data-mark-help="mark_document_share"></span>
+        </div>
+        {% if can_manage_documents %}<p class="js-document-recipient text-muted"></p>{% endif %}
+        <div class="tbank-document-original">
+          <div class="tbank-document-links">
+            <h5>Оригинал чека</h5>
+            <a class="js-document-link" target="_blank" rel="noopener noreferrer">Открыть у оператора</a>
+            <span data-mark-help="mark_document"></span>
+          </div>
+          <div class="js-document-frame"></div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+</div>
+
 <div class="modal fade tbank-txm" id="tbank-order-tx-modal" tabindex="-1" role="dialog" aria-labelledby="tbank-order-tx-modal-title">
   <div class="modal-dialog" role="document">
     <div class="modal-content">
@@ -265,6 +333,7 @@
       </div>
       <div class="modal-body">
         <div class="tbank-txm-callout tbank-txm-receipt-result" tabindex="-1" role="status" style="display:none;"></div>
+        <div class="js-tbank-closing-rows help-block" aria-live="polite"></div>
         <div class="tbank-txm-loading" id="tbank-order-tx-modal-loading">
           <i class="fa fa-spinner fa-spin"></i> Загрузка состава заказа и параметров чека...
         </div>
@@ -289,7 +358,7 @@
 
           <div id="tbank-order-tx-modal-pane-items" style="display:none;">
             <div class="tbank-txm-table-wrap">
-              <table class="tbank-txm-table">
+              <table class="tbank-txm-table tbank-txm-items">
                 <thead>
                   <tr>
                     <th style="width:32px; text-align:center;"><input type="checkbox" id="tbank-order-tx-modal-check-all" title="Выбрать / снять все позиции" /></th>
@@ -371,6 +440,7 @@
   var URL_ORDER_HISTORY   = decodeOcUrl('{{ url_order_history|e("js") }}');
   var URL_SEND_PAY_LINK   = decodeOcUrl('{{ url_send_pay_link|e("js") }}');
   var TBANK_ORDER_ID      = {{ order_id|default(0) }};
+  {{ receipt_documents_js|raw }}
   var orderRequestBusy = false;
   var orderPanelStale = false;
 
@@ -425,6 +495,7 @@
 
       $('body > #tbank-paylink-email-modal').remove();
       $panel.replaceWith($next);
+      if (window.TbankHelp) window.TbankHelp.register({});
       orderPanelStale = false;
       showOrderAlert(tone || 'success', message || 'Данные заказа обновлены.');
       if (restoreFocus) $next.focus();
@@ -452,6 +523,8 @@
       if (orderPanelStale) orderRequestBusy = false;
     });
   }
+
+  $(document).on('click', '#tbank-order-panel .js-document-refresh', function () { refreshOrderPanel(); });
 
   $(document).on('click', '#tbank-order-panel #btn-tbank-copy-paylink', function() {
     var $btn = $(this);
@@ -664,22 +737,22 @@
         var dupLocal = false;
         var cyrLocal = false;
         for (var j = 0; j < codes.length; j++) {
-          var c = codes[j];
+          var c = codes[j], identity = markIdentity(c);
           if (hasCyrillic(c)) {
             cyrLocal = true;
             hasCyrillicCodes = true;
           }
-          if (seenLocal[c]) {
+          if (seenLocal[identity]) {
             dupLocal = true;
             hasDuplicates = true;
           } else {
-            seenLocal[c] = true;
+            seenLocal[identity] = true;
           }
-          if (globalOwner[c] && globalOwner[c] !== opKey) {
+          if (globalOwner[identity] && globalOwner[identity] !== opKey) {
             crossSet[c] = true;
             hasDuplicates = true;
           } else {
-            globalOwner[c] = opKey;
+            globalOwner[identity] = opKey;
           }
         }
         if (dupLocal) internalByOp[opKey] = true;
@@ -1066,6 +1139,10 @@
               'data-expected': expectedUnits
             });
             $mHead.append(window.TbankHelp.button('mark_scan_field'), $mStatus);
+            if (it.mark_gtin || it.mark_gtin_issue || it.mark_requirement === 'required') {
+              var gtinText = it.mark_gtin ? 'GTIN ' + it.mark_gtin : (it.mark_gtin_issue || 'GTIN товара не задан');
+              $mHead.append($('<span class="tbank-txm-prod-meta">').text(gtinText), window.TbankHelp.button('mark_gtin_scan'));
+            }
 
             var $ta = $('<textarea/>', {
               'class': 'tbank-txm-mark-input',
@@ -1357,8 +1434,16 @@
           ? analyzeMarkingDuplicates()
           : { hasDuplicates: false, hasCyrillicCodes: false, hasExcessCodes: false };
         $main.text('Сумма закрывающего чека: ' + fmtRub(closingKop));
+        var $rows = $modal.find('.js-tbank-closing-rows');
+        if (!$rows.children().length && (tx.closing_rows_too_many || tx.closing_rows > 0)) {
+          var estimate = tx.closing_rows_too_many ? 'Расчёт превышает предел в ' + tx.closing_row_limit + ' строк по сохранённому составу.'
+            : 'По сохранённому составу: ' + tx.closing_rows + ' из ' + tx.closing_row_limit + ' строк';
+          $rows.text(estimate + ' ').append(window.TbankHelp.button('mark_receipt_rows'));
+        }
         if (state.mode === 'items') {
-          var markBlocked = blockingMarkMessage();
+          var markBlocked = state.deniedMarkSubmission === closingMarkSubmission(state)
+            ? 'Касса отклонила этот набор кодов. Исправьте код и повторите отправку.'
+            : blockingMarkMessage();
           var partialBlocked = !!(partialMsg && !state.markPartialConfirmed);
           if (closingKop <= 0) {
             $sub.addClass('is-error').text('Отметьте хотя бы одну переданную позицию');
@@ -1816,6 +1901,7 @@
     function openTxModal(action, paymentId) {
       var requestSequence = ++txDetailsSequence;
       $modal.find('.tbank-txm-receipt-result').hide().empty();
+      $modal.find('.js-tbank-closing-rows').empty().show();
       $modal.find('.tbank-txm-dismiss').text('Отмена');
       state.action = action;
       state.paymentId = paymentId;
@@ -1825,6 +1911,7 @@
       state.includeShipping = false;
       state.includeFee = false;
       resetMarkChecks();
+      state.deniedMarkSubmission = null;
       state.marking = {};
       state.returnMarking = {};
       state.markPartialConfirmed = false;
@@ -2188,6 +2275,7 @@
         } else {
           var err = (res && (res.Message || res.error)) ? (res.Message || res.error) : 'Не удалось выполнить операцию.';
           showModalError(err);
+          if (closing && res && res.receipt_outcome === 'mark_denied') preserveDeniedMarks($modal, state);
           updateSummary();
         }
       }).fail(function() {

@@ -38,7 +38,8 @@
       if (!part) continue;
       var $el;
       try {
-        $el = $('#form-payment-tbank').find(part);
+        var $dialog = $(activeHelpBtn).closest('.modal');
+        $el = ($dialog.length ? $dialog : $('#form-payment-tbank')).find(part);
       } catch (error) {
         continue;
       }

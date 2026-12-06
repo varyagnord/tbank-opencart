@@ -52,7 +52,7 @@ final class RefundBankFixture
 final class RefundOrderFixture
 {
     public $transaction = [
-        'order_id' => 42, 'payment_id' => RefundBankFixture::PAYMENT_ID, 'amount' => 104000,
+        'order_id' => 42, 'terminal_key' => '12345DEMO', 'payment_id' => RefundBankFixture::PAYMENT_ID, 'amount' => 104000,
         'confirmed_amount' => 104000, 'status' => 'CONFIRMED', 'refunded_amount' => 0,
     ];
     public $output;
@@ -70,6 +70,11 @@ final class RefundOrderFixture
         ][$key] ?? null;
     }
     public function has($key) { return $this->get($key) !== null; }
+    public function escape($value) { return addslashes($value); }
+    public function query($sql) {
+        verifyRefund(strpos($sql, 'setting') !== false, 'Unexpected fixture query');
+        return (object)['rows' => []];
+    }
     public function model($route) {}
     public function getSymbolRight($currency) { return '₽'; }
     public function getSymbolLeft($currency) { return ''; }

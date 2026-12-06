@@ -5,7 +5,7 @@ define('DIR_SYSTEM', $upload . '/system/');
 class Controller { public $config, $currency, $db, $model_extension_payment_tbank, $session; }
 require $upload . '/admin/controller/extension/payment/tbank.php';
 class PaymentStateFixture {
-    public $settings = ['payment_tbank_terminal_key' => 'qa', 'payment_tbank_order_status_rejected'=>16,
+    public $settings = ['payment_tbank_terminal_key' => 'qa', 'payment_tbank_secret_key' => 'qa-fixture', 'payment_tbank_order_status_rejected'=>16,
         'payment_tbank_order_status_confirmed'=>23, 'payment_tbank_order_status_refunded'=>8,
         'payment_tbank_fiscal_enabled'=>true, 'payment_tbank_closing_receipt_mode'=>'manual',
         'payment_tbank_closing_receipt_status_id'=>21, 'payment_tbank_auto_confirm_status_id'=>21];
@@ -24,7 +24,7 @@ $method = new ReflectionMethod($c, 'enrichTransactionsForUi');
 $method->setAccessible(true);
 $receipt = json_encode(['Items'=>[['Name'=>'Деталь','Price'=>100,'Amount'=>100,'Quantity'=>1,'PaymentMethod'=>'full_prepayment','Tax'=>'none']],
     'Taxation'=>'usn_income','FfdVersion'=>'1.2']);
-$base = ['order_id'=>1,'status'=>'CONFIRMED','terminal_key'=>'qa','amount'=>100,'confirmed_amount'=>100,'pay_type'=>'O','fiscal_receipt_json'=>$receipt];
+$base = ['order_id'=>1,'payment_id'=>'1','status'=>'CONFIRMED','terminal_key'=>'qa','amount'=>100,'confirmed_amount'=>100,'pay_type'=>'O','fiscal_receipt_json'=>$receipt];
 $count = 0;
 $check = function ($tone, $label, $overrides = [], $order = 23, $allowed = true) use ($method, $c, $base, &$count) {
     $rows = $method->invoke($c, [array_replace($base, $overrides)], $allowed, 0, $order);
@@ -39,7 +39,8 @@ $check('complete','Оплачено',['fiscal_receipt_json'=>'']);
 $check('attention','Оплачено · проверить зачёт в кассе',[],23,false);
 $check('attention','Оплачено · сверить исходный чек',['fiscal_receipt_json'=>null]);
 $check('attention','Оплачено · сверить исходный чек',['fiscal_receipt_json'=>'{broken']);
-$check('complete','Оплачено · чек отправлен',['closing_receipt_sent'=>1,'closing_receipt_state'=>'accepted']);
+$check('pending','Чек принят · ждёт подтверждения',['closing_receipt_sent'=>1,'closing_receipt_state'=>'accepted']);
+$check('attention','Ошибка фискализации · нужна сверка',['closing_receipt_sent'=>1,'closing_receipt_state'=>'accepted_review']);
 $check('complete','Оплачено · чек подтверждён',['closing_receipt_sent'=>1,'closing_receipt_state'=>'verified']);
 $check('attention','Требуется сверка платежа',['closing_receipt_sent'=>1,'reconcile_required'=>1]);
 $check('attention','Требуется сверка платежа',['status'=>'REFUNDED','order_sync_progress'=>'pending']);

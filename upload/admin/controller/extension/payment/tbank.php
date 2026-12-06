@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin Controller for T-Bank Acquiring API v2 (OpenCart 3.0.x · v3.15.0)
+ * Admin Controller for T-Bank Acquiring API v2 (OpenCart)
  * Route: extension/payment/tbank
  */
 
@@ -42,6 +42,9 @@ class ControllerExtensionPaymentTbank extends Controller
                     return;
                 case 'order_panel':
                     $this->refreshOrderPanel();
+                    return;
+                case 'receipt_document':
+                    $this->receiptDocumentAction();
                     return;
                 case 'send_pay_link':
                     $this->sendPayLink();
@@ -133,7 +136,13 @@ class ControllerExtensionPaymentTbank extends Controller
         $activated = \TbankActivation::validReceipt($receipt, $licenseDomain);
         require_once DIR_SYSTEM . 'library/tbank/TbankMarkingPolicy.php';
         $profileKey = 'payment_tbank_mark_profile';
-        $markProfile = \TbankMarkingPolicy::decode($localSettings[$profileKey] ?? '', $storeId);
+        $markProfileError = '';
+        try {
+            $markProfile = \TbankMarkingPolicy::decode($localSettings[$profileKey] ?? '', $storeId);
+        } catch (\RuntimeException $error) {
+            $markProfile = [];
+            $markProfileError = $error->getMessage();
+        }
         $registration = \TbankMarkingPolicy::registration($storeId,
             trim((string)($this->request->post['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key'))),
             (string)($this->request->post['payment_tbank_environment'] ?? $getStoreCfg('payment_tbank_environment')));
@@ -145,6 +154,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
                 $markProfile = \TbankMarkingPolicy::form($this->request->post['mark_config'], $markProfile, $registration);
                 \TbankMarkingPolicy::validateCatalog($this->db, $storeId, $markProfile);
+                $markProfileError = '';
                 $markEncoded = \TbankMarkingPolicy::encode($markProfile, $storeId);
             } catch (\RuntimeException $e) {
                 $this->error['warning'] = $e->getMessage();
@@ -176,11 +186,47 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
             }
         }
+        if ($saving) {
+            try {
+                $activeGateway = $settings->gatewayOptions($storeId);
+                $replacement = trim((string)($this->request->post['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key')));
+                if ($activeGateway && $replacement !== $activeGateway['terminal_key']) {
+                    $settings->retainTerminal($storeId, $activeGateway);
+                }
+                $replacementSecret = $this->submittedTerminalSecret($this->request->post);
+                if ($activeGateway && $replacement === $activeGateway['terminal_key'] && $replacementSecret !== ''
+                    && !hash_equals($activeGateway['secret_key'], $replacementSecret)) {
+                    $settings->retainLegacyLinkKey($storeId, $activeGateway['secret_key']);
+                }
+                $oldTerminal = trim((string)($this->request->post['tbank_previous_terminal'] ?? ''));
+                $oldSecret = $this->submittedTerminalSecret(['payment_tbank_secret_key' => $this->request->post['tbank_previous_secret'] ?? '']);
+                if ($oldTerminal !== '' || $oldSecret !== '') {
+                    if ($oldTerminal === '' || $oldSecret === '' || $oldTerminal === $replacement
+                        || preg_match('/[^a-zA-Z0-9._-]/D', $oldTerminal) || strlen($oldTerminal) > 64) {
+                        throw new \RuntimeException('Укажите ключ и пароль прежнего терминала. Для действующего используйте основные поля подключения.');
+                    }
+                    $oldEnvironment = (string)($this->request->post['tbank_previous_environment'] ?? '');
+                    if (!in_array($oldEnvironment, ['production_tinkoff', 'test'], true)) {
+                        throw new \RuntimeException('Выберите шлюз прежнего терминала.');
+                    }
+                    $settings->retainTerminal($storeId, ['terminal_key' => $oldTerminal, 'secret_key' => $oldSecret,
+                        'environment' => $oldEnvironment, 'ssl_mode' => $activeGateway['ssl_mode'] ?? '']);
+                }
+            } catch (\RuntimeException $error) {
+                $this->error['warning'] = $error->getMessage();
+                $saving = false;
+            }
+        }
         $activationLabel = $activated ? 'Активировано для ' . $licenseDomain
             : 'Тестовый режим свободный. При включении боевого терминала покупка для ' . ($licenseDomain ?: 'домена витрины') . ' проверится автоматически.';
         if ($saving) {
             $post = $this->request->post;
-            unset($post['mark_config'], $post[$profileKey]);
+            unset($post['mark_config'], $post[$profileKey], $post['tbank_previous_terminal'], $post['tbank_previous_secret'], $post['tbank_previous_environment']);
+            // Keep the original display/rate mode for transactions saved without a pricing snapshot.
+            unset($post['payment_tbank_bank_currency']);
+            if (isset($localSettings['payment_tbank_bank_currency'])) {
+                $post['payment_tbank_bank_currency'] = $localSettings['payment_tbank_bank_currency'];
+            }
             if ($markProfile) {
                 $post[$profileKey] = $markEncoded ?? ($localSettings[$profileKey] ?? '');
             }
@@ -275,10 +321,10 @@ class ControllerExtensionPaymentTbank extends Controller
             $post['payment_tbank_amount_mode']          = in_array($amountModePost, ['full', 'without_shipping', 'percent', 'fixed'], true) ? $amountModePost : 'full';
             $post['payment_tbank_prepayment_percent']   = max(1, min(100, (float)str_replace(',', '.', (string)($post['payment_tbank_prepayment_percent'] ?? 30))));
             $post['payment_tbank_prepayment_fixed']     = max(1, (float)str_replace(',', '.', (string)($post['payment_tbank_prepayment_fixed'] ?? 1000)));
-            $feeModePost = (string)($post['payment_tbank_fee_mode'] ?? 'none');
-            $post['payment_tbank_fee_mode']             = in_array($feeModePost, ['none', 'surcharge_percent', 'smart_grossup'], true) ? $feeModePost : 'none';
-            $post['payment_tbank_fee_percent']          = max(0, min(40, (float)str_replace(',', '.', (string)($post['payment_tbank_fee_percent'] ?? 2.5))));
-            $post['payment_tbank_sbp_discount_percent'] = max(0, min(50, (float)str_replace(',', '.', (string)($post['payment_tbank_sbp_discount_percent'] ?? 0))));
+            // New payments use the OpenCart price independently of the chosen channel.
+            $post['payment_tbank_fee_mode'] = 'none';
+            $post['payment_tbank_fee_percent'] = 0;
+            $post['payment_tbank_sbp_discount_percent'] = 0;
 
             // Normalize Visibility Limits & Custom Texts
             $cleanCustomerGroups = [];
@@ -297,8 +343,6 @@ class ControllerExtensionPaymentTbank extends Controller
             $post['payment_tbank_fail_text']            = trim((string)($post['payment_tbank_fail_text'] ?? ''));
 
             // Currency is merchant-configurable. The client always negotiates transport.
-            $bankCurrPost = (string)($post['payment_tbank_bank_currency'] ?? 'RUB');
-            $post['payment_tbank_bank_currency']  = in_array($bankCurrPost, ['RUB', 'store'], true) ? $bankCurrPost : 'RUB';
             unset($post['payment_tbank_http_transport']);
 
             // Normalize receipt summary/shipping labels
@@ -351,10 +395,8 @@ class ControllerExtensionPaymentTbank extends Controller
 
                 $post['payment_tbank_email_company'] = trim((string)($post['payment_tbank_email_company'] ?? ''));
 
-                // Chestny Znak marking (MarkCode / MarkQuantity) requires FFD 1.2 + itemized basket mode
-                $ffdPost        = (string)($post['payment_tbank_ffd_version'] ?? '1.2');
-                $sendBasketPost = !empty($post['payment_tbank_send_basket_items']);
-                $post['payment_tbank_marking_enabled'] = ($ffdPost === '1.2' && $sendBasketPost && !empty($post['payment_tbank_marking_enabled'])) ? 1 : 0;
+                // Keep marking intent when a receipt setting is edited. Checkout checks compatibility.
+                $post['payment_tbank_marking_enabled'] = (int)!empty($post['payment_tbank_marking_enabled']);
 
                 $cleanTaxMap = [];
                 if (isset($post['payment_tbank_tax_class_map']) && is_array($post['payment_tbank_tax_class_map'])) {
@@ -408,6 +450,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     }, ARRAY_FILTER_USE_KEY),
                     'has_secret_saved' => $hasSavedSecret,
                     'mark_has_password' => (!empty($markProfile['password']) || !empty($markProfile['cipher'])),
+                    'mark_issues' => $this->markReadiness($markProfile, $registration, array_replace($localSettings, $post), $storeId),
                     'mark_registration_name' => $registration ? \TbankMarkingProviders::NAMES[$registration['provider']] : '',
                     'mark_registration_binding' => $registration['binding'] ?? '',
                     'activation_label' => $activationLabel,
@@ -488,6 +531,16 @@ class ControllerExtensionPaymentTbank extends Controller
         foreach (\TbankMarkingProviders::NAMES as $id => $name) {
             $data['mark_providers'][] = ['id' => $id, 'name' => $name, 'supported' => array_key_exists($id, \TbankMarkingProviders::ADAPTERS)];
         }
+        $fiscalSetting = $getStoreCfg('payment_tbank_fiscal_enabled');
+        $itemizedSetting = $getStoreCfg('payment_tbank_send_basket_items');
+        $data['mark_issues'] = $markProfileError !== '' ? [$markProfileError]
+            : $this->markReadiness($markProfile, $registration, [
+                'payment_tbank_fiscal_enabled' => $fiscalSetting ?? false,
+                'payment_tbank_ffd_version' => $getStoreCfg('payment_tbank_ffd_version') ?: '1.2',
+                'payment_tbank_send_basket_items' => $itemizedSetting ?? true,
+                'payment_tbank_payment_method' => $getStoreCfg('payment_tbank_payment_method') ?: 'full_prepayment',
+                'payment_tbank_closing_receipt_mode' => $this->resolveClosingReceiptMode($storeId),
+            ], $storeId);
         $data['mark_has_password'] = (!empty($markProfile['password']) || !empty($markProfile['cipher']));
         unset($markProfile['password'], $markProfile['cipher']);
         $data['mark_cfg'] = $markProfile + ['yes' => 'Да', 'no' => 'Нет', 'attribute' => 0, 'provider' => '', 'mode' => 'scan'];
@@ -516,7 +569,9 @@ class ControllerExtensionPaymentTbank extends Controller
 
         // AJAX endpoints for admin panel routed via ?route=extension/payment/tbank&tbank_ajax=...
         $storeQuery = ($storeId > 0 ? '&store_id=' . $storeId : '');
-        $data['tbank_controller_version'] = '3.15.0';
+        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+        $data['tbank_controller_version'] = TbankApi::MODULE_VERSION;
+        $data['tbank_view_version'] = 2;
         $data['url_test_connection']    = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=test_connection' . $storeQuery, true);
         $data['url_ensure_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=ensure_certs', true);
         $data['url_update_certs']       = $this->url->link('extension/payment/tbank', 'user_token=' . $userToken . '&tbank_ajax=update_certs', true);
@@ -624,8 +679,7 @@ class ControllerExtensionPaymentTbank extends Controller
             'payment_tbank_custom_api_url'               => '',
             'payment_tbank_ssl_mode'                     => 'mincifry_bundle',
             'payment_tbank_custom_pem_path'              => '',
-            'payment_tbank_bank_currency'                => 'RUB',
-            'payment_tbank_pay_type'                     => 'O',
+                        'payment_tbank_pay_type'                     => 'O',
             'payment_tbank_flow_mode'                    => 'immediate',
             'payment_tbank_allow_pay_later'              => 0,
             'payment_tbank_deferred_status_id'           => $defaultDeferredStatusId,
@@ -642,9 +696,6 @@ class ControllerExtensionPaymentTbank extends Controller
             'payment_tbank_amount_mode'                  => 'full',
             'payment_tbank_prepayment_percent'           => 30,
             'payment_tbank_prepayment_fixed'             => 1000,
-            'payment_tbank_fee_mode'                     => 'none',
-            'payment_tbank_fee_percent'                  => 2.5,
-            'payment_tbank_sbp_discount_percent'         => 0,
             'payment_tbank_admin_only'                   => 0,
             'payment_tbank_customer_groups'              => [],
             'payment_tbank_shipping_codes'               => '',
@@ -871,7 +922,7 @@ class ControllerExtensionPaymentTbank extends Controller
     public function orderTab(array $args = []): string
     {
         $orderId = (int)($args['order_id'] ?? ($this->request->get['order_id'] ?? 0));
-        if ($orderId <= 0) {
+        if ($orderId <= 0 || !$this->user->hasPermission('access', 'sale/order')) {
             return '';
         }
 
@@ -887,6 +938,23 @@ class ControllerExtensionPaymentTbank extends Controller
         $orderStoreId    = (int)($orderInfo['store_id'] ?? 0);
         $rawTransactions = $this->model_extension_payment_tbank->getTransactionsByOrderId($orderId);
         $canSendClosing  = $this->isClosingReceiptAllowed($orderStoreId);
+        require_once DIR_SYSTEM . 'library/tbank/TbankFiscalDocuments.php';
+        foreach ($rawTransactions as &$payment) {
+            $payment['receipt_icons'] = [];
+            try {
+                foreach (\TbankFiscalDocuments::forPayment($payment) as $id => $doc) {
+                    $view = \TbankFiscalDocuments::view($doc);
+                    $payment['receipt_icons'][] = ['id' => $id, 'title' => $view['title'],
+                        'json' => json_encode($view, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)];
+                }
+            } catch (\Throwable $error) {
+                $payment['receipt_icons'] = [];
+                $payment['receipt_read_error'] = true;
+            }
+            $payment['awaiting_receipt'] = !$payment['receipt_icons'] && empty($payment['fiscal_evidence_json'])
+                && !empty($payment['fiscal_receipt_json']) && in_array($payment['status'], ['CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED'], true);
+        }
+        unset($payment);
         $transactions    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing, $orderStoreId, (int)$orderInfo['order_status_id']);
 
         $isOrderPaid = false;
@@ -909,7 +977,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $secretKey    = $this->getOrderStoreSetting($orderStoreId, 'payment_tbank_secret_key');
             if ($secretKey !== '') {
                 $catalogBase = $this->resolveOrderStoreBaseUrl($orderInfo);
-                $sig         = hash_hmac('sha256', (string)$orderId . '|' . (string)($orderInfo['email'] ?? ''), $secretKey);
+                $sig = $this->signPayLink($orderInfo, $orderStoreId);
                 $payLinkUrl  = rtrim($catalogBase, '/') . '/index.php?route=extension/payment/tbank/repay&order_id=' . $orderId . '&sig=' . $sig;
             }
 
@@ -994,6 +1062,10 @@ class ControllerExtensionPaymentTbank extends Controller
                 'user_token=' . $this->session->data['user_token'] . '&tbank_ajax=tx_action',
                 true
             ),
+            'receipt_documents_js'     => empty($args['fragment_only']) ? file_get_contents(DIR_SYSTEM . 'library/tbank/receipt-documents.js') : '',
+            'receipt_email'            => filter_var($orderInfo['email'] ?? '', FILTER_VALIDATE_EMAIL) ?: '',
+            'can_manage_documents'     => $this->user->hasPermission('modify', 'extension/payment/tbank') && $this->user->hasPermission('access', 'sale/order'),
+            'url_receipt_document'     => $this->url->link('extension/payment/tbank', 'user_token=' . $this->session->data['user_token'] . '&tbank_ajax=receipt_document', true),
             'url_send_pay_link'        => $this->url->link(
                 'extension/payment/tbank',
                 'user_token=' . $this->session->data['user_token'] . '&tbank_ajax=send_pay_link',
@@ -1028,6 +1100,12 @@ class ControllerExtensionPaymentTbank extends Controller
     /**
      * AJAX POST: Send signed payment link email to customer directly from Admin Order Card.
      */
+    private function signPayLink(array $order, int $storeId): string
+    {
+        require_once DIR_SYSTEM . 'library/tbank/TbankPayLinks.php';
+        return (new \TbankPayLinks($this->db))->sign($order, $storeId);
+    }
+
     public function sendPayLink(): void
     {
         if (!$this->requirePostAndPermission()) {
@@ -1067,24 +1145,18 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
 
+        $this->load->model('extension/payment/tbank');
+        if ($this->model_extension_payment_tbank->ensureClosingReceiptColumn() === false) {
+            $this->sendJson(['success' => false, 'error' => 'Не удалось подготовить хранилище ссылок на оплату.']);
+            return;
+        }
         $catalogBase = $this->resolveOrderStoreBaseUrl($orderInfo);
-        $sig         = hash_hmac('sha256', (string)$orderId . '|' . (string)($orderInfo['email'] ?? ''), $secretKey);
+        $sig = $this->signPayLink($orderInfo, $orderStoreId);
         $payLinkUrl  = rtrim($catalogBase, '/') . '/index.php?route=extension/payment/tbank/repay&order_id=' . $orderId . '&sig=' . $sig;
         $storeName   = html_entity_decode((string)($orderInfo['store_name'] ?: $this->getStoreConfigValue($orderStoreId, 'config_name', $this->config->get('config_name'))), ENT_QUOTES, 'UTF-8');
 
         try {
-            $engine = (string)($this->getStoreConfigValue($orderStoreId, 'config_mail_engine', $this->config->get('config_mail_engine')) ?: 'mail');
-            $mail = new \Mail($engine);
-            $mail->parameter     = $this->getStoreConfigValue($orderStoreId, 'config_mail_parameter', $this->config->get('config_mail_parameter'));
-            $mail->smtp_hostname = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_hostname', $this->config->get('config_mail_smtp_hostname'));
-            $mail->smtp_username = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_username', $this->config->get('config_mail_smtp_username'));
-            $mail->smtp_password = html_entity_decode((string)$this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_password', $this->config->get('config_mail_smtp_password')), ENT_QUOTES, 'UTF-8');
-            $mail->smtp_port     = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_port', $this->config->get('config_mail_smtp_port'));
-            $mail->smtp_timeout  = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_timeout', $this->config->get('config_mail_smtp_timeout'));
-
-            $mail->setTo($toEmail);
-            $mail->setFrom((string)$this->getStoreConfigValue($orderStoreId, 'config_email', $this->config->get('config_email')));
-            $mail->setSender($storeName !== '' ? $storeName : 'Интернет-магазин');
+            $mail = $this->orderMail($orderStoreId, $storeName, $toEmail);
             $mail->setSubject($subject);
             $mail->setText($body);
 
@@ -1119,6 +1191,107 @@ class ControllerExtensionPaymentTbank extends Controller
                 'error'   => 'Не удалось отправить письмо через почтовую службу OpenCart: ' . $e->getMessage(),
             ]);
         }
+    }
+
+    private function receiptDocumentAction(): void
+    {
+        if (!$this->requirePostAndPermission()) return;
+        $token = $this->request->get['user_token'] ?? '';
+        $expected = $this->session->data['user_token'] ?? '';
+        if (!is_string($token) || !is_string($expected) || $expected === '' || !hash_equals($expected, $token)
+            || !$this->user->hasPermission('access', 'sale/order')) {
+            $this->sendJson(['success' => false, 'error' => 'Доступ к действиям с чеком закрыт.']);
+            return;
+        }
+        $post = $this->request->post;
+        $paymentId = $post['payment_id'] ?? '';
+        $id = $post['document_id'] ?? '';
+        $orderId = (int)($post['order_id'] ?? 0);
+        $action = $post['action'] ?? '';
+        if ($orderId < 1 || !is_string($paymentId) || !preg_match('/\A[0-9]{1,32}\z/', $paymentId)
+            || !is_string($id) || !preg_match('/\A[0-9]{16}-[0-9]{1,10}\z/', $id) || !in_array($action, ['label', 'email'], true)) {
+            $this->sendJson(['success' => false, 'error' => 'Некорректный запрос по чеку.']);
+            return;
+        }
+        $this->load->model('sale/order');
+        $this->load->model('extension/payment/tbank');
+        $model = $this->model_extension_payment_tbank;
+        $orderInfo = $this->model_sale_order->getOrder($orderId);
+        if (!$orderInfo || ($orderInfo['payment_code'] ?? '') !== 'tbank' || $model->ensureClosingReceiptColumn() === false) {
+            $this->sendJson(['success' => false, 'error' => 'Заказ или хранилище чеков недоступны.']);
+            return;
+        }
+        require_once DIR_SYSTEM . 'library/tbank/TbankFiscalDocuments.php';
+        $lock = 'tbank_wh_' . substr($paymentId, 0, 32);
+        if (!$model->acquireAdvisoryLock($lock, 3)) {
+            $this->sendJson(['success' => false, 'error' => 'Данные платежа обновляются. Повторите действие через несколько секунд.']);
+            return;
+        }
+        try {
+            $tx = $model->getTransactionByPaymentId($paymentId);
+            $docs = $tx && (int)$tx['order_id'] === $orderId && (string)$tx['payment_id'] === $paymentId ? \TbankFiscalDocuments::forPayment($tx) : [];
+            if (!isset($docs[$id]) || !empty($docs[$id]['conflict'])) {
+                $this->sendJson(['success' => false, 'error' => 'Чек не найден или требует сверки с кассой.']);
+                return;
+            }
+            $view = \TbankFiscalDocuments::view($docs[$id]);
+            if ($action === 'label') {
+                $kind = $post['kind'] ?? '';
+                if (!$view['editable'] || !is_string($kind) || ($kind !== '' && !array_key_exists($kind, \TbankFiscalDocuments::KINDS))
+                    || ($post['previous_kind'] ?? null) !== $view['kind']) {
+                    $this->sendJson(['success' => false, 'error' => 'Вид чека изменился или недоступен. Обновите заказ.']);
+                    return;
+                }
+                $docs[$id]['kind'] = $kind;
+                \TbankFiscalDocuments::save($this->db, $tx, $docs);
+                $this->sendJson(['success' => true, 'document' => \TbankFiscalDocuments::view($docs[$id])]);
+                return;
+            }
+            $email = trim((string)($orderInfo['email'] ?? ''));
+            if ($view['url'] === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || ($post['expected_email'] ?? '') !== $email) {
+                $this->sendJson(['success' => false, 'error' => 'Проверьте ссылку и актуальный e-mail в карточке заказа.']);
+                return;
+            }
+            if ((int)($docs[$id]['mail_attempt'] ?? 0) > time() - 60) {
+                $this->sendJson(['success' => false, 'error' => 'Письмо уже запрашивали. Повторная отправка доступна через минуту.']);
+                return;
+            }
+            // Reserve before releasing the lock. A slow or uncertain SMTP result must not trigger an automatic retry.
+            $docs[$id]['mail_attempt'] = time();
+            \TbankFiscalDocuments::save($this->db, $tx, $docs);
+        } catch (\Throwable $error) {
+            $this->sendJson(['success' => false, 'error' => 'Не удалось сохранить данные чека. Обновите заказ и повторите действие.']);
+            return;
+        } finally {
+            $model->releaseAdvisoryLock($lock);
+        }
+        try {
+            $mail = $this->orderMail((int)$orderInfo['store_id'], (string)$orderInfo['store_name'], $email);
+            $mail->setSubject('Кассовый чек по заказу №' . $orderId);
+            $mail->setText("Здравствуйте!\n\n" . $view['title'] . ' по заказу №' . $orderId . ".\nОткрыть электронный чек:\n" . $view['url']);
+            if ($mail->send() === false) throw new \RuntimeException('Mail transport declined');
+        } catch (\Throwable $error) {
+            $this->sendJson(['success' => false, 'error' => 'Почтовая служба не подтвердила отправку. Проверьте почту магазина перед повтором.']);
+            return;
+        }
+        $this->sendJson(['success' => true, 'message' => 'Письмо передано почтовой службе для ' . $email . '.']);
+    }
+
+    private function orderMail(int $orderStoreId, string $storeName, string $toEmail)
+    {
+        $engine = (string)($this->getStoreConfigValue($orderStoreId, 'config_mail_engine', $this->config->get('config_mail_engine')) ?: 'mail');
+        $mail = new \Mail($engine);
+        $mail->parameter     = $this->getStoreConfigValue($orderStoreId, 'config_mail_parameter', $this->config->get('config_mail_parameter'));
+        $mail->smtp_hostname = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_hostname', $this->config->get('config_mail_smtp_hostname'));
+        $mail->smtp_username = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_username', $this->config->get('config_mail_smtp_username'));
+        $mail->smtp_password = html_entity_decode((string)$this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_password', $this->config->get('config_mail_smtp_password')), ENT_QUOTES, 'UTF-8');
+        $mail->smtp_port     = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_port', $this->config->get('config_mail_smtp_port'));
+        $mail->smtp_timeout  = $this->getStoreConfigValue($orderStoreId, 'config_mail_smtp_timeout', $this->config->get('config_mail_smtp_timeout'));
+
+        $mail->setTo($toEmail);
+        $mail->setFrom((string)$this->getStoreConfigValue($orderStoreId, 'config_email', $this->config->get('config_email')));
+        $mail->setSender($storeName !== '' ? $storeName : 'Интернет-магазин');
+        return $mail;
     }
 
     private function getAllowedPayStatusIds(int $storeId = 0): array
@@ -1392,7 +1565,33 @@ class ControllerExtensionPaymentTbank extends Controller
             . "product_to_store` ps ON ps.product_id=p.product_id AND ps.store_id=" . $store
             . " WHERE d.name LIKE '%" . $needle . "%' ESCAPE '!' OR p.model LIKE '" . $needle . "%' ESCAPE '!' OR p.sku LIKE '"
             . $needle . "%' ESCAPE '!' ORDER BY d.name,p.product_id LIMIT 12")->rows;
-        $this->sendJson(['rows' => $rows]);
+        $profileError = '';
+        if ($rows) {
+            try {
+                require_once DIR_SYSTEM . 'library/tbank/TbankMarkingPolicy.php';
+                $profile = \TbankMarkingPolicy::local($this->db, $store, 'payment_tbank_mark_profile', false);
+                $products = array_map(static function (array $row): array {
+                    return $row + ['order_product_id' => (int)$row['product_id']];
+                }, $rows);
+                $sources = [];
+                $rules = \TbankMarkingPolicy::classify($this->db, $products, $profile, $sources);
+                require_once DIR_SYSTEM . 'library/tbank/TbankCatalogGtins.php';
+                $gtins = \TbankCatalogGtins::forOrder($this->db, $products);
+
+                foreach ($rows as &$row) {
+                    $row['mark_requirement'] = $rules[$row['product_id']] ?? 'unknown';
+                    $row['mark_source'] = $sources[$row['product_id']] ?? '';
+                    $identity = \TbankCatalogGtins::identity($gtins, (int)$row['product_id'],
+                        !empty($profile['gtin_required']) && $row['mark_requirement'] === 'required');
+                    $row['gtin'] = $identity['gtin'] ?? '';
+                    $row['gtin_issue'] = $identity['problem'] ?? '';
+                }
+                unset($row);
+            } catch (\RuntimeException $error) {
+                $profileError = $error->getMessage();
+            }
+        }
+        $this->sendJson(['rows' => $rows, 'profile_error' => $profileError]);
     }
 
     public function transactionItems(): void
@@ -1442,7 +1641,12 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $orderInfo    = $this->model_sale_order->getOrder($orderId) ?: [];
         $orderStoreId = (int)($orderInfo['store_id'] ?? 0);
-        $rubRate   = $this->resolveOrderBankRate($orderInfo, [], $orderStoreId);
+        try {
+            $rubRate = $this->resolveOrderBankRate($orderInfo, [], $orderStoreId, $tx);
+        } catch (\RuntimeException $error) {
+            $this->sendJson(['success' => false, 'error' => $error->getMessage()]);
+            return;
+        }
         $txAmountMode        = (string)($tx['amount_mode'] ?? 'full');
         $fullOrderKop        = (int)round((float)($orderInfo['total'] ?? 0) * $rubRate * 100);
         $isPartialPrepayment = in_array($txAmountMode, ['percent', 'fixed'], true)
@@ -1511,32 +1715,43 @@ class ControllerExtensionPaymentTbank extends Controller
             $refundedMarking = [];
         }
         $isPartialConfirmed = ($confirmedKop > 0 && $txAmount > 0 && $confirmedKop < $txAmount);
-        $sendBasketEnabled = $this->hasStoreSetting($orderStoreId, 'payment_tbank_send_basket_items')
-            ? (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_send_basket_items', false)
-            : true;
         $refundBlocked = '';
         if (($this->request->post['operation'] ?? '') === 'cancel') {
             $refundBlocked = $this->refundBlockReason($tx, $remainingKop, $isHold, $refundItemized, $fiscalEnabled, $orderStoreId);
         }
-        $ffdVersion    = (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_ffd_version', '1.2') ?: '1.2');
         $markingFlag   = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
 
         $strictMarking = false;
+        $closingRows = null;
+        $closingRowsTooMany = false;
         $markMode = 'scan';
         if ($operation === 'closing_receipt' || $operation === 'check_mark') {
             try {
-                $strictMarking = isset($source['marking_rules']) || ($markingFlag && $ffdVersion === '1.2');
+                $strictMarking = ($source['FfdVersion'] ?? '') === '1.2' && (isset($source['marking_rules']) || $markingFlag);
                 if ($strictMarking) {
                     $profile = $this->markProfile($orderStoreId);
                     $markMode = \TbankMarkingPolicy::mode($profile, $this->markRegistration($orderStoreId, $tx));
-                    $rules = $this->markRules($orderId, $profile, $source ?: []);
+                    list($rules, $gtins, $requireGtin) = $this->markingContext($orderId, $profile, $source ?: []);
                     foreach ($breakdown['items'] as &$row) {
                         $row['mark_requirement'] = !empty($row['is_voucher']) ? 'plain' : ($rules[$row['order_product_id']] ?? 'unknown');
+                        if (empty($row['is_voucher'])) {
+                            $identity = \TbankCatalogGtins::identity($gtins, (int)$row['order_product_id'], $requireGtin);
+                            $row['mark_gtin'] = $identity['gtin'] ?? '';
+                            $row['mark_gtin_issue'] = $identity['problem'] ?? '';
+                        }
                     }
                     unset($row);
+                    if ($operation === 'closing_receipt' && !in_array('unknown', $rules, true)
+                        && empty($source['partial_prepayment']) && $orderInfo) {
+                        try {
+                            $closingRows = $builder->previewClosingRows($orderInfo, $breakdown, $source, $rules);
+                        } catch (\RuntimeException $error) {
+                            $closingRowsTooMany = $error->getMessage() === TbankReceiptBuilder::ITEMS_LIMIT_MESSAGE;
+                        }
+                    }
                 }
                 if ($operation === 'check_mark') {
-                    if ($markMode !== 'scan' || !$strictMarking || !$markingFlag || !$orderInfo || ($source['FfdVersion'] ?? '') !== '1.2' || $txStatus !== 'CONFIRMED' || !empty($tx['closing_receipt_sent'])) {
+                    if ($markMode !== 'scan' || !$strictMarking || !$orderInfo || ($source['FfdVersion'] ?? '') !== '1.2' || $txStatus !== 'CONFIRMED' || !empty($tx['closing_receipt_sent'])) {
                         throw new \RuntimeException('Проверка недоступна для этого платежа. Обновите заказ и проверьте настройки маркировки.');
                     }
                     $this->checkScannedMark($profile, $paymentId, $breakdown['items']);
@@ -1548,12 +1763,7 @@ class ControllerExtensionPaymentTbank extends Controller
             }
         }
 
-        $storeCurrency = strtoupper(trim((string)($this->getStoreConfigValue($orderStoreId, 'config_currency', $this->config->get('config_currency')) ?: 'RUB')));
-        $bankMode      = trim((string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_bank_currency', 'rub') ?: 'rub'));
-        $currCode      = ($bankMode === 'store') ? $storeCurrency : 'RUB';
-        $currSymbol    = ($currCode === 'RUB' || $currCode === 'RUR' || $currCode === '')
-            ? '₽'
-            : (trim((string)$this->currency->getSymbolRight($currCode)) ?: (trim((string)$this->currency->getSymbolLeft($currCode)) ?: $currCode));
+        $currSymbol = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
 
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         $recStatusKey    = ($txStatus === 'NEW') ? 'payment_tbank_order_status_new' : TbankApi::getOrderStatusSettingKey($txStatus);
@@ -1618,6 +1828,9 @@ class ControllerExtensionPaymentTbank extends Controller
                 'confirm_blocked'       => $capture['blocked'] ?? '',
                 'confirm_source'        => $capture['key'] ?? '',
                 'closing_exact_items'   => $closingBasket !== null,
+                'closing_row_limit'     => TbankReceiptBuilder::MAX_ITEMS,
+                'closing_rows'          => $closingRows,
+                'closing_rows_too_many' => $closingRowsTooMany,
                 'capture_receipt_review' => !empty($tx['capture_receipt_review']),
                 'refund_itemized'       => $refundItemized,
                 'refund_custom_allowed' => !$isHold || (!$fiscalEnabled && in_array($txStatus, ['AUTHORIZED', 'PARTIAL_REVERSED'], true)),
@@ -1644,10 +1857,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 'default_vat_direct' => TbankReceiptBuilder::toDirectVat($defaultVat),
                 'strict_marking' => $strictMarking,
                 'marking_mode' => $markMode,
-                'marking_enabled'    => $fiscalEnabled
-                    && $ffdVersion === '1.2'
-                    && $sendBasketEnabled
-                    && $markingFlag,
+                'marking_enabled'    => $fiscalEnabled && $strictMarking,
             ],
             'items'           => $breakdown['items'],
             'shipping'        => $breakdown['shipping'],
@@ -1792,10 +2002,11 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function refundBlockReason(array $tx, int $remainingKop, bool $isHold, bool $itemized, bool $fiscalEnabled, int $storeId, bool $custom = false): string
     {
-        if (!empty($tx['terminal_key']) && !hash_equals((string)$tx['terminal_key'], trim((string)$this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', '')))) {
-            return 'Выбран другой терминал. Для возврата укажите терминал исходного платежа.';
+        if (!empty($tx['terminal_key']) && !$this->storeSettings()->gatewayOptions($storeId, (string)$tx['terminal_key'])) {
+            return 'Добавьте реквизиты терминала исходного платежа в настройках подключения.';
         }
-        if (strpos((string)($tx['closing_receipt_state'] ?? ''), 'review:') === 0) {
+        require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+        if (\TbankClosingReceipt::canResolve($tx)) {
             return 'Перед возвратом сверьте результат отправки закрывающего чека в кассе.';
         }
         if ($remainingKop <= 0 || (!$isHold && !in_array(strtoupper((string)$tx['status']), ['CONFIRMED', 'PARTIAL_REFUNDED'], true))
@@ -1823,7 +2034,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $storeId      = max(0, (int)($this->request->get['store_id'] ?? $this->request->post['store_id'] ?? 0));
         $txStoreScope = trim((string)($this->request->post['tx_store_scope'] ?? 'current')) === 'all' ? 'all' : 'current';
         $bucket       = trim((string)($this->request->post['filter_bucket'] ?? 'all'));
-        if (!in_array($bucket, ['all', 'hold', 'need_closing', 'reconcile', 'errors'], true)) {
+        if (!in_array($bucket, ['all', 'hold', 'need_closing', 'fiscal_review', 'external_fiscal', 'reconcile', 'errors'], true)) {
             $bucket = 'all';
         }
         $queryStr       = trim((string)($this->request->post['filter_q'] ?? ''));
@@ -1834,7 +2045,7 @@ class ControllerExtensionPaymentTbank extends Controller
             'filter_bucket'    => $bucket,
             'filter_q'         => $queryStr,
             'filter_store_id'  => $txStoreScope === 'all' ? null : $storeId,
-            'can_send_closing' => $canSendClosing,
+            'can_send_closing' => $txStoreScope === 'all' || $canSendClosing,
             'start'            => ($page - 1) * $limit,
             'limit'            => $limit,
         ];
@@ -1979,7 +2190,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $orderInfoForStore = $this->model_sale_order->getOrder((int)$tx['order_id']);
             $orderStoreId      = (int)($orderInfoForStore['store_id'] ?? 0);
 
-            $api = $this->createApiClient([], $orderStoreId);
+            $api = in_array($action, ['resolve_closing_receipt', 'reconcile_order'], true) ? null : $this->createApiClient([], $orderStoreId, (string)$tx['terminal_key']);
 
             switch ($action) {
                 case 'resolve_closing_receipt':
@@ -2015,7 +2226,7 @@ class ControllerExtensionPaymentTbank extends Controller
                         throw new \RuntimeException('Для списания не найден заказ, связанный с холдом.');
                     }
                     $builder = $this->createReceiptBuilder([], $orderStoreId);
-                    $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId);
+                    $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId, $tx);
                     $comparison = null;
                     $original = $this->transactionBreakdown($tx, $builder, $rate, $orderInfoForStore, $comparison);
                     $capture = $this->captureDetails($tx, $original, $remainingKop, $orderStoreId, $comparison);
@@ -2096,7 +2307,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     $isClosingSent   = !empty($tx['closing_receipt_sent']);
                     $fiscalEnabled = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_fiscal_enabled', false);
                     $builder = $this->createReceiptBuilder([], $orderStoreId);
-                    $rate = $this->resolveOrderBankRate($orderInfoForStore ?: [], [], $orderStoreId);
+                    $rate = $this->resolveOrderBankRate($orderInfoForStore ?: [], [], $orderStoreId, $tx);
                     $refund = $this->refundBreakdown(
                         $tx, $this->transactionBreakdown($tx, $builder, $rate), $effectiveBase, $alreadyRefunded, $isHoldOrPreAuth, $fiscalEnabled
                     );
@@ -2498,19 +2709,22 @@ class ControllerExtensionPaymentTbank extends Controller
                         return;
                     }
                     require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
-                    $terminal = trim((string)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_terminal_key', ''));
-                    $source = TbankReceiptBuilder::closingSource($tx, $terminal);
+                    $source = TbankReceiptBuilder::closingSource($tx, (string)$tx['terminal_key']);
 
                     $enabled = $this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
-                    $strict = isset($source['marking_rules']) || $enabled;
-                    if ($strict && (!$enabled || $source['FfdVersion'] !== '1.2' || $mode !== 'items')) {
+                    $strict = !empty(array_diff($source['marking_rules'] ?? [], ['plain']))
+                        || ($enabled && $source['FfdVersion'] === '1.2');
+                    if ($strict && ($source['FfdVersion'] !== '1.2' || $mode !== 'items')) {
                         throw new \RuntimeException('Для этого заказа включите маркировку ФФД 1.2 и оформите чек по позициям.');
                     }
                     // Parse optional Chestny Znak DataMatrix codes (FFD 1.2 MarkCode / MarkQuantity)
-                    $markingMap = $this->parseMarkingJsonPost($orderStoreId);
+                    $markingMap = $this->parseMarkingJsonPost($strict);
 
                     // SendClosingReceipt: PaymentMethod=full_payment, direct VAT rates, Payments.AdvancePayment = net confirmed amount (Electronic = 0)
                     $closingAmountKop = $remainingKop;
+                    require_once DIR_SYSTEM . 'library/tbank/TbankOperations.php';
+                    $delivery = (new \TbankOperations($this->db))->closingJob((int)$tx['order_id']);
+                    $deliveryDate = (int)($delivery['next_attempt'] ?? 0) >= 0 ? ($delivery['delivery_date'] ?? null) : null;
                     $receipt = null;
                     if ($mode === 'items') {
                         $markErr = $this->validateMarkingCountAgainstSelection($markingMap, $selectedQtyMap);
@@ -2520,7 +2734,7 @@ class ControllerExtensionPaymentTbank extends Controller
                         }
                         require_once DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
                         $builder = $this->createReceiptBuilder([], $orderStoreId);
-                        $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId);
+                        $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId, $tx);
                         $original = $this->transactionBreakdown($tx, $builder, $rate);
                         $captured = \TbankRefundItems::capturedBasket($tx, $original);
                         $selected = \TbankRefundItems::select($captured ?? $original, $selectedQtyMap, $includeShipping, $includeFee);
@@ -2529,22 +2743,28 @@ class ControllerExtensionPaymentTbank extends Controller
                         }
                         if ($strict) {
                             $profile = $this->markProfile($orderStoreId);
-                            $rules = $this->markRules((int)$tx['order_id'], $profile, $source);
+                            list($rules, $gtins, $requireGtin) = $this->markingContext((int)$tx['order_id'], $profile, $source);
                             $available = $captured ?? $original;
                             \TbankMarkingPolicy::assertBasket($original['items'], $available['items'], $selected['items'], $rules);
                             \TbankMarkingPolicy::assertItems($selected['items'], $rules, $markingMap);
+                            foreach ($markingMap as $line => $scanned) {
+                                $identity = \TbankCatalogGtins::identity($gtins, (int)$line, $requireGtin);
+                                foreach ($scanned['codes'] as $code) {
+                                    \TbankGtin::assertMatch($identity, $code);
+                                }
+                            }
                         }
                         if ($captured !== null) {
                             $receipt = $markingMap
-                                ? $builder->buildCapturedReceipt($orderInfoForStore, $captured, $selected, $source, $markingMap, true)
-                                : $builder->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop);
+                                ? $builder->buildCapturedReceipt($orderInfoForStore, $captured, $selected, $source, $markingMap, true, $deliveryDate)
+                                : $builder->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop, $deliveryDate);
                         } else {
                             $usesOriginalBasket = $remainingKop === $txAmount && empty($source['partial_prepayment']);
                             $receipt = $builder->buildCapturedReceipt($orderInfoForStore, $original, $selected,
-                                $usesOriginalBasket ? $source : null, $markingMap, true);
+                                $usesOriginalBasket ? $source : null, $markingMap, true, $deliveryDate);
                         }
                     } else {
-                        $receipt = $this->createReceiptBuilder([], $orderStoreId)->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop);
+                        $receipt = $this->createReceiptBuilder([], $orderStoreId)->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop, $deliveryDate);
                     }
 
                     if ($receipt === null) {
@@ -2570,7 +2790,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     $closingResult = ['Success' => false, 'receipt_outcome' => 'review', 'Message' => \TbankClosingReceipt::REVIEW_MESSAGE];
                     $closingResult = \TbankClosingReceipt::deliver($this->db, $api, $tx, $receipt, false, $markingMap, $registration);
                     if (!empty($closingResult['Success'])) {
-                        $orderCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId);
+                        $orderCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
                         $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
                             (int)$tx['order_id'],
                             'Т-Банк 54-ФЗ (админка): закрывающий чек (' . number_format($closingAmountKop / 100, 2, '.', ' ') . ' ' . $orderCurrSym . ') успешно отправлен (PaymentId #' . $paymentId . ').'
@@ -2640,7 +2860,7 @@ class ControllerExtensionPaymentTbank extends Controller
                         $recCompleteIds = [5];
                     }
                     $recAffiliateAuto = (bool)$this->getStoreConfigValue($orderStoreId, 'config_affiliate_auto', false);
-                    $recCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId);
+                    $recCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
                     $recAmtDisp = ($txStatus === 'CONFIRMED' && $confirmedKop > 0) ? $confirmedKop : $txAmount;
                     $recComment = sprintf(
                         'Т-Банк (админка): Завершение сверки заказа · статус %s · %.2f %s (PaymentId #%s)',
@@ -2905,6 +3125,14 @@ class ControllerExtensionPaymentTbank extends Controller
             unset($gatewayErrors['environment']);
         }
         $this->error += $gatewayErrors;
+        if (!empty($post['payment_tbank_status'])) {
+            $source = strtoupper(trim((string)($this->getStoreConfigValue($storeId, 'config_currency', 'RUB') ?: 'RUB')));
+            require_once DIR_SYSTEM . 'library/tbank/TbankStoreSettings.php';
+            if (\TbankStoreSettings::bankRate($this->currency ?? null, $source) <= 0) {
+                $this->error['warning'] = 'Для платежей в рублях включите RUB в валютах магазина и проверьте курс.';
+            }
+        }
+
 
         $sslMode = (string)($this->request->post['payment_tbank_ssl_mode'] ?? '');
         if ($sslMode === 'custom_pem') {
@@ -3096,11 +3324,9 @@ class ControllerExtensionPaymentTbank extends Controller
 
             $prepayPct = max(1.0, min(100.0, (float)($post['payment_tbank_prepayment_percent'] ?? ($this->hasStoreSetting($storeId, 'payment_tbank_prepayment_percent') ? $this->getStoreSettingValue($storeId, 'payment_tbank_prepayment_percent', 30) : 30))));
             $prepayFix = max(1.0, (float)($post['payment_tbank_prepayment_fixed'] ?? ($this->hasStoreSetting($storeId, 'payment_tbank_prepayment_fixed') ? $this->getStoreSettingValue($storeId, 'payment_tbank_prepayment_fixed', 1000) : 1000)));
-            $feeMode   = trim((string)($post['payment_tbank_fee_mode'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_fee_mode', 'none') ?: 'none')));
-            $feePct    = max(0.0, min(40.0, (float)($post['payment_tbank_fee_percent'] ?? ($this->hasStoreSetting($storeId, 'payment_tbank_fee_percent') ? $this->getStoreSettingValue($storeId, 'payment_tbank_fee_percent', 2.5) : 2.5))));
             $cfgPm     = trim((string)($post['payment_tbank_payment_method'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_payment_method', 'full_prepayment') ?: 'full_prepayment')));
 
-            $computePreviewAmounts = static function (int $fullKop, array $orderTotals, float $rate) use ($amountMode, $exclShip, $prepayPct, $prepayFix, $feeMode, $feePct, $cfgPm): array {
+            $computePreviewAmounts = static function (int $fullKop, array $orderTotals, float $rate) use ($amountMode, $exclShip, $prepayPct, $prepayFix, $cfgPm): array {
                 $baseKop = $fullKop;
                 if ($exclShip) {
                     $shipKop = 0;
@@ -3118,23 +3344,13 @@ class ControllerExtensionPaymentTbank extends Controller
                     $baseKop = min($fullKop, max(100, (int)round($prepayFix * 100)));
                 }
 
-                $feeKop   = 0;
-                $finalKop = $baseKop;
-                if ($feeMode === 'surcharge_percent' && $feePct > 0) {
-                    $feeKop   = (int)round($baseKop * ($feePct / 100.0));
-                    $finalKop = $baseKop + $feeKop;
-                } elseif ($feeMode === 'smart_grossup' && $feePct > 0 && $feePct < 90.0) {
-                    $finalKop = (int)round($baseKop / (1.0 - ($feePct / 100.0)));
-                    $feeKop   = max(0, $finalKop - $baseKop);
-                }
-
                 $overridePm = (
                     in_array($amountMode, ['percent', 'fixed'], true)
                     && $baseKop < $fullKop
                     && $cfgPm === 'full_prepayment'
                 ) ? 'prepayment' : null;
 
-                return [$finalKop, $feeKop, $overridePm];
+                return [$baseKop, 0, $overridePm];
             };
 
             if ($orderId > 0) {
@@ -3222,26 +3438,27 @@ class ControllerExtensionPaymentTbank extends Controller
         return is_string($value) ? trim(htmlspecialchars_decode($value, ENT_QUOTES)) : '';
     }
 
-    private function createApiClient(array $overrides = [], int $storeId = 0): TbankApi
+    private function createApiClient(array $overrides = [], int $storeId = 0, ?string $paymentTerminal = null): TbankApi
     {
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         $this->load->model('extension/payment/tbank');
 
-        $terminal = trim((string)($overrides['payment_tbank_terminal_key'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', '')));
-        $secret = $this->storeSettings()->secretForTerminal($storeId, $terminal, $this->submittedTerminalSecret($overrides));
-        if ($terminal === '' || $secret === '') {
-            throw new \RuntimeException('Для выбранного терминала укажите TerminalKey и его секретный пароль.');
+        if ($paymentTerminal !== null) {
+            $options = $this->storeSettings()->gatewayOptions($storeId, $paymentTerminal);
+        } else {
+            $terminal = trim((string)($overrides['payment_tbank_terminal_key'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', '')));
+            $secret = $this->storeSettings()->secretForTerminal($storeId, $terminal, $this->submittedTerminalSecret($overrides));
+            $options = $terminal !== '' && $secret !== '' ? ['terminal_key' => $terminal, 'secret_key' => $secret] : [];
+            foreach (['environment', 'custom_api_url', 'ssl_mode', 'custom_pem_path'] as $name) {
+                $key = 'payment_tbank_' . $name;
+                $options[$name] = $overrides[$key] ?? $this->getStoreSettingValue($storeId, $key, '');
+            }
         }
-        $options = [
-            'terminal_key'    => $terminal,
-            'secret_key'      => $secret,
-            'environment'     => $overrides['payment_tbank_environment'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''),
-            'custom_api_url'  => $this->getStoreSettingValue($storeId, 'payment_tbank_custom_api_url', ''),
-            'ssl_mode'        => $overrides['payment_tbank_ssl_mode'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_ssl_mode', ''),
-            'custom_pem_path' => $overrides['payment_tbank_custom_pem_path'] ?? $this->getStoreSettingValue($storeId, 'payment_tbank_custom_pem_path', ''),
-            'logging_enabled' => (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_logging_enabled', false),
-            'mask_sensitive'  => (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_mask_sensitive', true),
-        ];
+        if (empty($options['secret_key'])) {
+            throw new \RuntimeException('Нет реквизитов терминала исходного платежа. Проверьте подключения выбранной витрины.');
+        }
+        $options['logging_enabled'] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_logging_enabled', false);
+        $options['mask_sensitive'] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_mask_sensitive', true);
 
         return new TbankApi($options, function (string $level, string $method, array $context) {
             $this->model_extension_payment_tbank->addLog($level, $method, $context);
@@ -3300,19 +3517,44 @@ class ControllerExtensionPaymentTbank extends Controller
         ]);
     }
 
-    private function resolveOrderBankRate(array $orderInfo, array $overrides = [], int $storeId = 0): float
+    private function resolveOrderBankRate(array $orderInfo, array $overrides = [], int $storeId = 0, array $tx = []): float
     {
-        $storeCurrency = strtoupper(trim((string)($this->getStoreConfigValue($storeId, 'config_currency', 'RUB') ?: 'RUB')));
-        $bankMode      = trim((string)($overrides['payment_tbank_bank_currency'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_bank_currency', 'RUB') ?: 'RUB')));
-        if ($bankMode === 'store' || $storeCurrency === 'RUB' || $storeCurrency === 'RUR') {
+        $pricing = json_decode((string)($tx['pricing_json'] ?? ''), true);
+        $savedRate = (float)($pricing['rate'] ?? 0);
+        if ($savedRate > 0 && is_finite($savedRate)) {
+            return $savedRate;
+        }
+        $source = strtoupper(trim((string)($this->getStoreConfigValue($storeId, 'config_currency', 'RUB') ?: 'RUB')));
+        require_once DIR_SYSTEM . 'library/tbank/TbankStoreSettings.php';
+        if ($tx && $this->getStoreSettingValue($storeId, 'payment_tbank_bank_currency', 'RUB') === 'store') {
             return 1.0;
         }
-        $targetCode = $this->currency->has('RUB') ? 'RUB' : ($this->currency->has('RUR') ? 'RUR' : '');
-        if ($targetCode === '') {
-            return 1.0;
+        $rate = \TbankStoreSettings::bankRate($this->currency ?? null, $source);
+        if ($rate <= 0) {
+            throw new \RuntimeException('Для пересчёта чека включите RUB в валютах магазина и проверьте курс.');
         }
-        $converted = (float)$this->currency->convert(1.0, $storeCurrency, $targetCode);
-        return $converted > 0 ? $converted : 1.0;
+        return $rate;
+    }
+
+    private function markReadiness(array $profile, array $registration, array $settings, int $storeId): array
+    {
+        require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+        $issues = \TbankMarkingPolicy::readiness($profile, $registration, $settings['payment_tbank_ffd_version'] ?? '1.2',
+            !empty($settings['payment_tbank_send_basket_items']), $settings['payment_tbank_payment_method'] ?? 'full_prepayment',
+            $settings['payment_tbank_closing_receipt_mode'] ?? 'manual');
+        if (isset($settings['payment_tbank_fiscal_enabled']) && !$settings['payment_tbank_fiscal_enabled']) {
+            $issues[] = 'Включите фискализацию, чтобы выпустить чек с DataMatrix.';
+        }
+        try {
+            \TbankMarkingPolicy::validateCatalog($this->db, $storeId, $profile);
+        } catch (\RuntimeException $error) {
+            $issues[] = $error->getMessage();
+        }
+        if (empty($profile['column']) && empty($profile['attribute']) && empty($profile['categories'])
+            && empty($profile['marked']) && empty($profile['default_plain'])) {
+            $issues[] = 'Выберите источник признака маркировки или задайте правила для товаров.';
+        }
+        return $issues;
     }
 
     private function adminHelp()
@@ -3327,12 +3569,9 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function markRegistration($storeId, array $tx)
     {
-        $terminal = trim((string)$this->getStoreSettingValue($storeId, 'payment_tbank_terminal_key', ''));
-        if ($terminal !== ($tx['terminal_key'] ?? '')) {
-            return [];
-        }
-        return \TbankMarkingPolicy::registration($storeId, $terminal,
-            (string)$this->getStoreSettingValue($storeId, 'payment_tbank_environment', ''));
+        $gateway = $this->storeSettings()->gatewayOptions((int)$storeId, (string)($tx['terminal_key'] ?? ''));
+        return \TbankMarkingPolicy::registration($storeId, (string)($gateway['terminal_key'] ?? ''),
+            (string)($gateway['environment'] ?? 'unavailable'));
     }
 
     private function markProfile($storeId)
@@ -3341,28 +3580,28 @@ class ControllerExtensionPaymentTbank extends Controller
         return \TbankMarkingPolicy::local($this->db, $storeId, 'payment_tbank_mark_profile');
     }
 
-    private function markRules($orderId, array $profile, array $source)
+    private function markingContext(int $orderId, array $profile, array $source): array
     {
+        require_once DIR_SYSTEM . 'library/tbank/TbankCatalogGtins.php';
         $products = $this->model_extension_payment_tbank->getOrderProductsWithTaxClass($orderId);
-        $rules = \TbankMarkingPolicy::classify($this->db, $products, $profile);
-        foreach (($source['marking_rules'] ?? []) as $line => $saved) {
-            // A known requirement follows the paid line even after the ERP reclassifies or deletes it.
-            if ($saved === 'required' || ($saved === 'plain' && ($rules[$line] ?? 'unknown') === 'unknown')) {
-                $rules[$line] = $saved;
-            }
-        }
-        return $rules;
+        $rules = \TbankMarkingPolicy::forPaidOrder($this->db, $products, $profile, $source['marking_rules'] ?? []);
+        $gtins = \TbankCatalogGtins::forOrder($this->db, $products, $source['marking_gtins'] ?? []);
+        $requireGtin = !empty($source['marking_gtin_required']) || !empty($profile['gtin_required']);
+        return [$rules, $gtins, $requireGtin];
     }
 
     private function checkScannedMark(array $profile, $payment, array $items)
     {
         require_once DIR_SYSTEM . 'library/tbank/TbankMarkingCheck.php';
         $line = (int)($this->request->post['line'] ?? 0);
-        $code = html_entity_decode((string)($this->request->post['code'] ?? ''), ENT_QUOTES, 'UTF-8');
+        require_once DIR_SYSTEM . 'library/tbank/TbankGtin.php';
+        $code = \TbankGtin::scannerData(html_entity_decode((string)($this->request->post['code'] ?? ''), ENT_QUOTES, 'UTF-8'));
         $choices = array_column($items, null, 'order_product_id');
         if (!isset($choices[$line]) || !empty($choices[$line]['is_voucher']) || !\TbankMarkingCheck::validCode($code)) {
             throw new \RuntimeException('Выберите товар заказа и отсканируйте полный DataMatrix.');
         }
+        \TbankGtin::assertMatch(['gtin' => $choices[$line]['mark_gtin'] ?? '',
+            'problem' => $choices[$line]['mark_gtin_issue'] ?? ''], $code);
         $checker = new \TbankMarkingCheck($profile);
         $key = $checker->key($payment, $line, $code);
         $checks = $this->session->data['tbank_mark_checks'] ?? [];
@@ -3386,19 +3625,17 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->sendJson(['success' => true, 'pending' => empty($entry['sector']), 'ttl' => $entry['expires'] - time()]);
     }
 
-    private function parseMarkingJsonPost(int $storeId): array
+    private function parseMarkingJsonPost(bool $markingEnabled): array
     {
+        require_once DIR_SYSTEM . 'library/tbank/TbankGtin.php';
         $markingMap = [];
         $rawMarking = trim((string)($this->request->post['marking_json'] ?? ''));
         if ($rawMarking === '') {
             return $markingMap;
         }
-        $ffdOk = ((string)($this->getStoreSettingValue($storeId, 'payment_tbank_ffd_version', '1.2') ?: '1.2') === '1.2');
-        $markingEnabled = !empty($this->getStoreSettingValue($storeId, 'payment_tbank_marking_enabled', false));
-        if (!$ffdOk || !$markingEnabled) {
-            return $markingMap;
+        if (!$markingEnabled) {
+            throw new \RuntimeException('Для этого исходного чека ввод DataMatrix недоступен.');
         }
-
         $decodedMark = json_decode(html_entity_decode($rawMarking, ENT_QUOTES, 'UTF-8'), true);
         if (!is_array($decodedMark)) {
             throw new \RuntimeException('Не удалось прочитать коды DataMatrix. Откройте окно и повторите выбор.');
@@ -3412,7 +3649,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $codes = [];
             if (!empty($entry['codes']) && is_array($entry['codes'])) {
                 foreach ($entry['codes'] as $c) {
-                    $cleanCode = trim((string)$c);
+                    $cleanCode = \TbankGtin::scannerData(trim((string)$c, " \t\r\n"));
                     if ($cleanCode !== '') {
                         $codes[] = $cleanCode;
                     }
@@ -3434,6 +3671,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function validateMarkingCountAgainstSelection(array $markingMap, array $selectedQtyMap): ?string
     {
+        require_once DIR_SYSTEM . 'library/tbank/TbankMarkingCheck.php';
         $seen = [];
         foreach ($markingMap as $opId => $entry) {
             if (!isset($selectedQtyMap[$opId])) {
@@ -3445,13 +3683,14 @@ class ControllerExtensionPaymentTbank extends Controller
                 continue;
             }
             foreach ($codes as $codeStr) {
-                if (isset($seen[$codeStr]) || strlen($codeStr) < 6) {
-                    return 'Проверьте длину и уникальность кодов DataMatrix в выбранных позициях.';
-                }
-                $seen[$codeStr] = true;
                 if (preg_match('/[А-Яа-яЁё]/u', (string)$codeStr)) {
                     return 'В коде маркировки DataMatrix (позиция #' . (int)$opId . ') обнаружена кириллица. Переключите раскладку клавиатуры на английскую (EN) и пересканируйте код.';
                 }
+                $identity = \TbankGtin::markIdentity($codeStr);
+                if (isset($seen[$identity]) || !\TbankMarkingCheck::validCode($codeStr)) {
+                    return 'Проверьте длину и уникальность кодов DataMatrix в выбранных позициях.';
+                }
+                $seen[$identity] = true;
             }
             $maxAllowed = max(1, (int)ceil((float)$selectedQtyMap[$opId]));
             if ($codesCount > $maxAllowed) {
@@ -3485,12 +3724,17 @@ class ControllerExtensionPaymentTbank extends Controller
         return $this->storeSettings()->value('config', $storeId, $key, $default);
     }
 
-    private function resolveStoreBankCurrencySymbol(int $storeId = 0): string
+    private function resolveStoreBankCurrencySymbol(int $storeId = 0, array $tx = []): string
     {
         $bankMode = trim((string)($this->getStoreSettingValue($storeId, 'payment_tbank_bank_currency', 'RUB') ?: 'RUB'));
-        $currencyCode = ($bankMode === 'store')
+        $currencyCode = ($tx && $bankMode === 'store')
             ? strtoupper(trim((string)($this->getStoreConfigValue($storeId, 'config_currency', 'RUB') ?: 'RUB')))
             : 'RUB';
+        $pricing = json_decode((string)($tx['pricing_json'] ?? ''), true);
+        $recorded = $pricing['currency'] ?? '';
+        if (is_string($recorded) && preg_match('/^[A-Z]{3}$/D', $recorded)) {
+            $currencyCode = $recorded;
+        }
         $symbol = trim((string)$this->currency->getSymbolRight($currencyCode) . (string)$this->currency->getSymbolLeft($currencyCode));
         if ($symbol !== '') {
             return $symbol;
@@ -3605,7 +3849,9 @@ class ControllerExtensionPaymentTbank extends Controller
 
             require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
             $closingState = (string)($row['closing_receipt_state'] ?? '');
-            $row['closing_review'] = \TbankClosingReceipt::needsReview($closingState);
+            $row['closing_review'] = \TbankClosingReceipt::canResolve($row);
+            $row['fiscal_evidence_label'] = \TbankClosingReceipt::evidenceLabel($row, !empty($row['receipt_icons']));
+            $row['closing_review_key'] = $row['closing_review'] ? \TbankClosingReceipt::reviewKey($row) : '';
             $closingSent = !empty($row['closing_receipt_sent']);
             $rowStoreId = isset($row['order_store_id']) ? (int)$row['order_store_id'] : $defaultStoreId;
             $rowCanClose = isset($row['order_store_id']) ? $this->isClosingReceiptAllowed($rowStoreId) : $canSendClosing;
@@ -3614,8 +3860,8 @@ class ControllerExtensionPaymentTbank extends Controller
             $closingReview = '';
             if (!$closingSent && $rowCanClose && $status === 'CONFIRMED' && $prepayment !== false) {
                 try {
-                    $terminal = trim((string)$this->getStoreSettingValue($rowStoreId, 'payment_tbank_terminal_key', ''));
-                    TbankReceiptBuilder::closingSource($row, $terminal);
+                    $gateway = $this->storeSettings()->gatewayOptions($rowStoreId, (string)$row['terminal_key']);
+                    TbankReceiptBuilder::closingSource($row, (string)($gateway['terminal_key'] ?? ''));
                     $needsClosing = true;
                 } catch (\RuntimeException $error) {
                     $closingReview = $error->getMessage();
@@ -3634,7 +3880,10 @@ class ControllerExtensionPaymentTbank extends Controller
             $fiscalSummary = $closingReview;
             if ($row['closing_review']) {
                 $needsClosing = false;
-                $fiscalSummary = \TbankClosingReceipt::REVIEW_MESSAGE;
+                $fiscalSummary = $closingState === 'accepted_review'
+                    ? 'Банк сообщил об ошибке фискализации по платежу. Сверьте закрывающий чек в кассе.'
+                    : ($closingState === 'accepted' ? 'Запрос принят банком. Подтвердите регистрацию закрывающего чека в кассе.'
+                        : \TbankClosingReceipt::REVIEW_MESSAGE);
             } elseif ($closingState === 'cashbox_missing') {
                 $fiscalSummary = \TbankClosingReceipt::cashboxMessage($row);
             } elseif ($closingState === 'verified') {
@@ -3653,7 +3902,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     $knownBalance = $prepayment === true && !$reconcileReq && empty($row['admin_refunded_pending'])
                         && $txAmtModeUi !== 'unverified_webhook' && $refunded > 0 && $refunded < $confirmed && $confirmed <= (int)$row['amount'];
                     $fiscalSummary = $knownBalance
-                        ? 'Остаток платежа после возврата — ' . number_format(($confirmed - $refunded) / 100, 2, ',', ' ') . ' ' . $this->resolveStoreBankCurrencySymbol($rowStoreId) . '.'
+                        ? 'Остаток платежа после возврата — ' . number_format(($confirmed - $refunded) / 100, 2, ',', ' ') . ' ' . $this->resolveStoreBankCurrencySymbol($rowStoreId, $row) . '.'
                         : 'Сверьте исходный чек, сумму возврата и остаток предоплаты.';
                     $demo = strcasecmp(substr((string)($row['terminal_key'] ?? ''), -4), 'DEMO') === 0;
                     $row['closing_help'] = $demo
@@ -3661,7 +3910,12 @@ class ControllerExtensionPaymentTbank extends Controller
                         : 'API Т-Банка принимает закрывающий чек только в статусе CONFIRMED. Если товар передаётся в счёт оставшейся предоплаты, проверьте ранее выданные чеки. Если зачёт ещё не оформлен, проведите его по фактически переданным позициям через кассу. В сервисе «Чеки» проверьте доступные действия в Т-Бизнесе. Если отправка недоступна, обратитесь в поддержку сервиса.';
                 }
             }
-            unset($row['fiscal_receipt_json'], $row['sale_refund_receipt'], $row['closing_refund_receipt'], $row['refund_balance_json']);
+            $snapshot = json_decode((string)($row['fiscal_receipt_json'] ?? ''), true);
+            if (!$closingSent && !$row['closing_review'] && !empty($snapshot['partial_prepayment']) && $status === 'CONFIRMED') {
+                $row['closing_help'] = 'Сверьте доплату и переданные позиции. Касса должна оформить полный расчёт с фактическим зачётом аванса.';
+            }
+            unset($row['fiscal_receipt_json'], $row['sale_refund_receipt'], $row['closing_refund_receipt'], $row['refund_balance_json'],
+                $row['fiscal_documents_json'], $row['fiscal_evidence_json'], $row['closing_receipt_ref'], $row['pricing_json']);
             $row['fiscal_summary']      = $fiscalSummary;
             $row['needs_closing']       = $needsClosing;
             $row['is_error_canceled']   = $isErrorOrCancel;

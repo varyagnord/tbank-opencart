@@ -6,7 +6,7 @@
 
 class ModelExtensionPaymentTbank extends Model
 {
-    private const DB_SCHEMA_VERSION = '3.12.9';
+    private const DB_SCHEMA_VERSION = '3.15.3';
 
     private $closingColChecked = false;
     private $savedCardsChecked = false;
@@ -66,6 +66,10 @@ class ModelExtensionPaymentTbank extends Model
                 `error_code` VARCHAR(32) NOT NULL DEFAULT '0',
                 `closing_receipt_sent` TINYINT(1) NOT NULL DEFAULT 0,
                 `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT '',
+                `closing_receipt_ref` CHAR(32) NOT NULL DEFAULT '',
+                `fiscal_evidence_json` MEDIUMTEXT NULL,
+                `fiscal_documents_json` MEDIUMTEXT NULL,
+                `pricing_json` TEXT NULL,
                 `confirmed_items_json` MEDIUMTEXT NULL,
                 `refund_balance_json` MEDIUMTEXT NULL,
                 `sale_refund_receipt` MEDIUMTEXT NULL,
@@ -100,6 +104,8 @@ class ModelExtensionPaymentTbank extends Model
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         ");
 
+        require_once DIR_SYSTEM . 'library/tbank/TbankOperations.php';
+        \TbankOperations::install($this->db);
         $this->ensureStockMoveTable();
         $this->ensureSavedCardsTable();
         $this->ensureEvents();
@@ -931,6 +937,11 @@ class ModelExtensionPaymentTbank extends Model
             if (!isset($cols['closing_receipt_state'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `closing_receipt_state` VARCHAR(64) NOT NULL DEFAULT ''");
             }
+            foreach (['closing_receipt_ref' => "CHAR(32) NOT NULL DEFAULT ''", 'fiscal_evidence_json' => 'MEDIUMTEXT NULL', 'fiscal_documents_json' => 'MEDIUMTEXT NULL', 'pricing_json' => 'TEXT NULL'] as $name => $definition) {
+                if (!isset($cols[$name])) {
+                    $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `" . $name . "` " . $definition);
+                }
+            }
             if (!isset($cols['confirmed_items_json'])) {
                 $this->db->query("ALTER TABLE `" . DB_PREFIX . "tbank_transaction` ADD COLUMN `confirmed_items_json` MEDIUMTEXT NULL AFTER `closing_receipt_sent`");
             }
@@ -1018,6 +1029,8 @@ class ModelExtensionPaymentTbank extends Model
 
             $this->ensureSavedCardsTable();
 
+            require_once DIR_SYSTEM . 'library/tbank/TbankOperations.php';
+            \TbankOperations::install($this->db);
             $this->db->query("DELETE FROM `" . DB_PREFIX . "setting` WHERE `store_id` = '0' AND `code` = 'payment_tbank_meta' AND `key` = 'payment_tbank_db_version'");
             $this->db->query(
                 "INSERT INTO `" . DB_PREFIX . "setting` SET `store_id` = '0', `code` = 'payment_tbank_meta', " .
@@ -1078,16 +1091,28 @@ class ModelExtensionPaymentTbank extends Model
         $bucket = (string)($filter['filter_bucket'] ?? 'all');
         if ($bucket === 'hold') {
             $where .= " AND t.`status` IN ('AUTHORIZED', 'PARTIAL_REVERSED')";
-        } elseif ($bucket === 'need_closing') {
-            $confirmed = !array_key_exists('can_send_closing', $filter) || !empty($filter['can_send_closing'])
-                ? "(t.`status` = 'CONFIRMED' AND t.`refunded_amount` = 0 AND t.`reconcile_required` = 0) OR "
-                : '';
-            $where .= " AND t.`closing_receipt_sent` = 0 AND t.`fiscal_receipt_json` <> '' AND (" . $confirmed
-                . "(t.`status` = 'PARTIAL_REFUNDED' AND t.`refunded_amount` > 0 AND t.`confirmed_amount` > t.`refunded_amount`))";
+        } elseif ($bucket === 'need_closing' || $bucket === 'external_fiscal') {
+            $partialAdvance = "t.`fiscal_receipt_json` REGEXP '\"partial_prepayment\"[[:space:]]*:[[:space:]]*true'";
+            $where .= " AND t.`closing_receipt_sent` = 0 AND t.`fiscal_receipt_json` <> ''";
+            if ($bucket === 'need_closing') {
+                if (array_key_exists('can_send_closing', $filter) && empty($filter['can_send_closing'])) {
+                    return $where . " AND 1=0";
+                }
+                $where .= " AND t.`status` = 'CONFIRMED' AND t.`refunded_amount` = 0"
+                    . " AND t.`reconcile_required` = 0 AND t.`admin_refunded_pending` = 0 AND t.`capture_receipt_review` = 0"
+                    . " AND t.`amount_mode` <> 'unverified_webhook' AND COALESCE(t.`order_sync_progress`, '') = ''"
+                    . " AND t.`closing_receipt_state` = '' AND NOT (" . $partialAdvance . ")";
+            } else {
+                $where .= " AND t.`closing_receipt_state` = '' AND ((t.`status` = 'CONFIRMED' AND (" . $partialAdvance . "))"
+                    . " OR (t.`status` = 'PARTIAL_REFUNDED' AND t.`refunded_amount` > 0 AND t.`confirmed_amount` > t.`refunded_amount`))";
+            }
+        } elseif ($bucket === 'fiscal_review') {
+            $where .= " AND (t.`closing_receipt_state` IN ('accepted','accepted_review','cashbox_missing','manual_retry') OR t.`closing_receipt_state` LIKE 'review:%')";
         } elseif ($bucket === 'reconcile') {
             require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
             $settled = implode("','", TbankApi::RESOLVED_CHARGE_STATUSES);
             $where .= " AND (t.`reconcile_required` = '1' OR (t.`order_sync_progress` IS NOT NULL AND t.`order_sync_progress` <> '')"
+                . " OR t.`closing_receipt_state` = 'accepted_review' OR t.`closing_receipt_state` LIKE 'review:%'"
                 . " OR (t.`payment_channel` = 'saved_card' AND t.`status` NOT IN ('" . $settled . "')))";
         } elseif ($bucket === 'errors') {
             $where .= " AND t.`status` IN ('REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED', 'REVERSED', 'REFUNDED')";

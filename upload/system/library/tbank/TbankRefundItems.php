@@ -6,6 +6,9 @@ final class TbankRefundItems
     /** NULL is a pre-upgrade or unknown document. An empty string explicitly records a payment without a receipt. */
     public static function document(array $tx): ?string
     {
+        if (in_array($tx['closing_receipt_state'] ?? '', ['accepted', 'accepted_review'], true)) {
+            return null;
+        }
         if (!empty($tx['closing_receipt_sent'])) {
             return $tx['closing_refund_receipt'] ?? null;
         }

@@ -21,6 +21,19 @@ class TbankMarkingPolicy
         if (!is_array($profile)) {
             throw new RuntimeException('Настройки маркировки повреждены. Проверьте настройки выбранной витрины.');
         }
+        foreach (['marked', 'plain', 'categories'] as $field) {
+            if (isset($profile[$field])) {
+                if (!is_array($profile[$field])) {
+                    throw new RuntimeException('Настройки маркировки повреждены. Проверьте списки товаров и категорий.');
+                }
+                $profile[$field] = self::ids($profile[$field]);
+            }
+        }
+        foreach (['mode', 'provider', 'column', 'yes', 'no', 'login', 'cipher', 'group', 'integration'] as $field) {
+            if (isset($profile[$field]) && !is_string($profile[$field])) {
+                throw new RuntimeException('Настройки маркировки повреждены. Проверьте источник признака и реквизиты кассы.');
+            }
+        }
         if ($openSecret && ($profile['mode'] ?? 'scan') !== 'registration' && !empty($profile['cipher'])) {
             $profile['password'] = TbankMarkingCredentials::open($profile['cipher'], $store);
         }
@@ -98,6 +111,29 @@ class TbankMarkingPolicy
         return $mode;
     }
 
+    public static function readiness(array $profile, array $registration, $ffd, $itemized, $paymentMethod, $closingMode): array
+    {
+        $issues = [];
+        if ($ffd !== '1.2' || !$itemized || !TbankReceiptBuilder::isPrepaymentMethod((string)$paymentMethod) || $closingMode === 'disabled') {
+            $issues[] = 'Для маркировки нужны ФФД 1.2, позиции чека, предоплата и включённый закрывающий чек.';
+        }
+        try {
+            if (self::mode($profile, $registration) === 'scan') {
+                $provider = $profile['provider'] ?? '';
+                if (!array_key_exists($provider, TbankMarkingProviders::ADAPTERS)) {
+                    $issues[] = 'Выберите кассу с доступной предварительной проверкой DataMatrix.';
+                } elseif (empty($profile['login']) || empty($profile['password'])
+                    || ($provider === 'atol' && empty($profile['group']))
+                    || ($provider === 'business' && empty($profile['integration']))) {
+                    $issues[] = 'Заполните обязательные реквизиты кассы.';
+                }
+            }
+        } catch (\RuntimeException $error) {
+            $issues[] = $error->getMessage();
+        }
+        return $issues;
+    }
+
     public static function form(array $in, array $old, array $registration = [])
     {
         $p = ['mode' => $in['mode'] ?? ($old['mode'] ?? 'scan')];
@@ -140,6 +176,7 @@ class TbankMarkingPolicy
         $p['categories'] = self::ids($in['categories'] ?? []);
         $p['marked'] = self::ids($in['marked'] ?? '');
         $p['plain'] = self::ids($in['plain'] ?? '');
+        $p['gtin_required'] = !empty($in['gtin_required']);
         $p['default_plain'] = !empty($in['default_plain']);
         if (array_intersect($p['marked'], $p['plain'])) {
             throw new RuntimeException('Один товар отмечен одновременно с маркировкой и без неё. Уберите его из одного списка.');
@@ -168,7 +205,10 @@ class TbankMarkingPolicy
         if (!empty($p['column']) && !in_array($p['column'], self::catalogFlags($db), true)) {
             throw new RuntimeException('Поле маркировки отсутствует в каталоге этой установки OpenCart.');
         }
-        $productIds = array_merge($p['marked'], $p['plain']);
+        if (!empty($p['attribute']) && !$db->query("SELECT attribute_id FROM `" . DB_PREFIX . "attribute` WHERE attribute_id=" . (int)$p['attribute'])->num_rows) {
+            throw new RuntimeException('Выбранный атрибут удалён. Укажите актуальный источник маркировки.');
+        }
+        $productIds = array_merge($p['marked'] ?? [], $p['plain'] ?? []);
         foreach (array_chunk($productIds, 500) as $ids) {
             $found = $db->query("SELECT product_id FROM `" . DB_PREFIX . "product_to_store` WHERE store_id=" . (int)$store
                 . " AND product_id IN (" . implode(',', $ids) . ")")->rows;
@@ -200,8 +240,29 @@ class TbankMarkingPolicy
         return function_exists('mb_strtolower') ? mb_strtolower(trim($text), 'UTF-8') : strtolower(trim($text));
     }
 
-    /** Resolve all order products in batches, without changing the catalog or ERP data. */
-    public static function classify($db, array $products, array $p)
+    /** Preserve known paid lines after catalog changes and apply any newly required marking. */
+    public static function forPaidOrder($db, array $products, array $profile, array $saved): array
+    {
+        try {
+            $rules = self::classify($db, $products, $profile);
+        } catch (\RuntimeException $error) {
+            foreach ($products as $product) {
+                if (!in_array($saved[$product['order_product_id']] ?? '', ['required', 'plain'], true)) {
+                    throw $error;
+                }
+            }
+            $rules = $saved;
+        }
+        foreach ($saved as $line => $rule) {
+            if ($rule === 'required' || ($rule === 'plain' && ($rules[$line] ?? 'unknown') === 'unknown')) {
+                $rules[$line] = $rule;
+            }
+        }
+        return $rules;
+    }
+
+    /** Resolve current catalog rules for the given order products in batches. */
+    public static function classify($db, array $products, array $p, array &$sources = [])
     {
         $ids = array_filter(array_map('intval', array_column($products, 'product_id')));
         if (!$ids) {
@@ -248,13 +309,22 @@ class TbankMarkingPolicy
                 continue;
             }
             $flag = !empty($p['default_plain']) ? 'plain' : 'unknown';
+            $source = $flag === 'plain' ? 'default' : '';
             if (isset($attributes[$id]) && $attributes[$id] !== '') {
+                $source = $column !== '' ? 'erp' : 'attribute';
                 $flag = $attributes[$id] === self::norm($p['yes']) ? 'required'
                     : ($attributes[$id] === self::norm($p['no']) ? 'plain' : 'unknown');
             } elseif (isset($categories[$id])) {
                 $flag = 'required';
+                $source = 'category';
             }
-            $map[(int)$row['order_product_id']] = isset($marked[$id]) ? 'required' : (isset($plain[$id]) ? 'plain' : $flag);
+            $line = (int)$row['order_product_id'];
+            if (isset($marked[$id]) || isset($plain[$id])) {
+                $flag = isset($marked[$id]) ? 'required' : 'plain';
+                $source = 'manual';
+            }
+            $map[$line] = $flag;
+            $sources[$line] = $source;
         }
         return $map;
     }

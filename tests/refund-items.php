@@ -20,6 +20,15 @@ try {
     $send = refundRequest($partial, 'transactionAction', ['action' => 'closing_receipt', 'mode' => 'full']);
     verifyRefund(!$preview['success'] && !$send['Success'] && $preview['error'] === TbankReceiptBuilder::PARTIAL_REFUND_CLOSING_MESSAGE
         && $send['error'] === $preview['error'] && $beforeCalls === count(RefundBankFixture::$requests), 'Stale closing form must stop before calling the bank');
+    $pending = clone $fixture;
+    $pending->transaction = array_replace($pending->transaction, [
+        'closing_receipt_sent' => 1, 'closing_receipt_state' => 'accepted',
+        'closing_refund_receipt' => $pending->transaction['sale_refund_receipt'],
+    ]);
+    $blocked = refundRequest($pending, 'transactionItems');
+    verifyRefund(strpos($blocked['transaction']['refund_blocked'], 'сверьте результат') !== false
+        && !refundRequest($pending, 'transactionAction', ['mode' => 'full'])['Success']
+        && count(RefundBankFixture::$requests) === $beforeCalls, 'A pending closing receipt allowed an unverified refund');
     $fixture->fiscal = false; // The sale had a receipt; disabling the store setting later must not suppress a refund receipt.
     $initial = refundRequest($fixture, 'transactionItems');
     verifyRefund($initial['transaction']['refund_itemized'] && $initial['items'][1]['line_total_kop'] === 49000, 'Initial shipping is not available');

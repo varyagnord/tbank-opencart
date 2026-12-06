@@ -15,7 +15,7 @@
 
 class TbankApi
 {
-    public const MODULE_VERSION = '3.15.0';
+    public const MODULE_VERSION = '3.15.3';
     public const ENDPOINT_PROD_TINKOFF = 'https://securepay.tinkoff.ru/v2/';
     public const ENDPOINT_TEST         = 'https://rest-api-test.tinkoff.ru/v2/';
 
@@ -835,7 +835,20 @@ class TbankApi
     public function init(array $params): array
     {
         $payload = array_merge(['TerminalKey' => $this->terminalKey], $params);
-        return $this->request('POST', 'Init', $payload, true);
+        $meta = [];
+        $response = $this->request('POST', 'Init', $payload, true, $meta);
+        $response['_http_status'] = (int)($meta['http_code'] ?? 0);
+        return $response;
+    }
+
+    public function checkOrder(string $reference): array
+    {
+        $meta = [];
+        $response = $this->request('POST', 'CheckOrder', [
+            'TerminalKey' => $this->terminalKey, 'OrderId' => $reference,
+        ], true, $meta);
+        $response['_http_status'] = (int)($meta['http_code'] ?? 0);
+        return $response;
     }
 
     public function confirm(string $paymentId, ?int $amountKopeks = null, ?array $receipt = null): array

@@ -14,7 +14,7 @@ function nativeTemplate($file, $values) {
 $methods = ['card', 'sbp_qr', 'tpay'];
 $contexts = [[], [
     'header'=>'<header>Магазин</header>', 'column_left'=>'<aside></aside>',
-    'tbank_controller_version'=>'3.12.0', 'payment_tbank_fiscal_enabled'=>true,
+    'tbank_controller_version'=>'3.15.3', 'tbank_view_version'=>2, 'payment_tbank_fiscal_enabled'=>true,
     'payment_tbank_environment'=>'test', 'saved_gateway'=>'test',
     'checkout_instruction'=>"первая строка & <условие>\nвторая", 'text_confirm'=>"Купить 🛒 ' \" < & /",
     'url_pay'=>'https://example.invalid/?p=1&x=2', 'csrf_token'=>'token', 'default_selected_card_id'=>5,
@@ -22,7 +22,8 @@ $contexts = [[], [
     'customer_logged'=>true, 'enable_sbp_qr'=>true, 'enable_tpay'=>true,
     'saved_cards'=>[['card_id'=>5,'pan'=>'430000******0001','is_default'=>true]],
     'store_id'=>0, 'stores'=>[['store_id'=>0,'name'=>'Main'],['store_id'=>1,'name'=>'Second']],
-    'transactions'=>[['amount'=>10101,'confirmed_amount'=>10000,'refunded_amount'=>101,'hold_info'=>['is_hold_active'=>1],'status'=>'AUTHORIZED']],
+    'can_manage_documents'=>true, 'receipt_email'=>'buyer@example.invalid',
+    'transactions'=>[['receipt_icons'=>[['id'=>'001-2','title'=>'Чек «Товар»','json'=>'{"url":"https://receipts.ru/test?a=1&b=2"}']], 'amount'=>10101,'confirmed_amount'=>10000,'refunded_amount'=>101,'hold_info'=>['is_hold_active'=>1],'status'=>'AUTHORIZED']],
     'tx_page'=>2, 'tx_total_pages'=>3, 'payment_tbank_tax_class_map'=>[2=>'vat20'],
     'tax_classes'=>[['tax_class_id'=>2,'title'=>'Tax']], 'order_statuses'=>[['order_status_id'=>1,'name'=>'New']],
     'payment_tbank_payment_method'=>'prepayment', 'cert_info'=>['valid'=>true,'needs_auto_refresh'=>true],
@@ -52,7 +53,9 @@ foreach ($iterator as $file) {
                 || substr_count($select[1], '<option ') !== 2))
                 || strpos($reference, 'name="payment_tbank_custom_api_url"') !== false
                 || strpos($reference, 'name="payment_tbank_http_transport"') !== false
-                || strpos($reference, 'name="payment_tbank_bank_currency"') === false
+                || strpos($reference, 'name="payment_tbank_bank_currency"') !== false
+                || strpos($reference, 'Рубли (RUB)') === false
+                || (strpos($reference, 'id="tbank-stale-controller-notice"') === false) !== ($i !== 0)
                 || strpos($reference, 'id="btn-tbank-test-api"') === false
                 || strpos($reference, 'HTTPS-запрос · рекомендуется') === false
                 || strpos($reference, 'CLI-команда (рекомендуется)') !== false) {

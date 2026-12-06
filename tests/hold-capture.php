@@ -12,11 +12,12 @@ require $core . '/system/library/db.php';
 require $core . '/system/library/db/mysqli.php';
 $db = new DB('mysqli', getenv('TBANK_TEST_HOST') ?: 'localhost', getenv('TBANK_TEST_USER') ?: 'root',
     (string)getenv('TBANK_TEST_PASSWORD'), getenv('TBANK_TEST_DATABASE'), (int)(getenv('TBANK_TEST_PORT') ?: 3306));
+$db->query("CREATE TEMPORARY TABLE `" . DB_PREFIX . "tbank_closing_job` (order_id INT PRIMARY KEY, delivery_date DATE)");
 // Only the receipt delivery CAS uses SQL here. The table disappears with this connection.
 $table = DB_PREFIX . 'tbank_transaction';
 $db->query("CREATE TEMPORARY TABLE `$table` (payment_id varchar(64) PRIMARY KEY,
     closing_receipt_state varchar(64) NOT NULL DEFAULT '', closing_receipt_sent tinyint NOT NULL DEFAULT 0,
-    marking_data TEXT, closing_refund_receipt TEXT, date_modified DATETIME)");
+    marking_data TEXT, closing_refund_receipt TEXT, date_modified DATETIME, closing_receipt_ref CHAR(32) NOT NULL DEFAULT '', fiscal_evidence_json MEDIUMTEXT)");
 $db->query("INSERT INTO `$table` SET payment_id = '" . RefundBankFixture::PAYMENT_ID . "'");
 
 function checkHoldRequest(string $method, ?int $expectedAmount, array $result): array
@@ -147,12 +148,12 @@ try {
     verifyRefund(count($closing['Items']) === 1 && $closing['Items'][0]['Name'] === $items[0]['Name'] && $closing['Items'][0]['Amount'] === 55000 && $closing['Items'][0]['PaymentMethod'] === 'full_payment'
         && $closing['Payments']['AdvancePayment'] === 55000 && $closing['Payments']['Electronic'] === 0, 'Closing receipt should settle exactly the confirmed item and amount');
     $read = function () use ($db, $table) {
-        return $db->query("SELECT closing_receipt_sent, closing_receipt_state, closing_refund_receipt FROM `$table`")->row;
+        return $db->query("SELECT closing_receipt_sent, closing_receipt_state, closing_refund_receipt, closing_receipt_ref, fiscal_evidence_json, date_modified FROM `$table`")->row;
     };
     $pending = $read();
     verifyRefund(TbankClosingReceipt::needsReview($pending['closing_receipt_state']), 'Unverified delivery was not saved');
     $fixture->transaction = array_replace($fixture->transaction, $pending);
-    verifyRefund(TbankClosingReceipt::resolve($db, $fixture->transaction, $pending['closing_receipt_state'], 'found'), 'Could not reconcile confirmed fiscal document');
+    verifyRefund(TbankClosingReceipt::resolve($db, $fixture->transaction, TbankClosingReceipt::reviewKey($fixture->transaction), 'found'), 'Could not reconcile confirmed fiscal document');
     $delivered = $read();
     verifyRefund($delivered['closing_receipt_state'] === 'verified' && (int)$delivered['closing_receipt_sent'] === 1, 'Closing receipt result not persisted');
     $fixture->transaction = array_replace($fixture->transaction, $delivered);

@@ -40,9 +40,11 @@ $db->query("CREATE TEMPORARY TABLE `$table` (
     reconcile_attempts INT NOT NULL DEFAULT 0,
     next_reconcile_at DATETIME NULL,
     tbank_order_id VARCHAR(64), terminal_key VARCHAR(64), pay_type CHAR(1), amount INT, fee_amount INT,
-    amount_mode VARCHAR(32), payment_url TEXT, fiscal_receipt_json TEXT, sale_refund_receipt MEDIUMTEXT, confirmed_items_json MEDIUMTEXT,
+    confirmed_amount BIGINT DEFAULT 0, released_amount BIGINT DEFAULT 0, refunded_amount BIGINT DEFAULT 0,
+    amount_mode VARCHAR(32), payment_url TEXT, fiscal_receipt_json TEXT, sale_refund_receipt MEDIUMTEXT, confirmed_items_json MEDIUMTEXT, pricing_json TEXT,
     checkout_fingerprint VARCHAR(64), checkout_expires_at INT, date_added DATETIME, date_modified DATETIME NULL
 )");
+$db->query("CREATE TEMPORARY TABLE `" . DB_PREFIX . "tbank_init` (order_id INT PRIMARY KEY)");
 $config = new Config();
 $schema = (new ReflectionClass(ModelExtensionPaymentTbank::class))->getConstant('DB_SCHEMA_VERSION');
 $config->set('payment_tbank_db_version', $schema);
@@ -120,6 +122,20 @@ try {
     $db->query("DROP TABLE `$cardTable`");
 }
 
+$orderTable = DB_PREFIX . 'order';
+$db->query("CREATE TEMPORARY TABLE `$orderTable` (order_id INT PRIMARY KEY, store_id INT)");
+$db->query("INSERT INTO `$orderTable` VALUES (31,0), (32,0), (33,1), (34,0), (35,0)");
+$db->query("INSERT INTO `$table` (order_id,payment_id,payment_channel,status,reconcile_required,order_sync_progress,date_added,date_modified)
+    VALUES (31,'3101','saved_card','AUTH_FAIL',0,'',DATE_SUB(NOW(), INTERVAL 180 DAY),NOW()),
+        (32,'3201','card','DEADLINE_EXPIRED',1,'',DATE_SUB(NOW(), INTERVAL 180 DAY),NOW()),
+        (33,'3301','card','AUTHORIZING',0,'',DATE_SUB(NOW(), INTERVAL 180 DAY),NOW()),
+        (34,'3401','card','CONFIRMED',0,'',DATE_SUB(NOW(), INTERVAL 180 DAY),NOW()),
+        (35,'3501','card','CONFIRMED',0,'{plan}',DATE_SUB(NOW(), INTERVAL 180 DAY),NOW())");
+$pending = array_column($model->getPendingTransactions(30, 7, '', 0), 'payment_id');
+verify(in_array('3101', $pending, true) && in_array('3201', $pending, true) && in_array('3501', $pending, true)
+    && !in_array('3301', $pending, true) && !in_array('3401', $pending, true),
+    'Old unresolved payments stay in the store queue and settled history stays outside');
+
 require_once dirname(__DIR__) . '/upload/catalog/controller/extension/payment/tbank.php';
 $registry->set('model_extension_payment_tbank', $model);
 $registry->set('load', new class { public function model(string $route): void {} });
@@ -151,10 +167,28 @@ foreach ([
         'Checkout displays the recorded ' . $status . ' result with reconciliation flag ' . $reconcile);
 }
 
+$session = $registry->get('session');
+$request = $registry->get('request');
+$session->data['tbank_repay_orders'] = [10 => time() + 60, 44 => time() - 10];
+$session->data['tbank_repay_order_id'] = 10;
+$model->updateTransaction('1002', ['status' => 'CONFIRMED']);
+foreach ([
+    [10, '1002', 'CONFIRMED'],
+    [10, '2001', 'NOT_FOUND'],
+    [44, '4400', 'UNKNOWN'],
+    [20, '2001', 'UNKNOWN'],
+] as [$tabOrder, $pid, $expected]) {
+    $request->get = ['repay' => 1, 'order_id' => $tabOrder, 'payment_id' => $pid];
+    $checkout->checkStatus();
+    verify(($response->body['status'] ?? '') === $expected && $session->data['order_id'] === 20,
+        'Payment link poll stays in the scope of its tab (' . $tabOrder . ', ' . $pid . ')');
+}
+
 $config->set('payment_tbank_pay_type', 'T');
 $config->set('payment_tbank_auto_confirm_mode', 'auto_on_status');
 $config->set('payment_tbank_auto_confirm_status_id', 7);
 $config->set('payment_tbank_terminal_key', 'fixtureDEMO');
+$config->set('payment_tbank_secret_key', 'fixture');
 require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
 require_once DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
 $event = new class {

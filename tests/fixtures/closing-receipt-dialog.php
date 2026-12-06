@@ -12,6 +12,7 @@ if ($argv[1] === 'settings') {
     $settings = [
         'payment_tbank_fiscal_enabled'=>true, 'payment_tbank_ffd_version'=>'1.2',
         'payment_tbank_send_basket_items'=>true, 'payment_tbank_marking_enabled'=>true,
+        'mark_issues'=>['Проверьте реквизиты кассы.'],
         'mark_cfg'=>['provider'=>'atol','mode'=>'scan','attribute'=>0],
         'mark_columns'=>['erp_marked'], 'mark_attributes'=>[['attribute_id'=>2,'name'=>'Маркировка']],
         'mark_categories'=>[['category_id'=>3,'name'=>'Обувь']], 'mark_search_url'=>'/product-search',
@@ -21,13 +22,29 @@ if ($argv[1] === 'settings') {
         $settings['mark_providers'][] = ['id'=>$id,'name'=>$name,'supported'=>isset(TbankMarkingProviders::ADAPTERS[$id])];
     }
 }
+$receiptIcons = [];
+if ($order && ($argv[2] ?? '') === 'documents') {
+    echo '<h1>Заказ №1</h1><h2>Т-Банк</h2>';
+    require_once $upload . 'system/library/tbank/TbankFiscalDocuments.php';
+    foreach (['23'=>'prepayment', '24'=>'closing', '25'=>''] as $fd=>$kind) {
+        $doc = ['fn'=>'0000000000000001', 'fd'=>(string)$fd, 'fp'=>'0017', 'kind'=>$kind, 'amount'=>'73000',
+            'date'=>'2026-03-15T12:15:00+03:00', 'operation'=>'sell', 'ofd'=>'ОФД'];
+        if ($kind !== '') $doc['url'] = 'https://receipts.ru/fixture' . $fd;
+        $view = TbankFiscalDocuments::view($doc);
+        $receiptIcons[] = ['id'=>$doc['fn'] . '-' . $fd, 'title'=>$view['title'], 'json'=>json_encode($view)];
+    }
+}
 echo $engine->render($order ? 'tbank_order_tab.twig' : 'tbank.twig', $settings + [
     'admin_help_js' => file_get_contents($upload . 'system/library/tbank/admin-help.js'),
+    'payment_state_css' => file_get_contents($upload . 'system/library/tbank/payment-state.css'),
     'admin_help_css' => file_get_contents($upload . 'system/library/tbank/admin-help.css'),
     'marking_help_json' => file_get_contents($upload . 'system/library/tbank/marking-help.json'),
+    'tbank_view_version' => 2,
     'order_id' => 1, 'order_status_id' => 2, 'is_order_paid' => true,
     'transactions' => [['order_id' => 1, 'payment_id' => '42', 'status' => 'CONFIRMED', 'needs_closing' => true,
-        'amount' => 104000, 'confirmed_amount' => 104000, 'remaining_kop' => 104000]],
+        'receipt_icons'=>$receiptIcons, 'amount' => 104000, 'confirmed_amount' => 104000, 'remaining_kop' => 104000]],
+    'receipt_documents_js'=>file_get_contents($upload . 'system/library/tbank/receipt-documents.js'),
+    'can_manage_documents'=>true, 'receipt_email'=>'buyer@example.invalid', 'url_receipt_document'=>'/document',
     'url_tx_items' => '/items', 'url_tx_action' => '/action', 'url_order_panel' => '/panel', 'url_tx_list' => '/list',
     'mark_check_js' => file_get_contents($upload . 'system/library/tbank/marking-check.js'),
     'closing_receipt_result_js' => file_get_contents($upload . 'system/library/tbank/closing-receipt-result.js'),

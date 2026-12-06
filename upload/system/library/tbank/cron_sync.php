@@ -115,10 +115,11 @@ if (!$db->set_charset('utf8mb4')) {
 
 // Load payment_tbank settings and OpenCart core stock status sets for selected store_id (falling back to store_id = 0)
 $paymentByStore = [];
+$previousByStore = [];
 $storeCoreCfg   = [];
 $resSettings = $db->query(
     "SELECT `store_id`, `code`, `key`, `value`, `serialized` FROM `" . $db->real_escape_string($prefix) . "setting` " .
-    "WHERE (`code` = 'payment_tbank' OR (`code` = 'config' AND `key` IN ('config_processing_status', 'config_complete_status', 'config_affiliate_auto'))) " .
+    "WHERE (`code` IN ('payment_tbank','payment_tbank_history') OR (`code` = 'config' AND `key` IN ('config_processing_status', 'config_complete_status', 'config_affiliate_auto', 'config_email'))) " .
     "AND `store_id` IN (0, " . (int)$storeId . ") ORDER BY `store_id` ASC"
 );
 if ($resSettings instanceof mysqli_result) {
@@ -129,6 +130,8 @@ if ($resSettings instanceof mysqli_result) {
         $decoded = !empty($row['serialized']) ? json_decode($v, true) : $v;
         if ($c === 'payment_tbank') {
             $paymentByStore[(int)$row['store_id']][$k] = $decoded;
+        } elseif ($c === 'payment_tbank_history') {
+            $previousByStore[(int)$row['store_id']][$k] = $decoded;
         } else {
             $storeCoreCfg[$k] = $decoded;
         }
@@ -208,32 +211,34 @@ if ($sslMode === 'mincifry_bundle') {
 
 $terminalKey = trim((string)($settings['payment_tbank_terminal_key'] ?? ''));
 $secretKey   = trim((string)($settings['payment_tbank_secret_key'] ?? ''));
-if ($terminalKey === '' || $secretKey === '') {
-    $db->close();
-    if ($lockFp !== false) {
-        @flock($lockFp, LOCK_UN);
-        @fclose($lockFp);
-    }
-    echo json_encode([
-        'ok'      => true,
-        'mode'    => 'cli',
-        'checked' => 0,
-        'updated' => 0,
-        'notice'  => 'TerminalKey or Secret is not configured yet.',
-    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
-    exit(0);
+$apiByTerminal = [];
+if ($terminalKey !== '' && $secretKey !== '') {
+    $apiByTerminal[$terminalKey] = new TbankApi([
+        'terminal_key' => $terminalKey, 'secret_key' => $secretKey,
+        'environment' => (string)($settings['payment_tbank_environment'] ?? 'production_tinkoff'),
+        'custom_api_url' => (string)($settings['payment_tbank_custom_api_url'] ?? ''),
+        'ssl_mode' => $sslMode, 'custom_pem_path' => (string)($settings['payment_tbank_custom_pem_path'] ?? ''),
+        'logging_enabled' => $loggingEnabled, 'mask_sensitive' => $maskSensitive,
+    ], $logCallback);
 }
 
-$api = new TbankApi([
-    'terminal_key'    => $terminalKey,
-    'secret_key'      => $secretKey,
-    'environment'     => (string)($settings['payment_tbank_environment'] ?? 'production_tinkoff'),
-    'custom_api_url'  => (string)($settings['payment_tbank_custom_api_url'] ?? ''),
-    'ssl_mode'        => $sslMode,
-    'custom_pem_path' => (string)($settings['payment_tbank_custom_pem_path'] ?? ''),
-    'logging_enabled' => $loggingEnabled,
-    'mask_sensitive'  => !isset($settings['payment_tbank_mask_sensitive']) || !empty($settings['payment_tbank_mask_sensitive']),
-], $logCallback);
+$gatewayForTerminal = static function (string $rowTerminal) use (&$apiByTerminal, $previousByStore,
+    $storeId, $loggingEnabled, $maskSensitive, $logCallback) {
+    if (!array_key_exists($rowTerminal, $apiByTerminal)) {
+        try {
+            $options = TbankStoreSettings::archivedOptions($previousByStore[$storeId] ?? [], $storeId, $rowTerminal);
+            if (!$options && $storeId > 0) {
+                $options = TbankStoreSettings::archivedOptions($previousByStore[0] ?? [], 0, $rowTerminal);
+            }
+            $apiByTerminal[$rowTerminal] = $options ? new TbankApi($options + [
+                'logging_enabled' => $loggingEnabled, 'mask_sensitive' => $maskSensitive,
+            ], $logCallback) : null;
+        } catch (\RuntimeException $error) {
+            $apiByTerminal[$rowTerminal] = null;
+        }
+    }
+    return $apiByTerminal[$rowTerminal];
+};
 
 $mapOrderStatus = static function (string $status) use ($settings): int {
     return TbankApi::resolveOrderStatusIdForBankStatus($status, $settings);
@@ -268,6 +273,53 @@ $hasProgressCol   = isset($txTableCols['order_sync_progress']);
 $hasBackoffCols   = isset($txTableCols['reconcile_attempts']) && isset($txTableCols['next_reconcile_at']);
 $hasAmountModeCol = isset($txTableCols['amount_mode']);
 
+require_once __DIR__ . '/TbankCliDb.php';
+require_once __DIR__ . '/TbankOperations.php';
+require_once __DIR__ . '/TbankInitRecovery.php';
+require_once __DIR__ . '/TbankTransactionWriter.php';
+require_once __DIR__ . '/TbankClosingWorker.php';
+
+$operationsDb = new TbankCliDb($db);
+TbankOperations::install($operationsDb);
+$operations = new TbankOperations($operationsDb);
+$writer = new TbankTransactionWriter($operationsDb, $logCallback);
+foreach ($operations->dueInits($storeId) as $due) {
+    $orderId = (int)$due['order_id'];
+    $lock = 'tbank_pay_' . $orderId;
+    $locked = $operationsDb->query("SELECT GET_LOCK('" . $lock . "', 0) AS lck")->row;
+    if (empty($locked['lck'])) {
+        continue;
+    }
+    try {
+        $intent = $operations->pendingInit($orderId);
+        if (!$intent || $intent !== $due) {
+            continue;
+        }
+        $operations->postponeInit($intent);
+        $snapshot = TbankInitRecovery::snapshot($intent);
+        if (!$snapshot) {
+            continue;
+        }
+        $api = $gatewayForTerminal($snapshot['terminal_key']);
+        if (!$api) {
+            continue;
+        }
+        $resolved = TbankInitRecovery::lookup($api, $intent, $snapshot);
+        if ($resolved['state'] === 'absent') {
+            $operations->finishInit($intent);
+        } elseif ($resolved['state'] === 'found') {
+            $writer->createTransaction(TbankInitRecovery::transaction($resolved, $snapshot));
+            if (TbankInitRecovery::canResume($resolved, $snapshot)) {
+                $operations->finishInit($intent);
+            }
+        }
+    } catch (\Throwable $error) {
+        $logCallback('WARNING', 'INIT_RECOVERY_FAILED', [], $orderId);
+    } finally {
+        $operationsDb->query("SELECT RELEASE_LOCK('" . $lock . "')");
+    }
+}
+
 $trackedOrderStatuses = TbankApi::RESOLVED_CHARGE_STATUSES;
 
 // Multi-store safe Fair 4-Bucket Queue (fresh buyer payments, active/unsynced, secondary partials, due reconcile_required with backoff)
@@ -279,13 +331,18 @@ $selectSyncCols = ($hasOrderSyncCols ? ", t.`order_sync_status`, t.`order_sync_c
     . ($hasAmountModeCol ? ", t.`amount_mode`" : "");
 
 $escPrefix = $db->real_escape_string($prefix);
-$escTerm   = $db->real_escape_string($terminalKey);
-$baseSql   = "SELECT t.`transaction_id`, t.`order_id`, t.`payment_id`, t.`pay_type`, t.`amount`, t.`confirmed_amount`, t.`released_amount`, t.`refunded_amount`, t.`status`" . $selectSyncCols . " " .
+$baseSql   = "SELECT t.`transaction_id`, t.`order_id`, t.`payment_id`, t.`terminal_key`, t.`pay_type`, t.`amount`, t.`confirmed_amount`, t.`released_amount`, t.`refunded_amount`, t.`status`" . $selectSyncCols . " " .
     "FROM `" . $escPrefix . "tbank_transaction` t " .
     "INNER JOIN `" . $escPrefix . "order` o ON o.`order_id` = t.`order_id` " .
     "WHERE o.`store_id` = '" . (int)$storeId . "' " .
-    "AND t.`terminal_key` = '" . $escTerm . "' " .
-    "AND t.`date_added` >= DATE_SUB(NOW(), INTERVAL " . (int)$lookbackDays . " DAY) ";
+    "AND (t.`date_added` >= DATE_SUB(NOW(), INTERVAL " . (int)$lookbackDays . " DAY)"
+    . " OR t.`status` IN ('NEW','FORM_SHOWED','AUTHORIZING','CONFIRMING','3DS_CHECKING','3DS_CHECKED','REVERSING','REFUNDING','AUTHORIZED','PARTIAL_REVERSED')"
+    . ($hasProgressCol ? " OR COALESCE(t.`order_sync_progress`, '') <> ''" : "")
+    . ($hasReconcileCol ? " OR t.`reconcile_required` = 1" : "")
+    . (isset($txTableCols['payment_channel'])
+        ? " OR (t.`payment_channel` = 'saved_card' AND t.`status` NOT IN ('" . implode("','", $trackedOrderStatuses) . "'))"
+        : "")
+    . ") ";
 
 $unsyncedCond = "";
 if ($hasOrderSyncCols) {
@@ -445,7 +502,9 @@ foreach ($pending as $tx) {
     $isReconcileQ = $hasReconcileCol && !empty($tx['reconcile_required']);
     $prevAttempts = $hasBackoffCols ? (int)($tx['reconcile_attempts'] ?? 0) : 0;
 
-    $state = $api->getState($paymentId);
+    $rowTerminal = (string)$tx['terminal_key'];
+    $api = $gatewayForTerminal($rowTerminal);
+    $state = $api ? $api->getState($paymentId) : [];
     if (empty($state['Success']) || empty($state['Status'])) {
         $errors++;
         if ($isReconcileQ) {
@@ -843,6 +902,18 @@ foreach ($pending as $tx) {
                 $resRel->free();
             }
         }
+    }
+}
+
+$settings['payment_tbank_fallback_email'] = !empty($settings['payment_tbank_fallback_email'])
+    ? $settings['payment_tbank_fallback_email'] : ($storeCoreCfg['config_email'] ?? '');
+$closingWorker = new TbankClosingWorker($operationsDb);
+foreach ($operations->dueClosings($storeId) as $job) {
+    try {
+        $closingWorker->run($job, $settings, $gatewayForTerminal, $logCallback);
+    } catch (\Throwable $error) {
+        $operations->postponeClosing($job);
+        $logCallback('WARNING', 'CLOSING_JOB_WAITING', [], (int)$job['order_id']);
     }
 }
 

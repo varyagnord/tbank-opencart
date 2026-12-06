@@ -13,7 +13,7 @@ final class TbankPaymentState
         if ($status === 'CONFIRMED' && (int)($tx['refunded_amount'] ?? 0) > 0) {
             return ['attention', 'Сверить сумму возврата'];
         }
-        if (!empty($tx['closing_review'])) {
+        if (!empty($tx['closing_review']) && !in_array($tx['closing_receipt_state'] ?? '', ['accepted', 'accepted_review'], true)) {
             return ['attention', $status === 'CONFIRMED' ? 'Оплачено · сверить чек в кассе' : 'Сверить чек в кассе'];
         }
 
@@ -38,6 +38,11 @@ final class TbankPaymentState
         if ($status === 'CONFIRMED' || $status === 'PARTIAL_REFUNDED') {
             $sent = !empty($tx['closing_receipt_sent']);
             $state = (string)($tx['closing_receipt_state'] ?? '');
+            if (in_array($state, ['accepted', 'accepted_review'], true)) {
+                return $state === 'accepted'
+                    ? ['pending', 'Чек принят · ждёт подтверждения']
+                    : ['attention', 'Ошибка фискализации · нужна сверка'];
+            }
             if (!$sent && $state === 'cashbox_missing') {
                 return ['attention', $status === 'CONFIRMED' ? 'Оплачено · проверить подключение кассы' : 'Частичный возврат · проверить подключение кассы'];
             }

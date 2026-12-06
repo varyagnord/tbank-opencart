@@ -7,6 +7,7 @@ $upload = getenv('TBANK_TEST_UPLOAD') ?: dirname(__DIR__) . '/upload';
 define('VERSION', getenv('TBANK_TEST_OC_VERSION') ?: '3.0.3.8');
 define('DIR_SYSTEM', $upload . '/system/');
 define('DB_PREFIX', 'qa_');
+define('TBANK_MARKING_KEY', 'local-fiscal-fixture-key');
 require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
 
 class Controller {
@@ -24,6 +25,10 @@ class FiscalFixtureModel {
         $this->logs[] = [$level, $method, $context, $order, $payment];
     }
     public function model($route) {}
+    public function ensureClosingReceiptColumn() { return true; }
+    public function acquireAdvisoryLock($key, $wait) { return true; }
+    public function releaseAdvisoryLock($key) {}
+
     // The test fails immediately on any call that would change order, payment or stock.
 }
 
@@ -74,7 +79,7 @@ $handler->model_extension_tbank_payment_tbank = $model;
 $handler->request = (object)['server' => ['REQUEST_METHOD' => 'POST']];
 $handler->response = new FiscalFixtureResponse();
 $handler->config = new FiscalFixtureConfig();
-$handler->db = new stdClass();
+$handler->db = new FiscalFixtureDb();
 
 $tx = ['payment_id' => '90000000001', 'order_id' => 42, 'terminal_key' => 'DEMO-FIXTURE',
     'tbank_order_id' => '42_1700000000', 'amount' => 100000, 'amount_mode' => 'order',
@@ -99,7 +104,7 @@ $run = function ($payload, $local, $code, $body, $method) use ($handler, $model)
     $handler->webhook();
     expectFiscal(http_response_code(), $code, 'HTTP status');
     expectFiscal($handler->response->body, $body, 'Response');
-    expectFiscal($model->tx, $local, 'Payment unchanged');
+    expectFiscal($model->tx, $local, 'Financial fields unchanged');
     expectFiscal(count($model->logs), 1, 'Only the intended event was logged');
     expectFiscal($model->logs[0][1], $method, 'Event');
     return $model->logs[0];
@@ -108,15 +113,21 @@ $details = ['Success' => true, 'ErrorCode' => '0', 'FnNumber' => '72814405012551
     'FiscalDocumentNumber' => '24', 'FiscalDocumentAttribute' => '3891234567'];
 $good = ['INFO', 'WEBHOOK_RECEIPT', $details, 42, '90000000001'];
 expectFiscal($run($event, $tx, 200, 'OK', 'WEBHOOK_RECEIPT'), $good, 'Only signed fiscal evidence was retained');
+$storedDocuments = $handler->db->fiscalDocuments;
+$document = $storedDocuments['7281440501255111-24'];
+expectFiscal([$document['fn'], $document['fp'], $document['url'], $document['date'], $document['amount']],
+    ['7281440501255111','3891234567',$event['Url'],$event['ReceiptDatetime'],'100000'], 'Webhook archived signed document fields');
+expectFiscal(isset($document['kind']) || isset($document['Receipt']), false, 'Unsigned details never enter document archive');
 $altered = $event;
 $altered['Receipt'] = ['Email' => 'changed@example.invalid'];
 expectFiscal($run($altered, $tx, 200, 'OK', 'WEBHOOK_RECEIPT'), $good, 'Unsigned nested receipt is ignored on redelivery');
 $altered = $event;
 $altered['FiscalDocumentNumber']++;
 $run($altered, $tx, 403, 'INVALID_TOKEN', 'WEBHOOK_INVALID_TOKEN');
+expectFiscal($handler->db->fiscalDocuments, $storedDocuments, 'Forged and nested changes did not affect the document');
 $run($event, null, 503, 'PAYMENT_NOT_READY', 'WEBHOOK_RECEIPT_AWAITING_PAYMENT');
 $run($event, array_replace($tx, ['amount_mode' => 'unverified_webhook']), 503, 'PAYMENT_NOT_READY', 'WEBHOOK_RECEIPT_AWAITING_PAYMENT');
-$run($event, array_replace($tx, ['terminal_key' => 'ANOTHER']), 403, 'RECEIPT_IDENTITY_MISMATCH', 'WEBHOOK_RECEIPT_IDENTITY_MISMATCH');
+$run($event, array_replace($tx, ['terminal_key' => 'ANOTHER']), 403, 'TERMINAL_MISMATCH', 'WEBHOOK_TERMINAL_MISMATCH');
 $run($event, array_replace($tx, ['tbank_order_id' => '42_different']), 403, 'RECEIPT_IDENTITY_MISMATCH', 'WEBHOOK_RECEIPT_IDENTITY_MISMATCH');
 $run($event, array_replace($tx, ['payment_id' => '90000000002']), 403, 'RECEIPT_IDENTITY_MISMATCH', 'WEBHOOK_RECEIPT_IDENTITY_MISMATCH');
 $failure = array_replace($event, ['Success' => false, 'ErrorCode' => '9999', 'FnNumber' => [],
@@ -126,12 +137,35 @@ $failure['Token'] = $api->generateToken($failure);
 expectFiscal($run($failure, $tx, 200, 'OK', 'WEBHOOK_RECEIPT'),
     ['WARNING', 'WEBHOOK_RECEIPT', ['Success' => false, 'ErrorCode' => '9999'], 42, '90000000001'],
     'Failure without OrderId is recorded without invalid fiscal fields');
+$handler->config->values['payment_tbank_terminal_key'] = 'CURRENT-FIXTURE';
+$handler->config->values['payment_tbank_secret_key'] = 'current-fixture-password';
+$historyGroup = TbankStoreSettings::HISTORY_GROUP;
+$historyKey = $historyGroup . '_' . substr(hash('sha256', 'DEMO-FIXTURE'), 0, 40);
+require_once DIR_SYSTEM . 'library/tbank/TbankMarkingCredentials.php';
+$handler->db->history[] = ['key' => $historyKey, 'serialized' => 0, 'value' => TbankMarkingCredentials::seal(
+    json_encode(['terminal_key' => 'DEMO-FIXTURE', 'secret_key' => 'fixture-password', 'ssl_mode' => 'system']), 0, $historyGroup)];
+$run($event, $tx, 200, 'OK', 'WEBHOOK_RECEIPT');
+expectFiscal(array_values($handler->db->fiscalEvidence), [$details], 'Authenticated delivery from the former terminal was retained');
+$forged = $event;
+$forged['TerminalKey'] = 'CURRENT-FIXTURE';
+$run($forged, $tx, 403, 'TERMINAL_MISMATCH', 'WEBHOOK_TERMINAL_MISMATCH');
+$handler->config->values['payment_tbank_terminal_key'] = 'DEMO-FIXTURE';
+$handler->config->values['payment_tbank_secret_key'] = 'fixture-password';
 // Exercise the real model's storage path with both masking settings. A normal PAN scrubber
 // would redact a valid 16-digit FN here and make the document impossible to look up.
 class FiscalFixtureDb {
-    public $lastPayload;
+    public $lastPayload, $fiscalEvidence, $fiscalDocuments, $history = [];
     public function escape($value) { return addslashes($value); }
     public function query($sql) {
+        if (strpos($sql, TbankStoreSettings::HISTORY_GROUP) !== false) {
+            return (object)['rows' => $this->history];
+        }
+        if (preg_match("/.fiscal_documents_json. = '([^']*)'/", $sql, $docs)) {
+            $this->fiscalDocuments = json_decode(stripslashes($docs[1]), true);
+        }
+        if (preg_match("/`fiscal_evidence_json` = '([^']*)'/", $sql, $evidence)) {
+            $this->fiscalEvidence = json_decode(stripslashes($evidence[1]), true);
+        }
         if (preg_match("/`payload` = '([^']*)'/", $sql, $match)) {
             $this->lastPayload = json_decode(stripslashes($match[1]), true);
         }

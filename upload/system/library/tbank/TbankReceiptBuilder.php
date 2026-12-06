@@ -12,6 +12,8 @@
 
 class TbankReceiptBuilder
 {
+    const ITEMS_LIMIT_MESSAGE = 'Т-Банк принимает не более 100 строк в одном чеке.';
+    const MAX_ITEMS = 100;
     const CAPTURE_REVIEW_MESSAGE = 'Состав чека списания требует проверки. Сверьте сформированный документ в кассе с фактической продажей и при необходимости оформите исправление и зачёт через кассу.';
     const PARTIAL_REFUND_CLOSING_MESSAGE = 'После частичного возврата Т-Банк не принимает закрывающий чек через API. При передаче товара сверьте чеки и оформите зачёт оставшейся предоплаты через кассу.';
 
@@ -80,7 +82,7 @@ class TbankReceiptBuilder
     }
 
     /** Store only the fiscal lines required for settlement. NULL in the DB means the source is unknown. */
-    public static function snapshotForClosing(?array $receipt, bool $partialPrepayment, ?array $markRules = null): string
+    public static function snapshotForClosing(?array $receipt, bool $partialPrepayment, ?array $markRules = null, array $markGtins = [], bool $gtinRequired = false): string
     {
         if (!self::containsPrepayment($receipt['Items'] ?? [])) {
             return '';
@@ -93,6 +95,8 @@ class TbankReceiptBuilder
         ];
         if ($markRules !== null) {
             $snapshot['marking_rules'] = $markRules;
+            $snapshot['marking_gtins'] = $markGtins;
+            $snapshot['marking_gtin_required'] = $gtinRequired;
         }
         $json = json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
@@ -137,7 +141,8 @@ class TbankReceiptBuilder
         }
         $init = json_decode((string)($tx['fiscal_receipt_json'] ?? ''), true);
         $partial = isset($init['partial_prepayment']) ? $init['partial_prepayment'] : in_array($tx['amount_mode'] ?? '', ['percent', 'fixed'], true);
-        return self::snapshotForClosing($receipt, $partial, $init['marking_rules'] ?? null);
+        return self::snapshotForClosing($receipt, $partial, $init['marking_rules'] ?? null,
+            $init['marking_gtins'] ?? [], !empty($init['marking_gtin_required']));
     }
 
     public static function closingSource(array $tx, string $terminal): array
@@ -154,7 +159,7 @@ class TbankReceiptBuilder
         if ($terminal === '' || !hash_equals((string)($tx['terminal_key'] ?? ''), $terminal)) {
             throw new \RuntimeException('Терминал в настройках магазина отличается от терминала платежа. Проверьте терминал исходного платежа.');
         }
-        if (!empty($tx['reconcile_required']) || !empty($tx['admin_refunded_pending']) || ($tx['amount_mode'] ?? '') === 'unverified_webhook') {
+        if (!empty($tx['reconcile_required']) || !empty($tx['admin_refunded_pending']) || !empty($tx['order_sync_progress']) || ($tx['amount_mode'] ?? '') === 'unverified_webhook') {
             throw new \RuntimeException('Сначала сверьте платёж с Т-Банком и завершите сверку заказа.');
         }
         if (($tx['fiscal_receipt_json'] ?? null) === '') {
@@ -177,12 +182,12 @@ class TbankReceiptBuilder
     }
 
     /** Use the fiscal details actually sent at Init/Confirm, even if the order or store settings changed. */
-    public function buildClosingFromSource(array $source, array $orderInfo, int $amount): array
+    public function buildClosingFromSource(array $source, array $orderInfo, int $amount, ?string $deliveryDate = null): array
     {
         $items = $source['Items'];
         foreach ($items as &$item) {
             $item['PaymentMethod'] = 'full_payment';
-            $item['Tax'] = self::toDirectVat($item['Tax']);
+            $item['Tax'] = self::normalizeCurrentVat($item['Tax'], 'full_payment', $deliveryDate);
         }
         unset($item);
         $receipt = $this->receiptWithContacts($source['FfdVersion'], $source['Taxation'], $items, $orderInfo);
@@ -213,12 +218,12 @@ class TbankReceiptBuilder
      * represent one order line split across two unit prices to allocate the final kopek.
      */
     public function buildCapturedReceipt(array $order, array $original, array $selected, ?array $source,
-        array $marking = [], bool $closing = false): array
+        array $marking = [], bool $closing = false, ?string $deliveryDate = null): array
     {
         $qtyMap = array_column($selected['items'], 'quantity', 'order_product_id');
         if ($source === null) {
             $built = $this->buildFromBreakdown($order, $selected, $qtyMap, !empty($selected['shipping']['available']),
-                $closing ? 'full_payment' : null, $closing, $marking, !empty($selected['fee']['available']));
+                $closing ? 'full_payment' : null, $closing, $marking, !empty($selected['fee']['available']), null, $deliveryDate);
             if (empty($built['receipt'])) {
                 throw new \RuntimeException('Не удалось сформировать чек по выбранным позициям.');
             }
@@ -282,7 +287,7 @@ class TbankReceiptBuilder
             $line['Price'] = max(1, (int)round($line['Amount'] / $line['Quantity']));
             if ($closing) {
                 $line['PaymentMethod'] = 'full_payment';
-                $line['Tax'] = self::toDirectVat($line['Tax']);
+                $line['Tax'] = self::normalizeCurrentVat($line['Tax'], 'full_payment', $deliveryDate);
             }
             if (isset($marking[$id])) {
                 if ($source['FfdVersion'] !== '1.2' || isset($line['MarkCode'])) {
@@ -300,6 +305,38 @@ class TbankReceiptBuilder
         }
         return $this->finishSelectedReceipt($output, array_sum(array_column($output, 'Amount')), null,
             $source['FfdVersion'], $source['Taxation'], $order, $closing)['receipt'];
+    }
+
+    /** Preview the final itemized layout without asking the shopper for real marks. */
+    public function previewClosingRows(array $order, array $original, array $source, array $rules): int
+    {
+        $marking = [];
+        $count = 0;
+        foreach ($original['items'] as $row) {
+            $id = (int)$row['order_product_id'];
+            if (!empty($row['is_voucher']) || ($rules[$id] ?? '') !== 'required') {
+                continue;
+            }
+
+            $quantity = (float)$row['quantity'];
+            $units = (int)ceil($quantity);
+            $count += $units;
+            if ($count > self::MAX_ITEMS) {
+                throw new \RuntimeException(self::ITEMS_LIMIT_MESSAGE);
+            }
+            if ($quantity > 1 && $quantity !== floor($quantity)) {
+                throw new \RuntimeException('Дробную маркированную позицию свыше упаковки нужно разбить на целые упаковки и остаток.');
+            }
+            $marking[$id] = ['codes' => array_fill(0, $units, 'PREVIEW-CODE')];
+            if ($quantity < 1) {
+                $marking[$id]['numerator'] = 1;
+                $marking[$id]['denominator'] = 2;
+            }
+        }
+
+        // Use the same receipt builder, including rounding and separate delivery lines.
+        $preview = $this->buildCapturedReceipt($order, $original, $original, $source, $marking, true);
+        return count($preview['Items']);
     }
 
     public static function isValidVat(string $vat): bool
@@ -331,6 +368,16 @@ class TbankReceiptBuilder
             : self::toDirectVat($clean);
     }
 
+    /** A new payment or a new transfer is a separate fiscal event from the original sale. */
+    public static function normalizeCurrentVat(string $vat, string $method, ?string $date = null): string
+    {
+        $effective = $date ?? date('Y-m-d');
+        if ($effective >= '2026-01-01' && in_array($vat, ['vat20', 'vat120'], true)) {
+            $vat = 'vat22';
+        }
+        return self::normalizeVatForMethod($vat, $method);
+    }
+
     public function build(
         array $orderInfo,
         array $orderProducts,
@@ -356,8 +403,8 @@ class TbankReceiptBuilder
         $paymentObject = (string)$this->config['payment_object'];
         $vatMode       = (string)($this->config['vat_mode'] ?? 'single');
         $taxClassMap   = is_array($this->config['tax_class_map'] ?? null) ? $this->config['tax_class_map'] : [];
-        $defaultVat    = self::normalizeVatForMethod((string)$this->config['default_vat'], $paymentMethod);
-        $shippingVat   = self::normalizeVatForMethod((string)$this->config['shipping_vat'], $paymentMethod);
+        $defaultVat    = self::normalizeCurrentVat((string)$this->config['default_vat'], $paymentMethod);
+        $shippingVat   = self::normalizeCurrentVat((string)$this->config['shipping_vat'], $paymentMethod);
         $unit          = (string)$this->config['measurement_unit'];
         $sendBasket    = !isset($this->config['send_basket_items']) || !empty($this->config['send_basket_items']);
 
@@ -420,7 +467,7 @@ class TbankReceiptBuilder
                     if ($taxClassId > 0) {
                         $mappedVat = $taxClassMap[$taxClassId] ?? ($taxClassMap[(string)$taxClassId] ?? '');
                         if (is_string($mappedVat) && $mappedVat !== '' && self::isValidVat($mappedVat)) {
-                            $itemVat = self::normalizeVatForMethod($mappedVat, $paymentMethod);
+                            $itemVat = self::normalizeCurrentVat($mappedVat, $paymentMethod);
                         }
                     }
                 }
@@ -630,9 +677,9 @@ class TbankReceiptBuilder
             ];
         }
 
-        if (count($items) > 100) {
+        if (count($items) > self::MAX_ITEMS) {
             return ['valid' => false, 'items_sum' => array_sum(array_column($items, 'Amount')), 'expected' => $expectedKopeks,
-                'items_count' => count($items), 'error' => 'Т-Банк принимает не более 100 строк в одном чеке.'];
+                'items_count' => count($items), 'error' => self::ITEMS_LIMIT_MESSAGE];
         }
         $sum            = 0;
         $minPossibleSum = 0;
@@ -1001,7 +1048,8 @@ class TbankReceiptBuilder
         bool $isClosingReceipt = false,
         array $markingMap = [],
         bool $includeFee = false,
-        ?int $targetTotalKopeks = null
+        ?int $targetTotalKopeks = null,
+        ?string $deliveryDate = null
     ): array {
         $ffdVersion    = in_array((string)$this->config['ffd_version'], ['1.05', '1.2'], true)
             ? (string)$this->config['ffd_version']
@@ -1013,6 +1061,9 @@ class TbankReceiptBuilder
         $unit          = (string)$this->config['measurement_unit'];
 
         $items = [];
+        $resolveVat = static function (string $vat) use ($paymentMethod, $isClosingReceipt, $deliveryDate): string {
+            return $isClosingReceipt ? self::normalizeCurrentVat($vat, $paymentMethod, $deliveryDate) : self::normalizeVatForMethod($vat, $paymentMethod);
+        };
         $totalKopeks = 0;
 
         foreach ($breakdown['items'] as $row) {
@@ -1039,7 +1090,7 @@ class TbankReceiptBuilder
                 'Price'         => $selUnitPrice,
                 'Quantity'      => $selQty,
                 'Amount'        => $selAmount,
-                'Tax'           => self::normalizeVatForMethod((string)$row['vat_base'], $paymentMethod),
+                'Tax'           => $resolveVat((string)$row['vat_base']),
                 'PaymentMethod' => $paymentMethod,
                 'PaymentObject' => $isVoucherRow ? 'payment' : $paymentObject,
             ];
@@ -1067,7 +1118,7 @@ class TbankReceiptBuilder
                 'Price'         => $shipKop,
                 'Quantity'      => 1,
                 'Amount'        => $shipKop,
-                'Tax'           => self::normalizeVatForMethod((string)$breakdown['shipping']['vat_base'], $paymentMethod),
+                'Tax'           => $resolveVat((string)$breakdown['shipping']['vat_base']),
                 'PaymentMethod' => $paymentMethod,
                 'PaymentObject' => 'service',
             ];
@@ -1085,7 +1136,7 @@ class TbankReceiptBuilder
                 'Price'         => $feeKop,
                 'Quantity'      => 1,
                 'Amount'        => $feeKop,
-                'Tax'           => self::normalizeVatForMethod((string)$breakdown['fee']['vat_base'], $paymentMethod),
+                'Tax'           => $resolveVat((string)$breakdown['fee']['vat_base']),
                 'PaymentMethod' => $paymentMethod,
                 'PaymentObject' => 'service',
             ];
@@ -1623,6 +1674,7 @@ class TbankReceiptBuilder
                 'Value'        => $codes[0],
             ];
             if ($markQty !== null) {
+                $single['MeasurementUnit'] = '0';
                 $single['MarkQuantity'] = $markQty;
             }
             return [$single];
@@ -1656,6 +1708,7 @@ class TbankReceiptBuilder
                 'Value'        => $code,
             ];
             if ($markQty !== null) {
+                $splitItem['MeasurementUnit'] = '0';
                 $splitItem['MarkQuantity'] = $markQty;
             }
             $out[] = $splitItem;

@@ -19,7 +19,7 @@ final class TbankClosingReceipt
     }
 
     // Both entry points hold the same payment lock. The conditional write also protects stale requests.
-    private static function transition($db, string $paymentId, string $from, string $to, bool $sent, $marking = null, $refundReceipt = null): bool
+    private static function transition($db, string $paymentId, string $from, string $to, bool $sent, $marking = null, $refundReceipt = null, ?string $reference = null, bool $wasSent = false): bool
     {
         $sets = "`closing_receipt_state` = '" . $db->escape($to) . "', `closing_receipt_sent` = '" . (int)$sent . "', `date_modified` = NOW()";
         if ($marking !== null) {
@@ -28,8 +28,11 @@ final class TbankClosingReceipt
         if ($refundReceipt !== null) {
             $sets .= ", `closing_refund_receipt` = '" . $db->escape($refundReceipt) . "'";
         }
+        if ($reference !== null) {
+            $sets .= ", `closing_receipt_ref` = '" . $db->escape($reference) . "'";
+        }
         $db->query("UPDATE `" . DB_PREFIX . "tbank_transaction` SET " . $sets
-            . " WHERE `payment_id` = '" . $db->escape($paymentId) . "' AND `closing_receipt_sent` = 0"
+            . " WHERE `payment_id` = '" . $db->escape($paymentId) . "' AND `closing_receipt_sent` = " . (int)$wasSent
             . " AND `closing_receipt_state` = '" . $db->escape($from) . "'");
         return $db->countAffected() === 1;
     }
@@ -50,7 +53,7 @@ final class TbankClosingReceipt
         $paymentId = (string)$tx['payment_id'];
         $attempt = 'review:' . bin2hex(random_bytes(16));
         $markingJson = $marking ? json_encode($marking, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '';
-        if ($markingJson === false || !self::transition($db, $paymentId, $state, $attempt, false, $markingJson, TbankReceiptBuilder::refundSnapshot($receipt))) {
+        if ($markingJson === false || !self::transition($db, $paymentId, $state, $attempt, false, $markingJson, TbankReceiptBuilder::refundSnapshot($receipt), substr($attempt, 7))) {
             return ['Success' => false, 'receipt_outcome' => 'stale', 'Message' => 'Состояние чека изменилось. Обновите карточку заказа и проверьте результат.'];
         }
 
@@ -87,13 +90,71 @@ final class TbankClosingReceipt
         return ['Success' => false, 'ErrorCode' => $validResponse && ($response['Success'] ?? null) === false ? $code : '', 'receipt_outcome' => 'review', 'Message' => self::REVIEW_MESSAGE];
     }
 
+    public static function canResolve(array $tx): bool
+    {
+        $state = (string)($tx['closing_receipt_state'] ?? '');
+        return self::needsReview($state) || in_array($state, ['accepted', 'accepted_review'], true);
+    }
+
+    public static function reviewKey(array $tx): string
+    {
+        return hash('sha256', serialize([
+            $tx['payment_id'], $tx['closing_receipt_state'] ?? '', $tx['closing_receipt_ref'] ?? '',
+            $tx['fiscal_evidence_json'] ?? '', !empty($tx['closing_receipt_sent']),
+        ]));
+    }
+
+    /** Notifications identify the payment, but do not identify our closing-receipt attempt. */
+    public static function recordEvidence($db, array $tx, array $details): void
+    {
+        $history = json_decode((string)($tx['fiscal_evidence_json'] ?? ''), true);
+        $history = is_array($history) ? $history : [];
+        $id = hash('sha256', json_encode($details));
+        if (isset($history[$id])) {
+            return;
+        }
+
+        $history[$id] = $details;
+        $failure = ($details['Success'] ?? null) === false
+            || (isset($details['ErrorCode']) && $details['ErrorCode'] !== '0');
+        $state = (string)($tx['closing_receipt_state'] ?? '');
+        $next = $failure && $state === 'accepted' ? 'accepted_review' : $state;
+        $db->query("UPDATE `" . DB_PREFIX . "tbank_transaction` SET `fiscal_evidence_json` = '"
+            . $db->escape(json_encode(array_slice($history, -24, null, true))) . "', `closing_receipt_state` = '"
+            . $db->escape($next) . "' WHERE `payment_id` = '" . $db->escape((string)$tx['payment_id']) . "'");
+    }
+
+    public static function evidenceLabel(array $tx, bool $errorsOnly = false): string
+    {
+        $history = json_decode((string)($tx['fiscal_evidence_json'] ?? ''), true);
+        if (!is_array($history) || !$history) {
+            return '';
+        }
+        $latest = end($history);
+        if (($latest['Success'] ?? null) === false
+            || (isset($latest['ErrorCode']) && $latest['ErrorCode'] !== '0')) {
+            return 'Последнее уведомление о чеках: ошибка' . (isset($latest['ErrorCode']) ? ' ' . $latest['ErrorCode'] : '') . '.';
+        }
+        if (!$errorsOnly && !empty($latest['FiscalDocumentNumber'])) {
+            return 'Последнее уведомление о чеках: ФД ' . $latest['FiscalDocumentNumber']
+                . (!empty($latest['FiscalDocumentAttribute']) ? ', ФП ' . $latest['FiscalDocumentAttribute'] : '') . '.';
+        }
+        return '';
+    }
+
+    public static function pendingVerification(array $tx): bool
+    {
+        return in_array((string)($tx['closing_receipt_state'] ?? ''), ['accepted', 'accepted_review'], true);
+    }
+
     public static function resolve($db, array $tx, string $attempt, string $outcome): bool
     {
-        if (!self::needsReview($attempt) || $attempt !== (string)($tx['closing_receipt_state'] ?? '')
+        if (!self::canResolve($tx) || !hash_equals(self::reviewKey($tx), $attempt)
             || !in_array($outcome, ['found', 'absent'], true)) {
             return false;
         }
         $found = $outcome === 'found';
-        return self::transition($db, (string)$tx['payment_id'], $attempt, $found ? 'verified' : 'manual_retry', $found);
+        return self::transition($db, (string)$tx['payment_id'], (string)$tx['closing_receipt_state'],
+            $found ? 'verified' : 'manual_retry', $found, null, null, null, !empty($tx['closing_receipt_sent']));
     }
 }

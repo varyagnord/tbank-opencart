@@ -2,3 +2,88 @@
 .table > tbody > .tbank-payment-row--negative > td { --bs-table-bg:#fdf2f2; background-color:#fdf2f2; }
 .table > tbody > .tbank-payment-row--complete > td { --bs-table-bg:#f1f8f3; background-color:#f1f8f3; }
 .tbank-payment-id { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+@media (max-width:575px) {
+  .tbank-txm .modal-dialog { margin: 10px auto; }
+  .tbank-txm .modal-header, .tbank-txm .modal-body, .tbank-txm .modal-footer { padding-left: 12px; padding-right: 12px; }
+  .tbank-txm .modal-body { max-height: 60vh; }
+  .tbank-txm .modal-footer { flex-direction: column; align-items: stretch; }
+  .tbank-txm .tbank-txm-footer-actions { width: 100%; margin-left: 0; }
+  .tbank-txm .tbank-txm-footer-actions .btn { min-height: 42px; margin: 0; }
+  .tbank-txm .tbank-txm-footer-actions .tbank-txm-submit { flex: 1 1 0; min-width: 0; white-space: normal; }
+  .tbank-txm .tbank-txm-items { table-layout: fixed; }
+  .tbank-txm .tbank-txm-items th, .tbank-txm .tbank-txm-items td { padding-left: 5px; padding-right: 5px; }
+  .tbank-txm .tbank-txm-prod-name { overflow-wrap: anywhere; }
+  .tbank-txm .tbank-txm-mark-frac-row { flex-wrap: wrap; }
+}
+
+.tbank-fiscal-actions { margin-top: 6px; }
+.tbank-fiscal-actions summary { color: #155e87; cursor: pointer; font-weight: 600; }
+.tbank-fiscal-actions button, .tbank-transaction-status > button { margin: 4px 4px 0 0; white-space: normal; }
+.tbank-transaction-actions > button { margin: 0 4px 4px 0; }
+@media (max-width:767px) {
+  .tbank-transaction-table, .tbank-transaction-table tbody { display: block; width: 100%; }
+  .tbank-transaction-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  .tbank-transaction-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 0 12px; }
+  .tbank-transaction-table tbody tr td { display: block; text-align: left; min-width: 0; white-space: normal !important; overflow-wrap: anywhere; }
+  .tbank-transaction-table td[data-label]::before { content: attr(data-label); display: block; color: #526071; font-size: 11px; }
+  .tbank-transaction-table td.tbank-transaction-status, .tbank-transaction-table td.tbank-transaction-actions,
+  .tbank-transaction-table td[colspan] { grid-column: 1 / -1; }
+  .tbank-transaction-table .tbank-transaction-status { order: -1; }
+  .tbank-transaction-table .btn, .tbank-fiscal-actions summary { min-height: 42px; white-space: normal; }
+  .tbank-fiscal-actions summary { padding-top: 10px; }
+}
+
+.tbank-document-icons, .tbank-document-controls, .tbank-document-links { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:4px 0; }
+.tbank-document-icon { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; padding:0; color:#526478; border:1px solid #d5dee6; background:#fff; border-radius:7px; cursor:pointer; }
+.tbank-document-icon:hover, .tbank-document-icon:focus { color:#184b79; border-color:#5790ba; background:#edf6ff; }
+.tbank-document-icon:focus-visible { outline:2px solid #245e9b; outline-offset:2px; }
+.tbank-document-tooltip { position:fixed; z-index:11000; max-width:calc(100vw - 16px); color:#fff; background:#253649; padding:6px 10px; border-radius:5px; font-size:12px; line-height:1.35; pointer-events:none; }
+#tbank-document-modal .modal-dialog { max-width:408px; margin-left:auto; margin-right:auto; }
+#tbank-document-modal .modal-header {
+  position:relative; display:block; padding:24px 40px 12px; border-bottom:0; text-align:center;
+}
+#tbank-document-modal .modal-header .close {
+  position:absolute; top:4px; right:4px; width:36px; height:36px;
+  background:transparent; color:#46515b; border:0; font-size:24px; opacity:1;
+}
+#tbank-document-modal .tbank-txm-subtitle { display:block; margin:0 0 6px; color:#53616c; }
+#tbank-document-title { font-size:19px; line-height:1.35; }
+#tbank-document-modal .modal-body { padding:0; max-height:calc(100vh - 154px); background:#f4f5f6; }
+.tbank-document-paper { position:relative; padding:0 24px 18px; color:#23272b; background:#fff; }
+.tbank-document-paper::after {
+  content:""; position:absolute; top:100%; left:0; right:0; height:5px;
+  background:linear-gradient(135deg,#fff 25%,transparent 25%) -5px 0 / 10px 10px repeat-x,
+             linear-gradient(225deg,#fff 25%,transparent 25%) -5px 0 / 10px 10px repeat-x;
+}
+.tbank-document-fields {
+  margin:0; padding:12px 0 0; border-top:1px dashed #b5bbc0;
+  font:13px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric:tabular-nums;
+}
+.tbank-document-fields > div {
+  display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:10px; align-items:baseline; padding:3px 0;
+}
+.tbank-document-fields dt, .tbank-document-fields dd { margin:0; overflow-wrap:anywhere; }
+.tbank-document-fields dt { color:#48535b; font-weight:normal; }
+.tbank-document-fields dd { text-align:right; }
+.tbank-document-fields .tbank-document-total {
+  grid-template-columns:auto minmax(0,1fr); margin-top:10px; padding:10px 0 0; border-top:1px dashed #b5bbc0;
+}
+.tbank-document-total dt, .tbank-document-total dd { color:inherit; font-weight:700; font-size:19px; }
+.tbank-document-tools { padding:16px 20px; }
+.tbank-document-original { margin-top:16px; }
+.tbank-document-links { gap:6px; }
+.tbank-document-links h5 { margin:0 auto 0 0; color:#334155; font-size:13px; font-weight:600; }
+#tbank-document-modal details { margin:0 0 12px; }
+#tbank-document-modal summary { cursor:pointer; color:#245580; }
+#tbank-document-modal select { margin:4px 0 8px; }
+#tbank-document-modal iframe { display:block; width:100%; height:36vh; margin-top:8px; border:1px solid #d5dee6; border-radius:5px; background:#fff; }
+.tbank-document-controls > .btn { min-height:38px; white-space:normal; }
+.tbank-document-feedback:not(:empty) { margin:12px 0; font-weight:600; }
+.js-document-recipient { margin:5px 0 0; overflow-wrap:anywhere; }
+@media (max-width:767px) { .tbank-document-icon { width:44px; height:44px; } }
+@media (max-width:440px) {
+  .tbank-document-paper { padding-left:16px; padding-right:16px; }
+  .tbank-document-tools { padding-left:12px; padding-right:12px; }
+  .tbank-document-controls > .btn, #tbank-document-modal .modal-header .close { min-height:44px; }
+}

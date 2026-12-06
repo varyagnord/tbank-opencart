@@ -46,12 +46,15 @@
     </div>
     <div class="clearfix"></div>
   </div>
+  {% elseif has_payable_channel is defined and not has_payable_channel %}
+    <p class="alert alert-warning" role="status">{{ channel_notice|e('html') }}</p>
   {% else %}
     {% if flow_mode == 'stock_check' %}
     <div style="margin-bottom:10px;font-size:12.5px;color:#047857;">
       Все товары из корзины есть на складе — доступна моментальная оплата.
     </div>
     {% endif %}
+  {% if channel_notice %}<p class="text-muted" data-tb-choice>{{ channel_notice|e('html') }}</p>{% endif %}
   {{ checkout_methods|raw }}
 
   <div id="tbank-amount-summary" data-tb-choice style="display:none;margin-bottom:12px;padding:8px 12px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;color:#334155;"></div>

@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/../upload/system/library/tbank/TbankMarkingPolicy.php';
+require __DIR__ . '/../upload/system/library/tbank/TbankCatalogGtins.php';
 if (!getenv('TBANK_TEST_DATABASE')) {
     fwrite(STDERR, "Set TBANK_TEST_DATABASE to run the catalog integration test.\n");
     exit(2);
@@ -30,4 +31,13 @@ equal(TbankMarkingPolicy::classify($db,$products,$p),[11=>'required',12=>'requir
 $p=TbankMarkingPolicy::form(['categories'=>'3','default_plain'=>1],[]);
 equal(TbankMarkingPolicy::classify($db,$products,$p),[11=>'plain',12=>'required',13=>'plain',14=>'required',15=>'unknown']);
 $p['marked']=[3];try {TbankMarkingPolicy::validateCatalog($db,0,$p);throw new Exception('Accepted wrong store');} catch(RuntimeException $e){}
+$db->sql->query("ALTER TABLE " . DB_PREFIX . "product ADD upc varchar(14), ADD ean varchar(14)");
+$db->sql->query("UPDATE " . DB_PREFIX . "product SET upc='036000291452', ean='0036000291452' WHERE product_id=1");
+$db->sql->query("UPDATE " . DB_PREFIX . "product SET upc='036000291452', ean='96385074' WHERE product_id=2");
+$catalog = TbankCatalogGtins::forOrder($db, $products, [11 => '00000096385074']);
+equal($catalog[11], ['gtin' => '00000096385074']);
+equal(isset($catalog[12]['problem']), true);
+equal(TbankCatalogGtins::identity($catalog, 13, false), []);
+equal(isset(TbankCatalogGtins::identity($catalog, 13, true)['problem']), true);
+equal(TbankCatalogGtins::forOrder($db, $products)[11], ['gtin' => '00036000291452']);
 echo "Catalog DB passed for native attribute, language, unknown/deleted, ERP flag, category subtree, scoped bulk exceptions.\n";

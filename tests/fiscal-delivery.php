@@ -16,7 +16,7 @@ $db = new DB('mysqli', getenv('TBANK_TEST_HOST') ?: 'localhost', getenv('TBANK_T
 $table = DB_PREFIX . 'tbank_transaction';
 $db->query("CREATE TEMPORARY TABLE `$table` (payment_id varchar(64) PRIMARY KEY,
     closing_receipt_state varchar(64) NOT NULL DEFAULT '', closing_receipt_sent tinyint NOT NULL DEFAULT 0,
-    marking_data TEXT, closing_refund_receipt TEXT, date_modified DATETIME)");
+    marking_data TEXT, closing_refund_receipt TEXT, date_modified DATETIME, closing_receipt_ref CHAR(32) NOT NULL DEFAULT '', fiscal_evidence_json MEDIUMTEXT)");
 $gateway = new class {
     public $calls = 0;
     public $response;
@@ -70,11 +70,24 @@ foreach ([
         TbankClosingReceipt::deliver($db, $gateway, $after, $receipt, false);
         checkFiscalDelivery($calls + 1 === $gateway->calls, 'Manual retry before reconciliation');
         $outcome = $id % 2 === 0 ? 'found' : 'absent';
-        checkFiscalDelivery(TbankClosingReceipt::resolve($db, $after, $current, $outcome), 'Reconciliation failed');
-        checkFiscalDelivery(!TbankClosingReceipt::resolve($db, $after, $current, 'absent'), 'Stale reconciliation succeeded');
+        checkFiscalDelivery(TbankClosingReceipt::resolve($db, $after, TbankClosingReceipt::reviewKey($after), $outcome), 'Reconciliation failed');
+        checkFiscalDelivery(!TbankClosingReceipt::resolve($db, $after, TbankClosingReceipt::reviewKey($after), 'absent'), 'Stale reconciliation succeeded');
         TbankClosingReceipt::deliver($db, $gateway, $read(), $receipt, true);
         checkFiscalDelivery($calls + 1 === $gateway->calls, 'Reconciliation triggered an automatic send');
         $expected = $outcome === 'found' ? 'verified' : 'manual_retry';
+    }
+    if ($expected === 'accepted') {
+        $key = TbankClosingReceipt::reviewKey($after);
+        TbankClosingReceipt::recordEvidence($db, $after, ['Success' => true, 'FiscalDocumentNumber' => '23']);
+        $pending = $read();
+        checkFiscalDelivery(TbankClosingReceipt::pendingVerification($pending), 'A success event without document type falsely verified the closing receipt');
+        checkFiscalDelivery(!TbankClosingReceipt::resolve($db, $pending, $key, 'absent'), 'Stale evidence allowed retry');
+        TbankClosingReceipt::recordEvidence($db, $pending, ['Success' => false, 'ErrorCode' => '9999']);
+        $failed = $read();
+        TbankClosingReceipt::recordEvidence($db, $failed, ['Success' => false, 'ErrorCode' => '9999']);
+        checkFiscalDelivery($failed === $read() && $failed['closing_receipt_state'] === 'accepted_review'
+            && count(json_decode($failed['fiscal_evidence_json'], true)) === 2, 'Fiscal failures or duplicates were lost');
+        checkFiscalDelivery(TbankClosingReceipt::resolve($db, $failed, TbankClosingReceipt::reviewKey($failed), 'found'), 'Manual verification failed');
     }
     $retry = in_array($expected, ['cashbox_missing', 'manual_retry'], true);
     $gateway->response = ['Success' => true, 'ErrorCode' => '0'];
@@ -94,4 +107,24 @@ foreach (['mark_denied','review'] as $expected) {
     checkFiscalDelivery($expected === 'review' ? TbankClosingReceipt::needsReview($saved['closing_receipt_state'])
         : $saved['closing_receipt_state'] === 'manual_retry', 'Only a proven refusal allows a new attempt');
 }
-echo "13 closing receipt delivery and reconciliation cases passed.\n";
+require dirname(__DIR__) . '/upload/system/library/tbank/TbankStoreSettings.php';
+define('TBANK_MARKING_KEY', 'local-fixture-key');
+$db->query("CREATE TEMPORARY TABLE `" . DB_PREFIX . "setting` (setting_id INT AUTO_INCREMENT PRIMARY KEY,
+    store_id INT, code VARCHAR(64), `key` VARCHAR(96), `value` TEXT, serialized TINYINT)");
+$config = new class {
+    public function has($key) { return $this->get($key) !== null; }
+    public function get($key) {
+        return ['config_store_id' => 0, 'payment_tbank_terminal_key' => 'CURRENT',
+            'payment_tbank_secret_key' => 'current-password'][$key] ?? null;
+    }
+};
+$settings = new TbankStoreSettings($db, $config, 'payment_tbank');
+$settings->retainTerminal(1, ['terminal_key' => 'PRIOR', 'secret_key' => 'first-secret', 'environment' => 'test']);
+checkFiscalDelivery($settings->gatewayOptions(1, 'PRIOR')['secret_key'] === 'first-secret', 'Archive did not round-trip');
+checkFiscalDelivery(!$settings->gatewayOptions(2, 'PRIOR') && !$settings->gatewayOptions(1, 'UNKNOWN'), 'History crossed a store boundary');
+$settings->retainTerminal(1, ['terminal_key' => 'PRIOR', 'secret_key' => 'new-secret', 'environment' => 'test']);
+$stored = $db->query("SELECT `value` FROM `" . DB_PREFIX . "setting`")->row;
+checkFiscalDelivery($settings->gatewayOptions(1, 'PRIOR')['secret_key'] === 'new-secret' && strpos($stored['value'], 'new-secret') === false
+    && $settings->gatewayOptions(0)['secret_key'] === 'current-password', 'History update, encryption or active pair failed');
+
+echo "13 closing receipt and reconciliation cases and terminal history storage passed.\n";
