@@ -34,6 +34,23 @@ def enable_encrypted_sessions():
     os.environ["OCPUBLISH_SESSION_KEY"] = key
 
 
+async def verified_state(page, context):
+    await page.goto(EDIT_PRODELO, wait_until="domcontentloaded")
+    assert_prodelo_origin(page.url)
+    form = page.locator("#form-developer")
+    action = await form.evaluate("(form) => form.action", timeout=15000)
+    assert_edit_action(action, "3023")
+    require(
+        await form.locator('input[name="description[1][name]"]').input_value() == PROD_NAME,
+        "Авторизованная сессия открыла другую карточку ProDelo.",
+    )
+    cookies = [
+        cookie for cookie in await context.cookies("https://prodelo.biz")
+        if cookie["domain"].lstrip(".") == "prodelo.biz"
+    ]
+    return {"cookies": cookies, "origins": []}
+
+
 async def authorize_prodelo():
     store = EncryptedSessionStateStore.from_environment(marketplace="prodelo", account="main")
     require(store is not None, "Проверьте ключ шифрования сессии ProDelo.")
@@ -65,17 +82,7 @@ async def authorize_prodelo():
                     if route != ["account/login"] and await author_links.count():
                         break
                     await asyncio.sleep(0.5)
-            await page.goto(EDIT_PRODELO, wait_until="domcontentloaded")
-            assert_prodelo_origin(page.url)
-            form = page.locator("#form-developer")
-            action = await form.evaluate("(form) => form.action", timeout=15000)
-            assert_edit_action(action, "3023")
-            require(
-                await form.locator('input[name="description[1][name]"]').input_value() == PROD_NAME,
-                "Авторизованная сессия открыла другую карточку ProDelo.",
-            )
-            state = {"cookies": await context.cookies("https://prodelo.biz"), "origins": []}
-            store.save(state)
+            store.save(await verified_state(page, context))
         except (TimeoutError, BrowserTimeout) as exc:
             raise RuntimeError("Авторизация ProDelo не завершилась за отведённое время.") from exc
         except PublisherError as exc:

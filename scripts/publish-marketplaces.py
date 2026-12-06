@@ -82,7 +82,8 @@ class Publisher:
             if code == "AUTH_REQUIRED" and name.startswith("prod-"):
                 raise RuntimeError(
                     "ProDelo: требуется сессия автора. "
-                    "Запустите python3 scripts/publish-marketplaces.py --authorize-prodelo "
+                    "Для действующей сессии Яндекс Браузера Бета используйте --import-prodelo-yandex, "
+                    "для нового входа — --authorize-prodelo, "
                     "и повторите прежнюю команду релиза."
                 )
             raise RuntimeError(f"{name} failed ({code or result.returncode}); see private run log")
@@ -246,11 +247,15 @@ def main():
     )
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--only", choices=["liveopencart", "prodelo"])
-    parser.add_argument(
+    auth = parser.add_mutually_exclusive_group()
+    auth.add_argument(
         "--authorize-prodelo", action="store_true", help="Sign in once in an isolated browser"
     )
+    auth.add_argument(
+        "--import-prodelo-yandex", action="store_true", help="Reuse an authorized Yandex Browser Beta session"
+    )
     args = parser.parse_args()
-    if args.authorize_prodelo:
+    if args.authorize_prodelo or args.import_prodelo_yandex:
         require(not (args.version or args.apply or args.artifacts or args.only), "Run authorization separately")
     else:
         require(args.version and re.fullmatch(r"\d+\.\d+\.\d+", args.version), "Version must be X.Y.Z")
@@ -258,12 +263,17 @@ def main():
     if Path(sys.prefix) != BIN.parent:
         os.execv(BIN / "python", [str(BIN / "python"), *sys.argv])
     os.umask(0o077)
-    if args.authorize_prodelo or args.only != "liveopencart":
+    if args.authorize_prodelo or args.import_prodelo_yandex or args.only != "liveopencart":
         from marketplaces.session import authorize_prodelo, enable_encrypted_sessions
 
         enable_encrypted_sessions()
         if args.authorize_prodelo:
             asyncio.run(authorize_prodelo())
+            return
+        if args.import_prodelo_yandex:
+            from marketplaces.yandex_session import import_yandex_session
+
+            asyncio.run(import_yandex_session())
             return
     publisher = Publisher(args)
     with (publisher.run / "lock").open("a") as lock:

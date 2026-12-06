@@ -15,7 +15,14 @@ The version must exist as a published GitHub release with the three OpenCart arc
 
 The default artifact directory is the sibling `payments/T-Bank/X.Y.Z` release directory. Use `--artifacts PATH` for another directory containing the same four verified files.
 
-If ProDelo reports that authorization is required, use the separate sign-in command once:
+If the author has just signed into ProDelo in Yandex Browser Beta, reuse that session headlessly:
+
+```bash
+python3 scripts/publish-marketplaces.py --import-prodelo-yandex
+python3 scripts/publish-marketplaces.py X.Y.Z --apply --only prodelo
+```
+
+The import reads only ProDelo cookies into a temporary profile, confirms card 3023, then saves the session encrypted. The author's browser profile is opened read-only. If this session has expired, use the separate sign-in command:
 
 ```bash
 python3 scripts/publish-marketplaces.py --authorize-prodelo
