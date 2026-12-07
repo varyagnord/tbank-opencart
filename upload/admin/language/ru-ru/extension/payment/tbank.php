@@ -9,7 +9,7 @@ $_['text_edit']           = 'Настройки платёжного модул�
 $_['text_enabled']        = 'Включено';
 $_['text_disabled']       = 'Отключено';
 $_['text_all_zones']      = 'Все регионы';
-$_['text_tbank']          = '<a href="https://www.tbank.ru/business/kassa/?partnerId=OPENCART3_PARTNER&amp;promo=OPENCART3_PARTNER&amp;utm_source=opencart3_tbank_module&amp;utm_medium=partner&amp;utm_campaign=opencart3_acquiring" target="_blank" rel="noopener noreferrer"><strong>Т-Банк Касса (API v2)</strong></a>';
+$_['text_tbank']          = '<a href="https://www.tbank-online.com/kassa/?utm_source=partners_sme&amp;utm_medium=prt.utl&amp;utm_campaign=business.int_acquiring.7-3KQ6ZJ4IA&amp;partnerId=7-3KQ6ZJ4IA&amp;agentId=5-8WRE96RR&amp;agentSsoId=8ad9bff6-4286-4809-bd9e-529eb1c48401" target="_blank" rel="noopener noreferrer"><strong>Т-Банк Касса (API v2)</strong></a>';
 
 // Tabs
 $_['tab_connection']      = 'Подключение';

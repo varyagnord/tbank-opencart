@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+python3 tests/acquiring-links.py
 python3 tests/marking-help.py
 php tests/admin-gateway.php
 php tests/checkout-boundaries.php

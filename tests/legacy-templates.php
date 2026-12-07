@@ -12,9 +12,12 @@ function nativeTemplate($file, $values) {
 }
 
 $methods = ['card', 'sbp_qr', 'tpay'];
+preg_match('/^\[tbank-acquiring\]: (\S+)$/m', file_get_contents(dirname(__DIR__) . '/README.md'), $referral);
+if (empty($referral[1])) throw new RuntimeException('Acquiring referral link is missing from README');
+$referralHref = 'href="' . htmlspecialchars($referral[1], ENT_QUOTES, 'UTF-8') . '"';
 $contexts = [[], [
     'header'=>'<header>Магазин</header>', 'column_left'=>'<aside></aside>',
-    'tbank_controller_version'=>'3.15.3', 'tbank_view_version'=>2, 'payment_tbank_fiscal_enabled'=>true,
+    'tbank_controller_version'=>'3.15.4', 'tbank_view_version'=>2, 'payment_tbank_fiscal_enabled'=>true,
     'payment_tbank_environment'=>'test', 'saved_gateway'=>'test',
     'checkout_instruction'=>"первая строка & <условие>\nвторая", 'text_confirm'=>"Купить 🛒 ' \" < & /",
     'url_pay'=>'https://example.invalid/?p=1&x=2', 'csrf_token'=>'token', 'default_selected_card_id'=>5,
@@ -46,6 +49,9 @@ foreach ($iterator as $file) {
         $reference = $twig->render($name, $context);
         $native = nativeTemplate(substr($file->getPathname(), 0, -5) . '.tpl', $context);
         if ($name === 'tbank.twig' && strpos($file->getPathname(), '/admin/') !== false) {
+            if (substr_count($reference, $referralHref) !== 2) {
+                throw new RuntimeException('Unexpected acquiring links in the admin guide');
+            }
             $saved = $context['saved_gateway'] ?? '';
             $legacy = in_array($saved, ['test', 'custom'], true);
             $found = preg_match('/<select\b[^>]*\bid="input-tbank-environment"[^>]*>(.*?)<\/select>/s', $reference, $select);

@@ -1806,7 +1806,7 @@
             </div>
 
             <!-- TAB 7: SETUP GUIDE & T-BANK ONBOARDING -->
-            {% set tbank_partner_href = (tbank_referral_url is defined and tbank_referral_url starts with 'https://') ? tbank_referral_url : 'https://www.tbank.ru/business/kassa/?partnerId=OPENCART3_PARTNER&promo=OPENCART3_PARTNER&utm_source=opencart3_tbank_module&utm_medium=partner&utm_campaign=opencart3_acquiring' %}
+            {% set tbank_partner_href = 'https://www.tbank-online.com/kassa/?utm_source=partners_sme&utm_medium=prt.utl&utm_campaign=business.int_acquiring.7-3KQ6ZJ4IA&partnerId=7-3KQ6ZJ4IA&agentId=5-8WRE96RR&agentSsoId=8ad9bff6-4286-4809-bd9e-529eb1c48401' %}
             <div class="tab-pane" id="tab-guide">
               <div class="tbank-guide-hero">
                 <div>
@@ -1814,7 +1814,7 @@
                   <p>Если у вашего магазина ещё нет активного терминала Т-Банк, оставьте заявку по партнёрской ссылке — менеджер Т-Бизнес поможет с подключением карт, СБП, T-Pay и онлайн-кассы 54-ФЗ.</p>
                 </div>
                 <div>
-                  <a href="{{ tbank_partner_href }}" target="_blank" rel="noopener noreferrer" class="tbank-btn-yellow">
+                  <a href="{{ tbank_partner_href|e('html') }}" target="_blank" rel="noopener noreferrer" class="tbank-btn-yellow">
                     <i class="fa fa-external-link"></i> Подключить эквайринг Т-Банк
                   </a>
                 </div>
@@ -1825,7 +1825,7 @@
                   <div class="tbank-guide-step">
                     <h4>1. Куда подать заявку и кому написать</h4>
                     <ul style="padding-left:18px;margin-bottom:0;">
-                      <li><strong>Заявка на подключение:</strong> перейдите по кнопке выше (<a href="{{ tbank_partner_href }}" target="_blank" rel="noopener noreferrer">страница подключения Т-Кассы</a>) и заполните ИНН компании/ИП и контактный телефон.</li>
+                      <li><strong>Заявка на подключение:</strong> перейдите по кнопке выше (<a href="{{ tbank_partner_href|e('html') }}" target="_blank" rel="noopener noreferrer">страница подключения Т-Кассы</a>) и заполните ИНН компании/ИП и контактный телефон.</li>
                       <li><strong>Личный кабинет Т-Бизнес:</strong> <a href="https://business.tbank.ru/" target="_blank" rel="noopener noreferrer">business.tbank.ru</a> → раздел «Интернет-эквайринг» → встроенный чат с персональным менеджером (самый быстрый способ решения вопросов).</li>
                       <li><strong>Горячая линия Т-Бизнес:</strong> <code>8 800 755-11-10</code> (бесплатно по РФ, круглосуточно).</li>
                       <li><strong>Техническая поддержка эквайринга:</strong> <code>acquiring@tbank.ru</code> (укажите ваш ИНН и <code>TerminalKey</code> в письме).</li>

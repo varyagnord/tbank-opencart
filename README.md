@@ -1,14 +1,18 @@
-# Т-Банк Эквайринг 3.15.3 для OpenCart
+# Т-Банк Эквайринг 3.15.4 для OpenCart
 
 Модуль принимает оплату картой, через СБП и T-Pay. Общая реализация обслуживает сохранённые карты, холды, полные и частичные возвраты, чеки, персональные ссылки, сверку статусов и кабинет покупателя.
 
 | Магазин | Архив установщика |
 | --- | --- |
-| OpenCart / ocStore 2.1 | `tbank_opencart21_v3.15.3.ocmod.zip` |
-| OpenCart / ocStore 2.3 и OpenCart 3.x | `tbank_opencart23-3x_v3.15.3.ocmod.zip` |
+| OpenCart / ocStore 2.1 | `tbank_opencart21_v3.15.4.ocmod.zip` |
+| OpenCart / ocStore 2.3 и OpenCart 3.x | `tbank_opencart23-3x_v3.15.4.ocmod.zip` |
 | OpenCart 4.x | `tbank.ocmod.zip`. Сохраните имя при загрузке, по нему установщик определяет каталог расширения. |
 
 На OpenCart 2.3, 3.x и 4.x модуль подключает функции витрины и админки через события ядра. В 2.1 для страниц кабинета он также использует штатный блок макета, а административную вкладку добавляет через предусмотренный ядром вызов платёжного контроллера. Изменения файлов ядра и обновление кэша OCMOD для этих пакетов не требуются. Полные версии ядер и результаты приведены в [протоколе 3.12.0](tests/QA-3.12.0.md).
+
+## Что изменилось в 3.15.4
+
+Ссылки на подключение интернет-эквайринга в модуле и в инструкции ведут на партнёрскую страницу Т-Банка с сохранением параметров заявки.
 
 ## Чеки в заказе · 3.15.3
 
@@ -116,7 +120,7 @@
 Сборка прошла проверку на трёх поколениях OpenCart. DEMO-терминал принял предоплату и вернул ошибку поиска кассы при закрытии. Подтверждение фискальной регистрации на подключённом терминале остаётся условием включения автоматического сценария в магазине. [Протокол испытаний 3.12.1](tests/QA-3.12.1.md)
 
 ## Подключение интернет-эквайринга Т-Банк
-- **Подать заявку на подключение Т-Кассы (партнёрская ссылка):** https://www.tbank.ru/business/kassa/?partnerId=OPENCART3_PARTNER&promo=OPENCART3_PARTNER&utm_source=opencart3_tbank_module&utm_medium=partner&utm_campaign=opencart3_acquiring
+- [Подать заявку на подключение Т-Кассы][tbank-acquiring]
 - **Личный кабинет Т-Бизнес:** https://business.tbank.ru/ (чат с менеджером в разделе «Интернет-эквайринг»)
 - **Горячая линия Т-Бизнес:** 8 800 755-11-10
 - **Техническая поддержка эквайринга:** acquiring@tbank.ru
@@ -228,7 +232,7 @@
 - Сценарий оформления: `Оплата сразу при оформлении заказа`
 - Схема списания: `Одностадийная (O)`
 - Онлайн-касса 54-ФЗ: `Включена (ФФД 1.2, usn_income, НДС vat105)`
-- Партнёрская ссылка подключения: https://www.tbank.ru/business/kassa/?partnerId=OPENCART3_PARTNER&promo=OPENCART3_PARTNER&utm_source=opencart3_tbank_module&utm_medium=partner&utm_campaign=opencart3_acquiring
+- [Подключить интернет-эквайринг Т-Банка][tbank-acquiring]
 
 
 ## Сборка установщиков
@@ -243,3 +247,5 @@ python3 scripts/build.py --twig-autoload /path/to/opencart-3.0.3.8/upload/system
 ```
 
 Архивы появятся в `dist/`. Для одного пакета укажите `--port oc21`, `--port oc23` или `--port oc4`.
+
+[tbank-acquiring]: https://www.tbank-online.com/kassa/?utm_source=partners_sme&utm_medium=prt.utl&utm_campaign=business.int_acquiring.7-3KQ6ZJ4IA&partnerId=7-3KQ6ZJ4IA&agentId=5-8WRE96RR&agentSsoId=8ad9bff6-4286-4809-bd9e-529eb1c48401

@@ -587,9 +587,6 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['url_tax_classes']        = $this->url->link('localisation/tax_class', 'user_token=' . $userToken, true);
         $data['url_modifications']      = $this->url->link('marketplace/modification', 'user_token=' . $userToken, true);
 
-        // Partner / Referral URL for connecting T-Bank Acquiring
-        $data['tbank_referral_url'] = 'https://www.tbank.ru/business/kassa/?partnerId=OPENCART3_PARTNER&promo=OPENCART3_PARTNER&utm_source=opencart3_tbank_module&utm_medium=partner&utm_campaign=opencart3_acquiring';
-
         // Storefront Webhook & Return URLs (reflect selected store in multi-store mode)
         $catalogBase = $defaultStoreUrl;
         foreach ($stores as $stItem) {
