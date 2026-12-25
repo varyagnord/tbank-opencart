@@ -1,0 +1,72 @@
+method,path,scope_openapi,required_parameters,request,response_200,stage,sandbox_2026_12_25,sha256_operation_and_dependencies
+GET,/acquiring/v1.0/payments,ReadAcquiringData,customerCode,-,AcquiringGetPaymentOperationListResponseDataModel,P3,200 OK,c48511af93696e3a854ad4cfce33db0c48b1f27f12a619dbbd6917e222bef16e
+POST,/acquiring/v1.0/payments,MakeAcquiringOperation,-,AcquiringCreatePaymentOperationRequestDataModel,AcquiringCreatePaymentOperationResponseDataModel,P3,200 OK,77f376dada2af092d85d4c0e4a5c7daca4ae3691b2a89f7ea4ebdf278cbe165b
+GET,/acquiring/v1.0/payments/{operationId},ReadAcquiringData,operationId,-,AcquiringGetPaymentOperationInfoResponseDataModel,P3,200 OK,0a45a2953f0d16dc3efb583001c12e5a6a74b19f4dc7375f48c750b4956eacad
+POST,/acquiring/v1.0/payments/{operationId}/capture,MakeAcquiringOperation,operationId,-,AcquiringCapturePaymentResponseModel,P5,200 OK,d7a18ad7e26eda1986d836bd0a4251b3e3eb632fde42f08ab861897fbb81c106
+POST,/acquiring/v1.0/payments/{operationId}/refund,MakeAcquiringOperation,operationId,AcquiringPaymentOrderRefundRequestDataModel,AcquiringPaymentOperationRefundResponseModel,P5,200 OK,8fe0a444e5ac1eb1f629e9fb29c5fde2ee8ceee790bdeb05aff16f8021165638
+POST,/acquiring/v1.0/payments_with_receipt,MakeAcquiringOperation,-,AcquiringCreatePaymentOperationWithReceiptRequestDataModel,AcquiringCreatePaymentOperationWithReceiptResponseDataModel,P6,200 OK,fb776bb33c30bc16d20adf635157028d2cd28643a12a7eb504e6ee6ee34fac32
+GET,/acquiring/v1.0/registry,ReadAcquiringData,customerCode|merchantId|date,-,AcquiringPaymentRegistryResponseDataModel,P7,200 OK,659d686a2ee4d17311419bd11c9f4247b4d1b40414303675afad2d67f24052f6
+GET,/acquiring/v1.0/retailers,ReadAcquiringData,customerCode,-,AcquiringRetailerListResponseModel,P2,200 OK,f3736b7aeff0ede6ad7ab8e9218f6261c68495a23096a6116bb9c231b8420a7b
+GET,/acquiring/v1.0/subscriptions,ReadAcquiringData,customerCode,-,AcquiringSubscriptionListResponseDataModel,P8,200 missing Items x2,a65ba686ffcfcac8cffde18f42216f92e7351b19db9b9c9c5a1fedca6c3fba09
+POST,/acquiring/v1.0/subscriptions,MakeAcquiringOperation,-,AcquiringCreateSubscriptionRequestDataModel,AcquiringCreateSubscriptionResponseDataModel,P8,200 OK,cbb3835ace8f5f886357c45f100ccd7ac225e1d8fe4593d5500a13742becc3fc
+POST,/acquiring/v1.0/subscriptions/{operationId}/charge,MakeAcquiringOperation,operationId,AcquiringChargeSubscriptionRequestDataModel,AcquiringChargeSubscriptionResponseDataModel,P8,200 OK,b804661ba2b7c90c921463ccf38d84e4cb7ce553919571fb2c6ed3038f9a75fe
+GET,/acquiring/v1.0/subscriptions/{operationId}/status,ReadAcquiringData,operationId,-,AcquiringGetSubscriptionStatusResponseDataModel,P8,200 OK,fee025aaecf9571edbe64f662ed72d18bce011674e89d45b09c478ed17f19ccc
+POST,/acquiring/v1.0/subscriptions/{operationId}/status,MakeAcquiringOperation,operationId,AcquiringSetSubscriptionStatusRequestDataModel,AcquiringSetSubscriptionStatusResponseDataModel,P8,424 Sandbox mock not found,35c2bccd50ee24e4d171ade81178e56017575fa87b51e69765102c8114ea2d64
+POST,/acquiring/v1.0/subscriptions_with_receipt,MakeAcquiringOperation,-,AcquiringCreateSubscriptionWithReceiptRequestDataModel,AcquiringCreateSubscriptionWithReceiptResponseDataModel,P8,200 OK,a473e35e3a3a9c2e7f963341a95d401184c830aca0ed03e484e4f8128606733d
+GET,/consent/v1.0/consents,-,-,-,ConsentListResponse,OAuth,-,574469b97f8485dc3aa3d0320cfb8fb85cf324d02831a142f64270cda1131614
+POST,/consent/v1.0/consents,-,-,ConsentCreateRequest,ConsentListResponse,OAuth,-,18729ebf2a969c44db85ea30d8da5a73bc707f9be7280b4094efa30e243ba3a4
+GET,/consent/v1.0/consents/{consentId},-,consentId,-,ConsentResponse,OAuth,-,fd00f9b805d3e44af603ed834dc00274acad5a36157fe1dbb7e1847c48dd2c05
+GET,/consent/v1.0/consents/{consentId}/child,-,consentId,-,ConsentListResponse,OAuth,-,9513ea6d51936b2a1aa41e4978f31cd8bf8fffa5690fa5ce56f12e73a907b41b
+POST,/invoice/v1.0/bills,ManageInvoiceData,-,InvoiceCreateRequestDataModel,DocumentCreateResponseModel,outside,-,285728432842b2944420bc80453e9d9c2bd2b61a9423762568bdace289c0dc17
+DELETE,/invoice/v1.0/bills/{customerCode}/{documentId},ManageInvoiceData,customerCode|documentId,-,BooleanResponseModel,outside,-,6f7403b9c4f54b261818cd33bb8b2fdef89e2599f8c6e0e3fbf3445e2b6089af
+POST,/invoice/v1.0/bills/{customerCode}/{documentId}/email,ManageInvoiceData,customerCode|documentId,SendDocumentToEmailRequestDataModel,BooleanResponseModel,outside,-,23e60f56d52d32792604eed94e5c25e6e96fccedca372f42f9ee44970d78faa2
+GET,/invoice/v1.0/bills/{customerCode}/{documentId}/file,ManageInvoiceData,customerCode|documentId,-,-,outside,-,611c025e1d3c4bc2b0c00aaba8f7600eab9db27cdc832fc8689ef98ada100b42
+GET,/invoice/v1.0/bills/{customerCode}/{documentId}/payment-status,ManageInvoiceData,customerCode|documentId,-,InvoicePaymentStatusResponseModel,outside,-,f7cfb1cb5a5025ed0dcc0f83d1c8aca653c925cdae648f11a5f44821c0dc3e68
+POST,/invoice/v1.0/closing-documents,ManageInvoiceData,-,ClosingDocumentCreateRequestDataModel,DocumentCreateResponseModel,outside,-,26fb90f491a3eef5a9413b12a4fbe37aee19b52ceace31574d6f61a6d3116c8c
+DELETE,/invoice/v1.0/closing-documents/{customerCode}/{documentId},ManageInvoiceData,customerCode|documentId,-,BooleanResponseModel,outside,-,96ccba06546367cd8c651297440bffc2a4b4d7976706181df5f2209a5ea672c8
+POST,/invoice/v1.0/closing-documents/{customerCode}/{documentId}/email,ManageInvoiceData,customerCode|documentId,SendDocumentToEmailRequestDataModel,BooleanResponseModel,outside,-,8b8c39fa16391903dcae8f71ea838ad2ac91f5a39e744ef68bf352a68dcc764a
+GET,/invoice/v1.0/closing-documents/{customerCode}/{documentId}/file,ManageInvoiceData,customerCode|documentId,-,-,outside,-,000cc1be909b4926cd9b28ccab75ae82bfd63623e6336fea7b5ade9740af0b70
+GET,/open-banking/v1.0/accounts,ReadAccountsBasic|ReadAccountsDetail,-,-,application__open_banking__models__external_models__AccountListResponseModel,outside,-,df46efa4076f88fc32bd333774a6625c2a251e76ca11b0318a39385a53079a81
+GET,/open-banking/v1.0/accounts/{accountId},ReadAccountsBasic|ReadAccountsDetail,accountId,-,AccountResponseModel,outside,-,8f4028ac31dd609cc33aa043b661c140e66b6895d4a07895cf5f24b754020385
+GET,/open-banking/v1.0/accounts/{accountId}/authorized-card-transactions,ReadBalances,accountId,-,CardTransactionsListResponseModel,outside,-,7ad117e9bba78139ff6dc42528b961657c19f6140b7edd2e4ec2373904e6637f
+GET,/open-banking/v1.0/accounts/{accountId}/balances,ReadBalances,accountId,-,BalanceListResponseModel,outside,-,067d2b755deac3184a9c2d53db75dcb1ef6c10d8d73cec4012434eb340f31a34
+GET,/open-banking/v1.0/accounts/{accountId}/statements/{statementId},ReadStatements,accountId|statementId,-,StatementResponseDataModel,outside,-,858d28d2acfe5d6179f7a61a39e4f873b9b862d680f1f4812273815cfedc3cf4
+GET,/open-banking/v1.0/balances,ReadBalances,-,-,BalanceListResponseModel,outside,-,82dc9afef4251b7da4ca14f60d4deff6800f020c347b41d12c3f25795bd3066b
+GET,/open-banking/v1.0/customers,ReadCustomerData,-,-,CustomerListResponseModel,P2,200 OK,6f23e38bbd59422121f6fd1f45aba56631abc2e395569fd9e0fb113141cc2110
+GET,/open-banking/v1.0/customers/{customerCode},ReadCustomerData,customerCode,-,CustomerResponseModel,P2,200 OK,4a4e81ec87ec4e8b2b4bf0445a633961449906dbd7e32a37e5f6991f7c2ad42c
+GET,/open-banking/v1.0/statements,ReadStatements,-,-,StatementResponseDataModel,outside,-,7c8dbe9c3871804c28bcb0624e8d5ec99b1ea1919918f38c7102c2a1c14f966c
+POST,/open-banking/v1.0/statements,ReadStatements,-,StatementInitRequestDataModel,StatementInitResponseDataModel,outside,-,5f348b90d429dd6fbd564b335c4e2c2407bfe672c7031278c86784131af2af8c
+GET,/payment/v1.0/for-sign,CreatePaymentForSign,customerCode,-,PaymentForSignListResponseDataModel,outside,-,61bfea6c943cfd8767be06d6810df5315be3bae0b592601b8abf6bb9933304f5
+POST,/payment/v1.0/for-sign,CreatePaymentForSign,-,PaymentForSignRequestDataModel,PaymentForSignResponseDataModel,outside,-,56269dd9b1024c06c40b78559bb26ee67672dc32c3b127ab05c48e133d55549e
+GET,/payment/v1.0/status/{requestId},CreatePaymentForSign|CreatePaymentOrder,requestId,-,PaymentStatusResponseDataModel,outside,-,bc2731cddee3dec12f05fd6b444e9c237dff0811f1a8509692b92c4f6bde5efe
+GET,/sbp/v1.0/account/{legalId},ReadSBPData,legalId,-,application__sbp__models__response_models__sbp__AccountListResponseModel,separate-QR,-,f46a3d9cae8f1fe3e4ca91f0274548720b826f5078f61c9b758f1dc84233f2e2
+POST,/sbp/v1.0/b2b-qr-code/merchant/{merchantId}/{accountId},EditSBPData,accountId|merchantId,RegisterB2BQRCodeRequest,B2BQRCodeModelResponseModel,separate-QR,-,8d3d78fe997f8226c635dbbb0b32ae06fc4902cd04f7566cbf71ae953f9bf0f3
+GET,/sbp/v1.0/b2b-qr-code/{qrcId},ReadSBPData,qrcId,-,B2BQrCodeResponseModel,separate-QR,-,f209615a0c0f6b98ec5e58eb4be5440ba3115dac1f4c3c9119dbb164475198c4
+POST,/sbp/v1.0/cashbox-qr-code,EditSBPData,-,RegisterCashboxQrCodeRequestDataModel,RegisterCashboxQrCodeResponseDataModel,separate-QR,-,167d6f1fd14c0207a0eb088ec96c9d6c380b11c4e37a50624cb7a3c046bac8bd
+GET,/sbp/v1.0/cashbox-qr-code/merchant/{merchantId}/{accountId},ReadSBPData,merchantId|accountId,-,GetCashboxQRCodeListResponseDataModel,separate-QR,-,5394abac32d5feb98dbe762070f05cff108297376309fe568f1cf98077008035
+POST,/sbp/v1.0/cashbox-qr-code/{qrcId},ReadSBPData,qrcId,GetCashboxQRCodeRequestDataModel,GetCashboxQrCodeResponseDataModel,separate-QR,-,ecc31c9911b3d1153ad01fdff20f754f0cff325f9c1b52122b59087e1fe0d907
+POST,/sbp/v1.0/cashbox-qr-code/{qrcId}/account,EditSBPData,qrcId,ChangeCashboxQRCodeAccountRequestDataModel,ChangeCashboxQRCodeAccountResponseDataModel,separate-QR,-,228acbfed6424730ca1d498c03f859cfdcb23ffe1138f97d3d459cb8f47280d3
+POST,/sbp/v1.0/cashbox-qr-code/{qrcId}/activate,EditSBPData,qrcId,ActivateCashboxQrCodeRequestDataModel,ActivateCashboxQrCodeResponseDataModel,separate-QR,-,b133ce9440d38ea6106d50f1d624892643fcf266bccc7531ee0630be62ba3dd4
+POST,/sbp/v1.0/cashbox-qr-code/{qrcId}/deactivate,EditSBPData,qrcId,-,DeactivateCashboxQrCodeResponseDataModel,separate-QR,-,b3fa7dc67ec6365d074a6ed1c68b6e6dea430668ec9905536661b8cc0cb6ed2d
+GET,/sbp/v1.0/cashbox-qr-code/{qrcId}/operation,ReadSBPData,qrcId|paramsId,-,GetCashboxQrCodeOperationInfoResponseDataModel,separate-QR,-,18bf85c4177469a0711801be60e9c42dfee7372240067d644189f40a324d2c0c
+GET,/sbp/v1.0/cashbox-qr-code/{qrcId}/status,ReadSBPData,qrcId,-,GetCashboxQrCodeStatusResponseDataModel,separate-QR,-,a08764f3e59d81bb23908df3f1d4a6174ec2341069761cf3e71099d02b7999cb
+GET,/sbp/v1.0/customer/{customerCode}/{bankCode},ReadSBPData,customerCode|bankCode,-,GetCustomerInfoResponseModelV3,separate-QR,-,de84488bb36e5dfef0fcbcc62b5aa7c34fa731ab98d98bee17d804262d61c418
+GET,/sbp/v1.0/get-sbp-payments,ReadSBPData,customerCode,-,SBPPaymentsResponse,separate-QR,-,768de2d3ccd94cc9fe7891678bfc084d727187a128969bea75bf9bc723619dc2
+GET,/sbp/v1.0/legal-entity/{legalId},ReadSBPData,legalId,-,LegalEntityResponseModel,separate-QR,-,0c5d8f92e734adf1c6e158d7b7cebf95279895af43a6862fdd0e5503a5ae30f3
+POST,/sbp/v1.0/legal-entity/{legalId},EditSBPData,legalId,StatusRequest,BooleanResponseModel,separate-QR,-,6af4852253f418eb6b9b0567aceae742ed12d30b5ccd51b2466322657da8bdf7
+GET,/sbp/v1.0/merchant/legal-entity/{legalId},ReadSBPData,legalId,-,MerchantListResponseModel,separate-QR,-,b4272186ec43bf49cddac24a37299cf5152e2a084627b2a7500449b8d27334e1
+POST,/sbp/v1.0/merchant/legal-entity/{legalId},EditSBPData,legalId,RegisterMerchantRequest,MerchantIdResponseModel,separate-QR,-,714122be398b14dcb28cbc9f043dae8d6a3d1a13a236bba2dc2f6780d530fc2d
+GET,/sbp/v1.0/merchant/{merchantId},ReadSBPData,merchantId,-,MerchantResponseModel,separate-QR,-,7e89e639546416c552b364427fd327a57b7d94d5f85339d593765df8553c5350
+PUT,/sbp/v1.0/merchant/{merchantId},EditSBPData,merchantId,StatusRequest,BooleanResponseModel,separate-QR,-,61e082a40cfea5cfe81e33e0d193116899120970efb6935a9b97246226c0f43c
+GET,/sbp/v1.0/qr-code/legal-entity/{legalId},ReadSBPData,legalId,-,QRCodeListResponseModel,separate-QR,-,2b83bb48edbe49d04801d87cf5de84c39826c7993bd4bb9f9b8e2c1d277c4f9c
+POST,/sbp/v1.0/qr-code/merchant/{merchantId}/{accountId},EditSBPData,accountId|merchantId,RegisterQRCodeRequest,QRCodeModelResponseModel,separate-QR,-,6ccd82a41c8d78103f307b85a775c01ba7b3b15b51bd85b4371333b4013d51e8
+GET,/sbp/v1.0/qr-code/{qrcId},ReadSBPData,qrcId,-,QRCodeResponseModel,separate-QR,-,9704b09749c83a7b23ad1c8aff89150b7837cd9248726a952e52d7fbb77edfa2
+GET,/sbp/v1.0/qr-codes/{qrcIds}/payment-status,ReadSBPData,qrcIds,-,QRCodePaymentStatusListResponseModel,separate-QR,-,0c27506f62237ff560b64e7d8c94116ad55322d2821c9b12074319424d48348e
+POST,/sbp/v1.0/refund,EditSBPData,-,SBPRefundRequest,SBPRefundRequestResponseModel,separate-QR,-,f7865aef6bea023bb07c69c48466aa513021c1caad3fb39160e9a5496483f63c
+GET,/sbp/v1.0/refund/{request_id},ReadSBPData,request_id,-,SBPRefundStatusModel,separate-QR,-,40a3f61bd2140af40b95ba7102313f20d0d9e5b8910ccac62ff9c2cf4f310a98
+POST,/sbp/v1.0/register-sbp-legal-entity,EditSBPData,-,CustomerCodeAndBankCodeRequest,RegisterLegalEntityResponseModel,separate-QR,-,6723f348346a067a120b0d1094669aa88fe1d72b2e8830353177ae560727dd70
+DELETE,/webhook/v1.0/{client_id},-,client_id,-,BooleanResponseModel,outside,-,0e35963532f1d591b73b2c04d7524aba8b8445d2e2cfd0f287209490a205fceb
+GET,/webhook/v1.0/{client_id},-,client_id,-,WebhookResponseModel,P4,403 Forbidden by consent,09ca60b84838c2c98b27d1a5424da7efdb9ee0f22a62ceb655b8bdfb736d7312
+POST,/webhook/v1.0/{client_id},-,client_id,WebhookEditRequest,WebhookResponseModel,P4,-,1f5247dfa84453ceab9684da66418d6d844da4a210055b46fcf3db136f53949c
+PUT,/webhook/v1.0/{client_id},-,client_id,Webhook,WebhookResponseModel,P4,-,08f5cce0f0ef2de9baeaae634a9e749bc2980142256151118ed9a3948a119c58
+POST,/webhook/v1.0/{client_id}/test_send,-,client_id,WebhookTestSendRequest,BooleanResponseModel,P4,-,e51c0ccf67f00e07f2c1c73f54b432a8331ee98b913c0a42b3df29293d4e540b

@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-25",
+  "base": "https://enter.tochka.com/sandbox/v2/",
+  "results": {
+    "GET /open-banking/v1.0/customers": "200 OK",
+    "GET /open-banking/v1.0/customers/{customerCode}": "200 OK",
+    "GET /acquiring/v1.0/payments": "200 OK",
+    "POST /acquiring/v1.0/payments": "200 OK",
+    "GET /acquiring/v1.0/payments/{operationId}": "200 OK",
+    "POST /acquiring/v1.0/payments/{operationId}/capture": "200 OK",
+    "POST /acquiring/v1.0/payments/{operationId}/refund": "200 OK",
+    "POST /acquiring/v1.0/payments_with_receipt": "200 OK",
+    "GET /acquiring/v1.0/registry": "200 OK",
+    "GET /acquiring/v1.0/retailers": "200 OK",
+    "POST /acquiring/v1.0/subscriptions": "200 OK",
+    "GET /acquiring/v1.0/subscriptions": "200 missing Items x2",
+    "POST /acquiring/v1.0/subscriptions/{operationId}/charge": "200 OK",
+    "POST /acquiring/v1.0/subscriptions/{operationId}/status": "424 Sandbox mock not found",
+    "GET /acquiring/v1.0/subscriptions/{operationId}/status": "200 OK",
+    "POST /acquiring/v1.0/subscriptions_with_receipt": "200 OK",
+    "GET /webhook/v1.0/{client_id}": "403 Forbidden by consent"
+  }
+}
