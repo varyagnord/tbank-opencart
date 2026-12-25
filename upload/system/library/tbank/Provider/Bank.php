@@ -1,0 +1,137 @@
+<?php
+namespace OpenCarter\Tbank\Provider;
+use OpenCarter\Acquiring\Core;
+require_once dirname(__DIR__) . '/Core/Provider.php';
+
+require_once dirname(__DIR__) . '/Core/AdjustPayment.php';
+require_once dirname(__DIR__) . '/Platform/AdjustmentJournal.php';
+require_once __DIR__ . '/AdjustmentDecoder.php';
+require_once __DIR__ . '/TbankSettlement.php';
+
+final class Bank implements Core\ProviderFactory
+{
+    public static function client(array $options, $log)
+    {
+        return new \TbankApi($options, $log);
+    }
+
+    /** Channel thresholds are independent of stored toggles. */
+    public static function channels($minimumQr)
+    {
+        return ['card' => 1, 'sbp_qr' => $minimumQr, 'tpay' => 1];
+    }
+
+    public static function forClient($client)
+    {
+        static $registry;
+        if (!$registry) {
+            $registry = new Core\Registry(['tbank' => new self()]);
+        }
+        // Never cache clients across stores or historic terminals.
+        return $registry->connect('tbank', $client);
+    }
+
+    public static function actions($status)
+    {
+        // This profile is used only for local decisions. It cannot send a bank request.
+        static $profile;
+        if (!$profile) $profile = self::forClient(null);
+        return Core\PaymentPolicy::actions($profile, \TbankSettlement::phase($status));
+    }
+
+    public static function adjust($client, $model, array $tx, $action, Core\Adjustment $request, $amount)
+    {
+        $handler = new Core\AdjustPayment(
+            self::forClient($client),
+            new \OpenCarter\Tbank\Platform\AdjustmentJournal($model),
+            new AdjustmentDecoder($tx['terminal_key'] ?? null, $amount)
+        );
+        return $handler->execute($action, $request, \TbankSettlement::phase($tx['status'] ?? ''), !empty($tx['reconcile_required']));
+    }
+
+    public function connect($client)
+    {
+        $bank = new Gateway($client);
+        return new Core\Provider($bank, $bank, [
+            'lookup' => $bank, 'capture' => $bank, 'release' => $bank, 'refund' => $bank,
+            'verify' => $bank, 'close' => new Fiscal($client), 'qr' => $bank,
+            'wallet' => $bank, 'cards' => $bank, 'diagnose' => $bank,
+        ], [
+            'capture' => ['phases' => ['held'], 'partial' => true],
+            'release' => ['phases' => ['pending', 'held'], 'partial' => true],
+            'refund' => ['phases' => ['paid', 'part_refunded'], 'partial' => true],
+        ]);
+    }
+}
+
+final class Gateway implements Core\PaymentCreator, Core\PaymentReader, Core\PaymentRecovery,
+    Core\HoldCapturer, Core\HoldReleaser, Core\PaymentRefunder, Core\NotificationVerifier,
+    Core\QrProvider, Core\WalletProvider, Core\SavedCardProvider, Core\ConnectionTester
+{
+    private $api;
+    public function __construct($client) { $this->api = $client; }
+
+    public function create(array $intent) { return $this->api->init($intent); }
+
+    public function read($id)
+    {
+        $result = $this->api->getState($id);
+        if (isset($result['PaymentId']) && (!is_scalar($result['PaymentId']) || (string)$result['PaymentId'] !== (string)$id)) {
+            // Legacy consumers read evidence directly. Never let a foreign state advance a payment.
+            $result = ['Success' => false, 'ErrorCode' => 'PAYMENT_MISMATCH'];
+        }
+        $valid = ($result['Success'] ?? null) === true && empty($result['_transport_error'])
+            && isset($result['PaymentId']) && is_scalar($result['PaymentId']) && (string)$result['PaymentId'] === (string)$id;
+        return new Core\Observation(
+            $valid ? \TbankSettlement::phase($result['Status'] ?? '') : 'unknown',
+            $valid ? \TbankSettlement::extractGatewayAmountKop($result) : null,
+            $result
+        );
+    }
+
+    public function lookup($reference) { return $this->api->checkOrder($reference); }
+    public function capture(Core\Adjustment $command)
+    {
+        return $this->api->confirm($command->id(), $command->amount(), $command->receipt());
+    }
+    public function release(Core\Adjustment $command) { return $this->cancel($command); }
+    public function refund(Core\Adjustment $command) { return $this->cancel($command); }
+    private function cancel(Core\Adjustment $command)
+    {
+        return $this->api->cancel($command->id(), $command->amount(), $command->receipt(), $command->requestId());
+    }
+    public function verify(array $message) { return $this->api->verifyToken($message); }
+    public function qr($id, $format) { return $this->api->getQr($id, $format); }
+    public function walletStatus() { return $this->api->getTinkoffPayStatus(); }
+    public function walletLink($id, $version) { return $this->api->getTinkoffPayLink($id, $version); }
+    public function charge($id, $binding, $ip) { return $this->api->charge($id, $binding, $ip); }
+    public function cards($customer) { return $this->api->getCardList($customer); }
+    public function forget($customer, $binding) { return $this->api->removeCard($customer, $binding); }
+    public function diagnose() { return $this->api->testConnection(); }
+}
+
+final class Fiscal implements Core\ClosingReceiptProvider
+{
+    private $api;
+    public function __construct($client) { $this->api = $client; }
+    public function close($id, array $receipt) { return $this->api->sendClosingReceipt($id, $receipt); }
+}
+
+final class CreationDecoder implements Core\CreationDecoder
+{
+    public function decode(array $response, $reference, $profile, $amount)
+    {
+        require_once dirname(__DIR__) . '/TbankInitRecovery.php';
+        if (\TbankInitRecovery::definitiveRejection($response)) {
+            return Core\Creation::rejected();
+        }
+        $id = (string)($response['PaymentId'] ?? '');
+        if (($response['Success'] ?? null) !== true || !preg_match('/^[0-9]{1,32}$/D', $id)
+            || (string)($response['TerminalKey'] ?? $profile) !== $profile
+            || (string)($response['OrderId'] ?? $reference) !== $reference
+            || (isset($response['Amount']) && \TbankSettlement::extractGatewayAmountKop($response) !== $amount)) {
+            return Core\Creation::pending();
+        }
+        return Core\Creation::created($id, (string)($response['PaymentURL'] ?? ''));
+    }
+}

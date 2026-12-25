@@ -30,7 +30,7 @@ final class TbankInitRecovery
     {
         $reference = $intent['reference'];
         $terminal = $snapshot['terminal_key'];
-        $answer = $api->checkOrder($reference);
+        $answer = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('lookup')->lookup($reference);
         if (($answer['_http_status'] ?? 0) !== 200 || !empty($answer['_transport_error'])) {
             return ['state' => 'pending'];
         }
@@ -53,7 +53,7 @@ final class TbankInitRecovery
         if (!preg_match('/^[0-9]{1,32}$/D', $id)) {
             return ['state' => 'pending'];
         }
-        $state = $api->getState($id);
+        $state = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($id)->evidence();
         if (($state['Success'] ?? null) !== true || (string)($state['PaymentId'] ?? '') !== $id
             || (string)($state['TerminalKey'] ?? '') !== $terminal || (string)($state['OrderId'] ?? '') !== $reference) {
             return ['state' => 'pending'];

@@ -1739,12 +1739,12 @@
                           {% if tx.can_reconcile_order %}
                           <button type="button" class="btn btn-xs btn-warning js-tbank-action" data-action="reconcile_order" data-payment-id="{{ tx.payment_id }}" title="Подтвердить фактические остатки и завершить синхронизацию заказа"><i class="fa fa-wrench"></i> Завершить сверку</button>
                           {% endif %}
-                          {% if tx.status in ['AUTHORIZED', 'PARTIAL_REVERSED'] %}
+                          {% if tx.can_capture %}
                           <button type="button" class="btn btn-xs btn-success js-tbank-action" data-action="confirm" data-payment-id="{{ tx.payment_id }}">Списать</button>
                           {% endif %}
-                          {% if tx.status in ['AUTHORIZED', 'PARTIAL_REVERSED'] %}
+                          {% if tx.can_capture %}
                           <button type="button" class="btn btn-xs btn-danger js-tbank-action" data-action="cancel" data-payment-id="{{ tx.payment_id }}" title="Снять резерв с карты покупателя">Отменить холд</button>
-                          {% elseif tx.status in ['CONFIRMED', 'PARTIAL_REFUNDED'] %}
+                          {% elseif tx.can_refund %}
                           <button type="button" class="btn btn-xs btn-danger js-tbank-action" data-action="cancel" data-payment-id="{{ tx.payment_id }}">Возврат</button>
                           {% endif %}
                           {% if tx.closing_receipt_sent %}
@@ -2970,10 +2970,10 @@
       if (tx.can_reconcile_order) {
         $tdAct.append($('<button/>', { type: 'button', 'class': 'btn btn-xs btn-warning js-tbank-action', 'data-action': 'reconcile_order', 'data-payment-id': pid, title: 'Подтвердить фактические остатки и завершить синхронизацию заказа' }).html('<i class="fa fa-wrench"></i> Завершить сверку'), ' ');
       }
-      if (st === 'AUTHORIZED' || st === 'PARTIAL_REVERSED') {
+      if (tx.can_capture) {
         $tdAct.append($('<button/>', { type: 'button', 'class': 'btn btn-xs btn-success js-tbank-action', 'data-action': 'confirm', 'data-payment-id': pid }).text('Списать'), ' ');
         $tdAct.append($('<button/>', { type: 'button', 'class': 'btn btn-xs btn-danger js-tbank-action', 'data-action': 'cancel', 'data-payment-id': pid, title: 'Снять резерв с карты покупателя' }).text('Отменить холд'), ' ');
-      } else if (st === 'CONFIRMED' || st === 'PARTIAL_REFUNDED') {
+      } else if (tx.can_refund) {
         $tdAct.append($('<button/>', { type: 'button', 'class': 'btn btn-xs btn-danger js-tbank-action', 'data-action': 'cancel', 'data-payment-id': pid }).text('Возврат'), ' ');
       }
       if (tx.closing_review) {

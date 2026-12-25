@@ -223,10 +223,10 @@
             {% if tx.can_reconcile_order %}
             <button type="button" class="btn btn-xs btn-warning js-tbank-order-btn" data-action="reconcile_order" data-payment-id="{{ tx.payment_id }}" title="Подтвердить фактические остатки и завершить синхронизацию заказа"><i class="fa fa-wrench"></i> Завершить сверку</button>
             {% endif %}
-            {% if tx.status in ['AUTHORIZED', 'PARTIAL_REVERSED'] %}
+            {% if tx.can_capture %}
             <button type="button" class="btn btn-xs btn-success js-tbank-order-btn" data-action="confirm" data-payment-id="{{ tx.payment_id }}">Списать (Confirm)</button>
             <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}" title="Снять резерв с карты покупателя">Отменить холд</button>
-            {% elseif tx.status in ['CONFIRMED', 'PARTIAL_REFUNDED'] %}
+            {% elseif tx.can_refund %}
             <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}">Возврат</button>
             {% endif %}
             {% if tx.closing_receipt_sent %}

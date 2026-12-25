@@ -161,8 +161,9 @@ def apply(stage: Path):
                 text = admin_controller(text)
             elif relative == 'catalog/controller/extension/payment/tbank.php':
                 text = storefront(text)
-            elif source.name == 'TbankApi.php':
+            elif source.name == 'TbankOrderSync.php':
                 text = affiliate_ledger(text, '        return [')
+            elif source.name == 'TbankApi.php':
                 # 2.1 defines DIR_SYSTEM, while later OpenCart releases define DIR_STORAGE.
                 text = text.replace("defined('DIR_STORAGE') && realpath(DIR_STORAGE)", "realpath(self::storagePath())")
                 text = text.replace("defined('DIR_STORAGE') && DIR_STORAGE !== ''", "self::storagePath() !== ''")

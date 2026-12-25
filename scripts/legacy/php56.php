@@ -42,13 +42,13 @@ final class LegacySyntax extends NodeVisitorAbstract {
             });
             if ($sideEffects) throw new LogicException('Coalesced key requires single evaluation at line ' . $n->getStartLine());
             $isset = $n->left instanceof Expr\ArrayDimFetch && $n->left->var instanceof Expr\ClassConstFetch
-                ? new Expr\StaticCall(new Name('TbankLegacyPhp'), 'hasValue', [new Node\Arg($n->left->var), new Node\Arg($n->left->dim)])
+                ? new Expr\StaticCall(new Name\FullyQualified('TbankLegacyPhp'), 'hasValue', [new Node\Arg($n->left->var), new Node\Arg($n->left->dim)])
                 : new Expr\Isset_([$n->left]);
             $n = new Expr\Ternary($isset, $n->left, $n->right);
         } elseif ($n instanceof Expr\BinaryOp\Spaceship) {
-            $n = new Expr\StaticCall(new Name('TbankLegacyPhp'), 'compare', [new Node\Arg($n->left), new Node\Arg($n->right)]);
+            $n = new Expr\StaticCall(new Name\FullyQualified('TbankLegacyPhp'), 'compare', [new Node\Arg($n->left), new Node\Arg($n->right)]);
         } elseif ($n instanceof Expr\FuncCall && $n->name instanceof Name && $n->name->toLowerString() === 'random_bytes') {
-            $n = new Expr\StaticCall(new Name('TbankLegacyPhp'), 'randomBytes', $n->args);
+            $n = new Expr\StaticCall(new Name\FullyQualified('TbankLegacyPhp'), 'randomBytes', $n->args);
         } elseif ($n instanceof Expr\FuncCall && $n->name instanceof Name && $n->name->toLowerString() === 'dirname' && count($n->args) === 2) {
             if (!$n->args[1]->value instanceof Node\Scalar\Int_ || $n->args[1]->value->value < 1) throw new LogicException('Expected literal dirname depth');
             $value = $n->args[0]->value;

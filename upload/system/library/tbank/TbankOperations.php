@@ -1,7 +1,8 @@
 <?php
+require_once __DIR__ . '/Core/Checkout.php';
 
 /** Durable state shared by checkout, the order event and both reconciliation workers. */
-final class TbankOperations
+final class TbankOperations implements \OpenCarter\Acquiring\Core\AttemptRepository, \OpenCarter\Acquiring\Core\ClosingQueue
 {
     private $db;
 

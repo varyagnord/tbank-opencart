@@ -30,6 +30,11 @@ $check = function ($tone, $label, $overrides = [], $order = 23, $allowed = true)
     $rows = $method->invoke($c, [array_replace($base, $overrides)], $allowed, 0, $order);
     $got = [$rows[0]['payment_tone'], $rows[0]['payment_label']];
     if ($got !== [$tone, $label]) throw new RuntimeException(json_encode([$overrides, $got, $tone, $label], JSON_UNESCAPED_UNICODE));
+    $state = $rows[0]['status'];
+    if ($rows[0]['can_capture'] !== in_array($state, ['AUTHORIZED','PARTIAL_REVERSED'], true)
+        || $rows[0]['can_refund'] !== in_array($state, ['CONFIRMED','PARTIAL_REFUNDED'], true)) {
+        throw new RuntimeException('Unexpected admin actions for ' . $state);
+    }
     $count++;
     return $rows[0];
 };

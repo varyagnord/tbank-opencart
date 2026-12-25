@@ -73,7 +73,11 @@ def apply(stage: Path):
                 source = affiliate_recovery(source, "\n    }\n")
             file.write_text(source)
     api = library / "TbankApi.php"
-    source = affiliate_recovery(strings(api.read_text()), "\n        return ")
+    sync = library / "Platform/TbankOrderSync.php"
+    sync.write_text(affiliate_recovery(strings(sync.read_text()), "\n        return "))
+    settlement = library / "Provider/TbankSettlement.php"
+    settlement.write_text(strings(settlement.read_text()))
+    source = strings(api.read_text())
     source = source.replace("DIR_STORAGE", "TBANK_STORAGE_ROOT")
     source = change(source, "<?php\n", "<?php\nrequire_once __DIR__ . '/platform.php';\n")
     api.write_text(source)

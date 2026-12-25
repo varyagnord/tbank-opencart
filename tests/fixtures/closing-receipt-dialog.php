@@ -41,7 +41,7 @@ echo $engine->render($order ? 'tbank_order_tab.twig' : 'tbank.twig', $settings +
     'marking_help_json' => file_get_contents($upload . 'system/library/tbank/marking-help.json'),
     'tbank_view_version' => 2,
     'order_id' => 1, 'order_status_id' => 2, 'is_order_paid' => true,
-    'transactions' => [['order_id' => 1, 'payment_id' => '42', 'status' => 'CONFIRMED', 'needs_closing' => true,
+    'transactions' => [['order_id' => 1, 'payment_id' => '42', 'status' => 'CONFIRMED', 'can_refund' => true, 'needs_closing' => true,
         'receipt_icons'=>$receiptIcons, 'amount' => 104000, 'confirmed_amount' => 104000, 'remaining_kop' => 104000]],
     'receipt_documents_js'=>file_get_contents($upload . 'system/library/tbank/receipt-documents.js'),
     'can_manage_documents'=>true, 'receipt_email'=>'buyer@example.invalid', 'url_receipt_document'=>'/document',

@@ -886,7 +886,7 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         // 2. Validate SHA-256 Token signature (timing-safe) BEFORE persisting payload logs
-        if (!$api->verifyToken($payload)) {
+        if (!\OpenCarter\Tbank\Provider\Bank::forClient($api)->port('verify')->verify($payload)) {
             $context = ['payment_id' => $paymentId, 'status' => $status];
             if ($status !== 'RECEIPT') {
                 $context['order_id'] = (string)($payload['OrderId'] ?? '');
@@ -1083,11 +1083,6 @@ class ControllerExtensionPaymentTbank extends Controller
             $prevStatus        = strtoupper((string)($tx['status'] ?? ''));
             $prevConfirmed     = (int)($tx['confirmed_amount'] ?? 0);
             $prevRefunded      = TbankApi::cancelledAmount($tx, $status);
-            $prevSyncStatus    = strtoupper((string)($tx['order_sync_status'] ?? ''));
-            $prevSyncConfirmed = (int)($tx['order_sync_confirmed'] ?? 0);
-            $prevSyncRefunded  = (int)($tx['order_sync_refunded'] ?? 0);
-            $prevReconcileReq  = !empty($tx['reconcile_required']) ? 1 : 0;
-            $hasPendingPlan    = trim((string)($tx['order_sync_progress'] ?? '')) !== '';
 
             $rawWebhookStatus = $status;
             $holdOrderSync    = false;
@@ -1133,10 +1128,10 @@ class ControllerExtensionPaymentTbank extends Controller
                 );
 
                 if (in_array($status, ['PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true) && !$hasNewAmount) {
-                    $stateCheck = $api->getState($paymentId);
+                    $stateCheck = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
                 } elseif ($isPartialSuspicion) {
                     // Authoritative verification via GetState whenever REFUNDED/REVERSED contradicts NewAmount or partial operation Amount (e.g. SBP partial refund)
-                    $stateCheck = $api->getState($paymentId);
+                    $stateCheck = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
                 }
 
                 $rec = TbankApi::reconcileRefundState(
@@ -1209,23 +1204,13 @@ class ControllerExtensionPaymentTbank extends Controller
 
             // 5. Idempotency + crash-recovery checkpoint guard (critical on MyISAM where order writes are non-transactional):
             // Only skip OpenCart order update when BOTH transaction state AND order_sync_* checkpoint match AND no conflict reconcile is pending.
-            $trackedOrderStatuses = [
-                'AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'REVERSED',
-                'PARTIAL_REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED',
-            ];
-            $isTrackedOrderStatus = in_array($status, $trackedOrderStatuses, true);
-            $amountsUnchanged     = ($nextConfirmed === $prevConfirmed && $nextRefunded === $prevRefunded);
-            $orderSyncDone        = (
-                !$txMissingInDb
-                && $prevReconcileReq === 0
-                && !$hasPendingPlan
-                && !$holdOrderSync
-                && $prevSyncStatus === $status
-                && $prevSyncConfirmed === $nextConfirmed
-                && $prevSyncRefunded === $nextRefunded
-            );
-
-            if (!$txMissingInDb && !$holdOrderSync && $prevStatus === $status && $amountsUnchanged && (!$isTrackedOrderStatus || $orderSyncDone)) {
+            $isTrackedOrderStatus = in_array($status, TbankApi::RESOLVED_CHARGE_STATUSES, true);
+            if (!$txMissingInDb && !\OpenCarter\Acquiring\Core\ApplyObservation::needsWork(
+                $tx,
+                new \OpenCarter\Acquiring\Core\Settlement($prevStatus, $prevConfirmed, $prevRefunded),
+                new \OpenCarter\Acquiring\Core\Settlement($status, $nextConfirmed, $nextRefunded),
+                $holdOrderSync, $isTrackedOrderStatus
+            )) {
                 $this->respondPlain(200, 'OK');
                 return;
             }
@@ -1672,13 +1657,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 }
                 $stateAmount    = TbankApi::extractGatewayAmountKop($state);
                 $isPartialSame  = ($newStatus === $oldStatus && in_array($newStatus, ['PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true));
-                $hasPendingPlan = trim((string)($tx['order_sync_progress'] ?? '')) !== '';
-                $needsOrderSync = (
-                    !empty($tx['reconcile_required'])
-                    || $hasPendingPlan
-                    || strtoupper((string)($tx['order_sync_status'] ?? '')) !== $newStatus
-                    || (int)($tx['order_sync_confirmed'] ?? 0) !== (int)($tx['confirmed_amount'] ?? 0)
-                    || (int)($tx['order_sync_refunded'] ?? 0) !== TbankApi::cancelledAmount($tx, $newStatus)
+                $needsOrderSync = !\OpenCarter\Acquiring\Core\PaymentPolicy::applied(
+                    $tx, $newStatus, (int)($tx['confirmed_amount'] ?? 0), TbankApi::cancelledAmount($tx, $newStatus)
                 );
                 if ($newStatus !== $oldStatus || $isPartialSame || $needsOrderSync) {
                     $this->applyGatewayStatusUpdate(
@@ -1754,11 +1734,6 @@ class ControllerExtensionPaymentTbank extends Controller
             $txAmountMode      = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
             $confirmedPrev     = (int)($tx['confirmed_amount'] ?? 0);
             $refundedPrev      = TbankApi::cancelledAmount($tx, $newStatus);
-            $prevSyncStatus    = strtoupper((string)($tx['order_sync_status'] ?? ''));
-            $prevSyncConfirmed = (int)($tx['order_sync_confirmed'] ?? 0);
-            $prevSyncRefunded  = (int)($tx['order_sync_refunded'] ?? 0);
-            $prevReconcileReq  = !empty($tx['reconcile_required']) ? 1 : 0;
-            $hasPendingPlan    = trim((string)($tx['order_sync_progress'] ?? '')) !== '';
 
             // Never auto-confirm quarantined unverified webhook records without a saved Init attempt
             if ($txAmountMode === 'unverified_webhook' || $txAmount <= 0) {
@@ -1860,15 +1835,12 @@ class ControllerExtensionPaymentTbank extends Controller
                 return;
             }
 
-            $orderSyncDone = (
-                $prevReconcileReq === 0
-                && !$hasPendingPlan
-                && !$holdOrderSync
-                && $prevSyncStatus === $newStatus
-                && $prevSyncConfirmed === $nextConfirmed
-                && $prevSyncRefunded === $nextRefunded
-            );
-            if (!$holdOrderSync && $prevStatus === $newStatus && $nextConfirmed === $confirmedPrev && $nextRefunded === $refundedPrev && $orderSyncDone) {
+            if (!\OpenCarter\Acquiring\Core\ApplyObservation::needsWork(
+                $tx,
+                new \OpenCarter\Acquiring\Core\Settlement($prevStatus, $confirmedPrev, $refundedPrev),
+                new \OpenCarter\Acquiring\Core\Settlement($newStatus, $nextConfirmed, $nextRefunded),
+                $holdOrderSync
+            )) {
                 return;
             }
 
@@ -2103,7 +2075,7 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
         $clientIp = (string)($this->request->server['REMOTE_ADDR'] ?? '');
-        $result = $api->charge($paymentId, (string)$card['rebill_id'], $clientIp !== '' ? $clientIp : null);
+        $result = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('cards')->charge($paymentId, (string)$card['rebill_id'], $clientIp !== '' ? $clientIp : null);
         $this->finalizeSavedCardCharge($orderId, $storeId, $card, $savedCardId, $paymentId, (int)$init['amount_kop'], $result, $api, $isRepay);
     }
 
@@ -2141,7 +2113,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $authSource     = 'Charge';
         if (empty($chargeRes['Success']) || !in_array($chargeStatus, TbankApi::RESOLVED_CHARGE_STATUSES, true)) {
             // An error can be returned after the bank accepted Charge. An open Init is not proof of a decline.
-            $stateRes = $api->getState($paymentId);
+            $stateRes = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
             $chargeStatus = strtoupper(trim((string)($stateRes['Status'] ?? '')));
             if (empty($stateRes['Success']) || !in_array($chargeStatus, TbankApi::RESOLVED_CHARGE_STATUSES, true)) {
                 $this->sendSavedCardPending($paymentId);
@@ -2717,7 +2689,7 @@ class ControllerExtensionPaymentTbank extends Controller
         if (!empty($rawCards)) {
             try {
                 $api      = $this->createApiClient();
-                $apiCards = $api->getCardList($this->buildCustomerKey($customerId));
+                $apiCards = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('cards')->cards($this->buildCustomerKey($customerId));
                 if (is_array($apiCards) && !array_key_exists('ErrorCode', $apiCards) && !array_key_exists('Success', $apiCards) && (empty($apiCards) || isset($apiCards[0]))) {
                     $activeById = [];
                     $validList  = true;
@@ -2837,7 +2809,7 @@ class ControllerExtensionPaymentTbank extends Controller
         if (!empty($card['tbank_card_id']) && !empty($card['customer_key'])) {
             try {
                 $api = $this->createApiClient();
-                $api->removeCard((string)$card['customer_key'], (string)$card['tbank_card_id']);
+                \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('cards')->forget((string)$card['customer_key'], (string)$card['tbank_card_id']);
             } catch (\Throwable $e) {
                 // Continue local removal so customer is never blocked from unlinking an expired card
             }
@@ -3296,17 +3268,13 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function getCheckoutChannels(int $storeId, ?int $amount = null): array
     {
-        $channels = [];
-        foreach (['card', 'sbp_qr', 'tpay'] as $channel) {
-            $channels[$channel] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_enable_' . $channel, true);
+        require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
+        $thresholds = \OpenCarter\Tbank\Provider\Bank::channels(self::SBP_MIN_KOPEKS);
+        $enabled = [];
+        foreach ($thresholds as $channel => $minimum) {
+            $enabled[$channel] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_enable_' . $channel, true);
         }
-        if ($amount !== null) {
-            $channels['sbp_qr'] = $channels['sbp_qr'] && $amount >= self::SBP_MIN_KOPEKS;
-            if ($amount <= 0) {
-                return array_fill_keys(array_keys($channels), false);
-            }
-        }
-        return $channels;
+        return \OpenCarter\Acquiring\Core\PaymentPolicy::channels($thresholds, $enabled, $amount);
     }
 
     private function checkoutChannelNotice(int $storeId, ?int $amount, array $channels): string
@@ -3654,31 +3622,28 @@ class ControllerExtensionPaymentTbank extends Controller
 
         require_once DIR_SYSTEM . 'library/tbank/TbankInitRecovery.php';
         $operations = $this->operations();
-        $intent = ['order_id' => $orderId, 'reference' => $tbankOrderId];
         try {
-            if (!$operations->reserveInit($orderId, $orderStoreId, $snapshot)) {
-                return $this->initAwaitingLookup();
-            }
-            $res = $api->init($initParams);
-            if (\TbankInitRecovery::definitiveRejection($res)) {
-                $operations->finishInit($intent);
+            $provider = \OpenCarter\Tbank\Provider\Bank::forClient($api);
+            $checkout = new \OpenCarter\Acquiring\Core\StartPayment(
+                $operations, $provider->port('create'), new \OpenCarter\Tbank\Provider\CreationDecoder()
+            );
+            $result = $checkout->start(
+                $orderId, $orderStoreId, $tbankOrderId, $terminal, $amountKop, $snapshot, $initParams,
+                function ($created) use ($snapshot, $channel) {
+                    $this->model_extension_payment_tbank->createTransaction($snapshot + [
+                        'payment_id' => $created->id(), 'status' => 'NEW', 'payment_url' => $created->url(),
+                    ]);
+                    return self::isSafeHttpsUrl($created->url()) || $channel === 'sbp_qr';
+                }
+            );
+            if ($result->state() === 'rejected') {
                 return ['success' => false, 'error' => 'Банк отклонил создание платежа. Повторите попытку или обратитесь в магазин.'];
             }
-            $paymentId = (string)($res['PaymentId'] ?? '');
-            if (($res['Success'] ?? null) !== true || !preg_match('/^[0-9]{1,32}$/D', $paymentId)
-                || (string)($res['TerminalKey'] ?? $terminal) !== $terminal
-                || (string)($res['OrderId'] ?? $tbankOrderId) !== $tbankOrderId
-                || (isset($res['Amount']) && TbankApi::extractGatewayAmountKop($res) !== $amountKop)) {
+            if ($result->state() !== 'created') {
                 return $this->initAwaitingLookup();
             }
-            $paymentUrl = (string)($res['PaymentURL'] ?? '');
-            $this->model_extension_payment_tbank->createTransaction($snapshot + [
-                'payment_id' => $paymentId, 'status' => 'NEW', 'payment_url' => $paymentUrl,
-            ]);
-            if (!self::isSafeHttpsUrl($paymentUrl) && $channel !== 'sbp_qr') {
-                return $this->initAwaitingLookup();
-            }
-            $operations->finishInit($intent);
+            $paymentId = $result->id();
+            $paymentUrl = $result->url();
         } catch (\Throwable $error) {
             $this->model_extension_payment_tbank->addLog('WARNING', 'INIT_RECOVERY_REQUIRED', [], $orderId);
             return $this->initAwaitingLookup();
@@ -3767,14 +3732,14 @@ class ControllerExtensionPaymentTbank extends Controller
         // SBP QR: sanitize SVG and return as safe data URI for <img> rendering (prevents SVG script XSS)
         // Always fetch PAYLOAD independently so mobile bank link works even if SVG fails.
         if ($channel === 'sbp_qr') {
-            $qr = $api->getQr($paymentId, 'IMAGE');
+            $qr = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('qr')->qr($paymentId, 'IMAGE');
             if (!empty($qr['Success']) && !empty($qr['Data']) && is_string($qr['Data'])) {
                 $cleanSvg = self::sanitizeSvg((string)$qr['Data']);
                 if ($cleanSvg !== '') {
                     $response['qr_img_src'] = 'data:image/svg+xml;base64,' . base64_encode($cleanSvg);
                 }
             }
-            $qrPayload = $api->getQr($paymentId, 'PAYLOAD');
+            $qrPayload = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('qr')->qr($paymentId, 'PAYLOAD');
             if (!empty($qrPayload['Success']) && !empty($qrPayload['Data']) && self::isSafeHttpsUrl((string)$qrPayload['Data'])) {
                 $response['qr_payload'] = (string)$qrPayload['Data'];
             }
@@ -3795,7 +3760,7 @@ class ControllerExtensionPaymentTbank extends Controller
         if ($channel === 'tpay') {
             $tpayVersion = $this->resolveTinkoffPayVersion($api, $orderStoreId);
             if ($tpayVersion !== null) {
-                $tpayLink = $api->getTinkoffPayLink($paymentId, $tpayVersion);
+                $tpayLink = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('wallet')->walletLink($paymentId, $tpayVersion);
                 if (!empty($tpayLink['Success']) && !empty($tpayLink['Params']['RedirectUrl']) && self::isSafeHttpsUrl((string)$tpayLink['Params']['RedirectUrl'])) {
                     $response['payment_url'] = (string)$tpayLink['Params']['RedirectUrl'];
                 }
@@ -3818,14 +3783,17 @@ class ControllerExtensionPaymentTbank extends Controller
             if (!$tx || $tx['status'] !== 'NEW' || !empty($tx['reconcile_required'])) {
                 return false;
             }
-            $state = $api->getState($paymentId);
+            $state = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
             if (($state['Success'] ?? null) !== true || (string)($state['TerminalKey'] ?? '') !== $tx['terminal_key']
                 || (string)($state['OrderId'] ?? '') !== $tx['tbank_order_id'] || (string)($state['PaymentId'] ?? '') !== $paymentId) {
                 return false;
             }
             if (($state['Status'] ?? '') === 'NEW') {
-                $reply = $api->cancel($paymentId);
-                if (($reply['Success'] ?? null) !== true || (string)($reply['PaymentId'] ?? '') !== $paymentId
+                $result = \OpenCarter\Tbank\Provider\Bank::adjust(
+                    $api, $model, $tx, 'release', new \OpenCarter\Acquiring\Core\Adjustment($paymentId), (int)$tx['amount']
+                );
+                $reply = $result->evidence();
+                if ($result->state() !== \OpenCarter\Acquiring\Core\AdjustmentResult::ACCEPTED || (string)($reply['PaymentId'] ?? '') !== $paymentId
                     || ($reply['Status'] ?? '') !== 'CANCELED') {
                     return false;
                 }
@@ -3835,7 +3803,7 @@ class ControllerExtensionPaymentTbank extends Controller
             if (!in_array($status, ['CANCELED', 'DEADLINE_EXPIRED', 'REJECTED'], true)) {
                 return false;
             }
-            $model->updateTransaction($paymentId, ['status' => $status, 'order_sync_status' => $status]);
+            $model->updateTransaction($paymentId, ['status' => $status, 'order_sync_status' => $status, 'reconcile_required' => 0]);
             return true;
         } catch (\Throwable $error) {
             $model->addLog('WARNING', 'UNSHOWN_PAYMENT_CANCEL_UNCERTAIN', [], null, $paymentId);
@@ -3858,7 +3826,7 @@ class ControllerExtensionPaymentTbank extends Controller
             return !empty($cached['allowed']) ? (string)$cached['version'] : null;
         }
 
-        $statusRes = $api->getTinkoffPayStatus();
+        $statusRes = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('wallet')->walletStatus();
         $allowed   = !empty($statusRes['Success']) && !empty($statusRes['Params']['Allowed']);
         $version   = trim((string)($statusRes['Params']['Version'] ?? ''));
         if ($version === '' || !preg_match('/^[0-9]+\.[0-9]+$/', $version)) {
@@ -4557,40 +4525,15 @@ class ControllerExtensionPaymentTbank extends Controller
             $amountMode = 'full';
         }
 
-        $notes  = [];
-        $baseKop = $fullKop;
-
-        if ($amountMode === 'without_shipping' && $orderId > 0) {
-            $totals  = $this->model_extension_payment_tbank->getOrderTotals($orderId);
-            $shipKop = 0;
-            foreach ($totals as $tot) {
-                if (($tot['code'] ?? '') === 'shipping') {
-                    $shipKop += (int)round((float)($tot['value'] ?? 0) * $rate * 100);
-                }
-            }
-            if ($shipKop > 0 && $fullKop > $shipKop) {
-                $baseKop = max(100, $fullKop - $shipKop);
-                $notes[] = 'Без учёта стоимости доставки';
-            }
-        } elseif ($amountMode === 'percent') {
-            $pct = (float)($this->hasStoreSetting($orderStoreId, 'payment_tbank_prepayment_percent') ? $this->getStoreSettingValue($orderStoreId, 'payment_tbank_prepayment_percent', 30) : 30);
-            $pct = max(1.0, min(100.0, $pct));
-            $baseKop = max(100, (int)round($fullKop * ($pct / 100.0)));
-            if ($pct < 99.99) {
-                $notes[] = 'Предоплата ' . rtrim(rtrim(number_format($pct, 1, '.', ''), '0'), '.') . '%';
-            }
-        } elseif ($amountMode === 'fixed') {
-            $fixedRub = (float)($this->hasStoreSetting($orderStoreId, 'payment_tbank_prepayment_fixed') ? $this->getStoreSettingValue($orderStoreId, 'payment_tbank_prepayment_fixed', 1000) : 1000);
-            $fixedKop = max(100, (int)round($fixedRub * 100));
-            $baseKop  = min($fullKop, $fixedKop);
-            if ($baseKop < $fullKop) {
-                $notes[] = 'Фиксированная предоплата';
-            }
-        }
-
-        // A checkout channel never changes the retail price. OpenCart totals can apply
-        // ordinary coupons or promotions before the shopper selects a payment channel.
-        $baseKop = min($fullKop, $baseKop);
+        require_once DIR_SYSTEM . 'library/tbank/Core/Pricing.php';
+        $totals = $amountMode === 'without_shipping' && $orderId > 0
+            ? $this->model_extension_payment_tbank->getOrderTotals($orderId) : [];
+        $percent = $amountMode === 'percent' && $this->hasStoreSetting($orderStoreId, 'payment_tbank_prepayment_percent')
+            ? (float)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_prepayment_percent', 30) : 30;
+        $fixed = $amountMode === 'fixed' && $this->hasStoreSetting($orderStoreId, 'payment_tbank_prepayment_fixed')
+            ? (float)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_prepayment_fixed', 1000) : 1000;
+        $quote = \OpenCarter\Acquiring\Core\Pricing::quote($fullKop, $amountMode, $totals, $rate, $percent, $fixed);
+        $baseKop = $quote['amount'];
         $finalKop = $baseKop;
         $discountKop = 0;
         $feeKop = 0;
@@ -4608,7 +4551,7 @@ class ControllerExtensionPaymentTbank extends Controller
             'fee_kop'         => $feeKop,
             'final_kop'       => $finalKop,
             'final_formatted' => $finalFormatted,
-            'note'            => implode(' · ', $notes),
+            'note'            => $quote['note'],
         ];
     }
 
@@ -4743,7 +4686,8 @@ class ControllerExtensionPaymentTbank extends Controller
     private function getStateForPayment(int $storeId, array $tx, string $paymentId): array
     {
         try {
-            return $this->createApiClient($storeId, (string)$tx['terminal_key'])->getState($paymentId);
+            $api = $this->createApiClient($storeId, (string)$tx['terminal_key']);
+            return \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
         } catch (\RuntimeException $error) {
             return [];
         }
@@ -4760,7 +4704,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $this->load->model('extension/payment/tbank');
         $options['logging_enabled'] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_logging_enabled', false);
         $options['mask_sensitive'] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_mask_sensitive', true);
-        return new TbankApi($options, function (string $level, string $method, array $context) {
+        return \OpenCarter\Tbank\Provider\Bank::client($options, function (string $level, string $method, array $context) {
             $this->model_extension_payment_tbank->addLog($level, $method, $context);
         });
     }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build the three T-Bank installers from the shared OpenCart implementation."""
+"""Build an isolated OpenCart acquiring extension using a trusted product manifest."""
 import argparse
 import hashlib
+import json
 import importlib.util
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -14,39 +14,15 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'scripts'
 PORTS = ('oc21', 'oc23', 'oc4')
+PRODUCTS = json.loads((TOOLS / 'products.json').read_text())
 
 
-def package_version():
-    api = ROOT / 'upload/system/library/tbank/TbankApi.php'
-    return re.search(r"MODULE_VERSION = '([\d.]+)'", api.read_text()).group(1)
-
-
-def apply_port(port, stage):
-    spec = importlib.util.spec_from_file_location('tbank_' + port, ROOT / 'ports' / port / 'build.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.apply(stage)
-
-
-def validate_layout(port, stage):
-    files = {path.relative_to(stage).as_posix() for path in stage.rglob('*') if path.is_file()}
-    if port == 'oc4':
-        required = {'install.json', 'admin/controller/payment/tbank.php', 'catalog/model/payment/tbank.php'}
-        allowed = ('admin/', 'catalog/', 'system/')
-    elif port == 'oc23':
-        required = {'upload/admin/view/template/extension/payment/tbank.' + ext for ext in ('tpl', 'twig')}
-        # Native OC3 marketplace/install validates every destination before moving any files.
-        allowed = ('upload/admin/controller/extension/', 'upload/admin/model/extension/',
-                   'upload/admin/language/', 'upload/admin/view/template/extension/',
-                   'upload/catalog/controller/extension/', 'upload/catalog/model/extension/',
-                   'upload/catalog/language/', 'upload/catalog/view/theme/', 'upload/system/library/tbank/')
-    else:
-        required = {'upload/admin/controller/payment/tbank.php', 'upload/catalog/controller/module/tbank.php',
-                    'upload/catalog/view/theme/default/template/payment/tbank.tpl'}
-        allowed = ('upload/admin/', 'upload/catalog/', 'upload/system/library/tbank/')
-    unexpected = [name for name in files - required if not name.startswith(allowed)]
-    if unexpected or not required.issubset(files):
-        raise ValueError(f'{port} installer paths: missing {sorted(required - files)}, unexpected {unexpected}')
+def load_driver(product):
+    file = ROOT / product['ports'] / 'build.py'
+    spec = importlib.util.spec_from_file_location(product['namespace'] + '_installer', file)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    return driver
 
 
 def make_zip(stage, target):
@@ -72,29 +48,29 @@ def make_zip(stage, target):
         pending.unlink(missing_ok=True)
 
 
-def build(port, output, twig):
-    version = package_version()
-    filenames = {'oc21': f'tbank_opencart21_v{version}.ocmod.zip',
-                 'oc23': f'tbank_opencart23-3x_v{version}.ocmod.zip',
-                 'oc4': 'tbank.ocmod.zip'}
-    with tempfile.TemporaryDirectory(prefix='tbank-installer-') as name:
+def build(port, output, twig, provider='tbank'):
+    product = PRODUCTS[provider]
+    driver = load_driver(product)
+    version = driver.package_version()
+    filename = product['archives'][port].format(version=version)
+    with tempfile.TemporaryDirectory(prefix=provider + '-installer-') as name:
         stage = Path(name)
         upload = stage if port == 'oc4' else stage / 'upload'
-        shutil.copytree(ROOT / 'upload', upload, dirs_exist_ok=True)
-        if port != 'oc4':
-            if not twig or not Path(twig).is_file():
-                raise SystemExit('Pass --twig-autoload pointing to OpenCart 3.0.3.8 system/storage/vendor/autoload.php')
-            if not (TOOLS / 'vendor/autoload.php').is_file():
-                raise SystemExit('Install the build dependency with composer install --working-dir=scripts')
-            shutil.copyfile(TOOLS / 'legacy/TemplateValue.php', upload / 'system/library/tbank/TemplateValue.php')
-            subprocess.run(['php','-d','error_reporting=22527',str(TOOLS / 'legacy/template.php'),str(twig),
-                            *map(str, sorted(upload.rglob('*.twig')))], check=True)
-        apply_port(port, stage)
-        if port != 'oc4':
-            shutil.copyfile(TOOLS / 'legacy/LegacyPhp.php', upload / 'system/library/tbank/LegacyPhp.php')
-            subprocess.run(['php', str(TOOLS / 'legacy/php56.php'), str(upload)], check=True)
-        validate_layout(port, stage)
-        package = output / filenames[port]
+        shutil.copytree(ROOT / product['source'], upload, dirs_exist_ok=True)
+        shared = ROOT / 'upload/system/library/tbank/Core'
+        target = upload / product['library'] / 'Core'
+        if (ROOT / product['source'] / product['library'] / 'Core').resolve() != shared.resolve():
+            # A second product receives the same shared source, never a copy of the T-Bank adapter.
+            shutil.copytree(shared, target)
+        library = upload / product['library']
+        if not (library / product['bootstrap']).is_file():
+            raise ValueError(f'Missing provider bootstrap for {provider}')
+        subprocess.run(['php', str(TOOLS / 'assemble.php'), str(upload), product['namespace']], check=True)
+        driver.compile_product(port, stage, upload, twig, product)
+        required = [library / product['bootstrap'], library / 'Core/Provider.php']
+        if not all(path.is_file() for path in required):
+            raise ValueError(f'{provider} lost required files after platform compilation')
+        package = output / filename
         make_zip(stage, package)
         print(hashlib.sha256(package.read_bytes()).hexdigest(), package)
         return package
@@ -102,9 +78,10 @@ def build(port, output, twig):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--provider', choices=sorted(PRODUCTS), default='tbank')
     parser.add_argument('--port', choices=PORTS, action='append')
     parser.add_argument('--output', type=Path, default=ROOT / 'dist')
     parser.add_argument('--twig-autoload', default=os.environ.get('OC3_TWIG_AUTOLOAD'))
     args = parser.parse_args()
     for port in args.port or PORTS:
-        build(port, args.output, args.twig_autoload)
+        build(port, args.output, args.twig_autoload, args.provider)

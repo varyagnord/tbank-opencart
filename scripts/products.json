@@ -1,0 +1,14 @@
+{
+  "tbank": {
+    "source": "upload",
+    "namespace": "Tbank",
+    "library": "system/library/tbank",
+    "bootstrap": "Provider/Bank.php",
+    "ports": "ports",
+    "archives": {
+      "oc21": "tbank_opencart21_v{version}.ocmod.zip",
+      "oc23": "tbank_opencart23-3x_v{version}.ocmod.zip",
+      "oc4": "tbank.ocmod.zip"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/Provider/Bank.php';
 
 final class TbankClosingReceipt
 {
@@ -58,7 +59,7 @@ final class TbankClosingReceipt
         }
 
         try {
-            $response = $api->sendClosingReceipt($paymentId, $receipt);
+            $response = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('close')->close($paymentId, $receipt);
         } catch (\Throwable $e) {
             return ['Success' => false, 'receipt_outcome' => 'review', 'Message' => self::REVIEW_MESSAGE];
         }

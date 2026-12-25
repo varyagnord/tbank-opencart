@@ -1381,7 +1381,7 @@ class ControllerExtensionPaymentTbank extends Controller
             }
 
             $api  = $this->createApiClient($this->request->post, $storeId);
-            $json = $api->testConnection();
+            $json = \OpenCarter\Tbank\Provider\Bank::forClient($api)->port('diagnose')->diagnose();
             $this->sendJson($json);
         } catch (\Throwable $e) {
             $this->sendJson([
@@ -2166,12 +2166,11 @@ class ControllerExtensionPaymentTbank extends Controller
 
             $txStatus        = strtoupper((string)($tx['status'] ?? ''));
             $txAmount        = (int)$tx['amount'];
-            $txFeeKop        = max(0, (int)($tx['fee_amount'] ?? 0));
-            $txExclShp       = ((string)($tx['amount_mode'] ?? 'full') === 'without_shipping');
-            $confirmedKop    = (int)($tx['confirmed_amount'] ?? 0);
+            $confirmedKop = (int)($tx['confirmed_amount'] ?? 0);
             $alreadyRefunded = TbankApi::cancelledAmount($tx, $txStatus);
-            $effectiveBase   = ($confirmedKop > 0 && $confirmedKop <= $txAmount) ? $confirmedKop : $txAmount;
-            $remainingKop    = max(0, $effectiveBase - $alreadyRefunded);
+            $limits = \OpenCarter\Acquiring\Core\PaymentPolicy::limits($txAmount, $confirmedKop, $alreadyRefunded);
+            $effectiveBase = $limits['base'];
+            $remainingKop = $limits['remaining'];
 
             if (($tx['pay_type'] ?? '') === 'T' && !TbankApi::hasHoldAccounting($tx)) {
                 $this->sendJson(['Success' => false, 'error' => TbankApi::HOLD_SCHEMA_MESSAGE]);
@@ -2189,738 +2188,41 @@ class ControllerExtensionPaymentTbank extends Controller
 
             $api = in_array($action, ['resolve_closing_receipt', 'reconcile_order'], true) ? null : $this->createApiClient([], $orderStoreId, (string)$tx['terminal_key']);
 
+            $command = [
+                'paymentId' => $paymentId,
+                'tx' => $tx,
+                'mode' => $mode,
+                'amountKop' => $amountKop,
+                'selectedQtyMap' => $selectedQtyMap,
+                'includeShipping' => $includeShipping,
+                'includeFee' => $includeFee,
+                'txStatus' => $txStatus,
+                'txAmount' => $txAmount,
+                'remainingKop' => $remainingKop,
+                'orderInfoForStore' => $orderInfoForStore,
+                'orderStoreId' => $orderStoreId,
+                'confirmedKop' => $confirmedKop,
+                'alreadyRefunded' => $alreadyRefunded,
+                'effectiveBase' => $effectiveBase,
+            ];
             switch ($action) {
                 case 'resolve_closing_receipt':
-                    require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
-                    $attempt = (string)($this->request->post['receipt_attempt'] ?? '');
-                    $outcome = (string)($this->request->post['receipt_outcome'] ?? '');
-                    if (!\TbankClosingReceipt::resolve($this->db, $tx, $attempt, $outcome)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Эта попытка уже обработана или устарела. Обновите карточку заказа.']);
-                        return;
-                    }
-                    $note = $outcome === 'found'
-                        ? 'Менеджер сверил закрывающий чек с кассой и подтвердил его выдачу.'
-                        : 'Менеджер подтвердил по данным кассы отсутствие чека и запроса в очереди.';
-                    $this->model_extension_payment_tbank->addSilentOrderHistoryNote((int)$tx['order_id'], $note);
-                    $this->model_extension_payment_tbank->addLog('INFO', 'SendClosingReceipt:Reconciled', [
-                        'outcome' => $outcome,
-                        'user_id' => (int)$this->user->getId(),
-                    ], (int)$tx['order_id'], $paymentId);
-                    $this->sendJson(['Success' => true]);
+                    $this->executeResolveClosingReceipt($command);
                     return;
-
                 case 'confirm':
-                    if (!in_array($txStatus, ['AUTHORIZED', 'PARTIAL_REVERSED'], true)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Подтверждение (Confirm) доступно только для платежей в холде (текущий статус: ' . $txStatus . ').']);
-                        return;
-                    }
-                    if ($remainingKop <= 0) {
-                        $this->sendJson(['Success' => false, 'error' => 'По данному холду не осталось доступной суммы для списания.']);
-                        return;
-                    }
-
-                    if (!$orderInfoForStore) {
-                        throw new \RuntimeException('Для списания не найден заказ, связанный с холдом.');
-                    }
-                    $builder = $this->createReceiptBuilder([], $orderStoreId);
-                    $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId, $tx);
-                    $comparison = null;
-                    $original = $this->transactionBreakdown($tx, $builder, $rate, $orderInfoForStore, $comparison);
-                    $capture = $this->captureDetails($tx, $original, $remainingKop, $orderStoreId, $comparison);
-                    if ($capture['blocked'] !== '') {
-                        throw new \RuntimeException($capture['blocked']);
-                    }
-                    $expected = $this->request->post['expected_remaining_kop'] ?? null;
-                    $sourceKey = (string)($this->request->post['confirm_source'] ?? '');
-                    if ((($expected !== null || $remainingKop < $txAmount) && (string)$expected !== (string)$remainingKop)
-                        || ($sourceKey !== '' && !hash_equals($capture['key'], $sourceKey))) {
-                        throw new \RuntimeException('Состав или сумма холда изменились. Откройте списание заново.');
-                    }
-                    $available = $capture['available'];
-                    $selected = $available;
-                    $receipt = null;
-                    $targetKop = $mode === 'custom' ? (int)$amountKop : $remainingKop;
-                    if ($mode === 'items') {
-                        if ($capture['requires_items'] && (string)($this->request->post['confirm_composition_verified'] ?? '') !== '1') {
-                            throw new \RuntimeException('Сверьте остаток с фактически продаваемыми позициями и подтвердите выбор.');
-                        }
-                        $selected = \TbankRefundItems::select($available ?? $original, $selectedQtyMap, $includeShipping, $includeFee);
-                        if ($selected === null) {
-                            throw new \RuntimeException('Выбранная позиция, количество или доставка уже недоступны. Откройте списание заново.');
-                        }
-                        $targetKop = \TbankRefundItems::total($selected);
-                    } elseif ($capture['requires_items'] || ($capture['fiscal'] && $targetKop !== $remainingKop)) {
-                        throw new \RuntimeException('Для верного чека списания выберите фактически продаваемые позиции.');
-                    }
-                    if ($targetKop <= 0 || $targetKop > $remainingKop) {
-                        throw new \RuntimeException('Сумма списания превышает доступный остаток холда.');
-                    }
-                    $confirmedItemsJson = '';
-                    if ($targetKop < $txAmount) {
-                        if ($selected !== null && \TbankRefundItems::total($selected) === $targetKop) {
-                            $confirmedItemsJson = \TbankRefundItems::captureSnapshot($selected);
-                        } else {
-                            $confirmedItemsJson = (string)json_encode(['mode' => 'custom', 'amount_kop' => $targetKop]);
-                        }
-                    }
-                    if ($capture['fiscal']) {
-                        $document = $capture['document'];
-                        $source = $document === null ? null : json_decode($document, true);
-                        if ($document !== null && !is_array($source)) {
-                            throw new \RuntimeException('Не удалось прочитать состав исходного чека.');
-                        }
-                        $receipt = $mode !== 'items' && $targetKop === $txAmount && $source !== null
-                            ? $builder->fullCaptureReceipt($source, $orderInfoForStore, $targetKop)
-                            : $builder->buildCapturedReceipt($orderInfoForStore, $original, $selected, $source);
-                    }
-
-                    require_once DIR_SYSTEM . 'library/tbank/TbankHoldCapture.php';
-                    $res = \TbankHoldCapture::submit($this->model_extension_payment_tbank, $api, $tx, $targetKop, $receipt, $confirmedItemsJson);
-                    if (!empty($res['Success'])) {
-                        $newStatus = 'CONFIRMED';
-                        $this->syncOrderStatusFromAdmin(
-                            (int)$tx['order_id'],
-                            $newStatus,
-                            $paymentId,
-                            $targetKop,
-                            ($targetKop < $txAmount) ? 'Частичное подтверждение холда (Confirm)' : 'Подтверждение списания (Confirm)',
-                            $orderStoreId,
-                            $newStatus . ':' . $targetKop . ':0',
-                            (string)($tx['order_sync_progress'] ?? '')
-                        );
-                        $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $targetKop, 0);
-                    }
-                    $this->sendJson($res);
+                    $this->executeConfirm($command, $api);
                     return;
-
                 case 'cancel':
-                    $expectedRemaining = $this->request->post['expected_remaining_kop'] ?? null;
-                    if ($expectedRemaining !== null && (string)$expectedRemaining !== (string)$remainingKop) {
-                        $this->sendJson(['Success' => false, 'error' => 'Остаток платежа изменился. Откройте окно возврата заново.']);
-                        return;
-                    }
-
-                    $isHoldOrPreAuth = in_array($txStatus, ['NEW', 'FORM_SHOWED', 'AUTHORIZED', 'PARTIAL_REVERSED'], true);
-                    $isClosingSent   = !empty($tx['closing_receipt_sent']);
-                    $fiscalEnabled = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_fiscal_enabled', false);
-                    $builder = $this->createReceiptBuilder([], $orderStoreId);
-                    $rate = $this->resolveOrderBankRate($orderInfoForStore ?: [], [], $orderStoreId, $tx);
-                    $refund = $this->refundBreakdown(
-                        $tx, $this->transactionBreakdown($tx, $builder, $rate), $effectiveBase, $alreadyRefunded, $isHoldOrPreAuth, $fiscalEnabled
-                    );
-                    if (!empty($tx['capture_receipt_review']) && ($mode !== 'full' || $alreadyRefunded !== 0 || $isClosingSent)) {
-                        throw new \RuntimeException(TbankReceiptBuilder::CAPTURE_REVIEW_MESSAGE);
-                    }
-                    if ($mode !== 'full' && in_array($txStatus, ['NEW', 'FORM_SHOWED'], true)) {
-                        throw new \RuntimeException('До авторизации можно отменить только весь платёж.');
-                    }
-                    if ($mode === 'custom' && $isHoldOrPreAuth && $fiscalEnabled) {
-                        throw new \RuntimeException('Для частичной отмены холда выберите позиции исходного чека. Также доступна полная отмена остатка.');
-                    }
-                    $selectedRefund = null;
-                    $refundBlocked = $this->refundBlockReason($tx, $remainingKop, $isHoldOrPreAuth, $refund !== null, $fiscalEnabled, $orderStoreId, $mode === 'custom');
-                    if ($refundBlocked !== '') {
-                        $this->sendJson(['Success' => false, 'error' => $refundBlocked]);
-                        return;
-                    }
-
-                    $sourceKey = $refund['source_key'] ?? '';
-                    $submittedSource = (string)($this->request->post['refund_source'] ?? '');
-                    if (($mode === 'items' || $submittedSource !== '') && !hash_equals($sourceKey, $submittedSource)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Состав чека изменился. Откройте окно возврата заново.']);
-                        return;
-                    }
-                    $receipt = null;
-                    $targetKop = $mode === 'custom' ? $amountKop : $remainingKop;
-                    if ($mode === 'items') {
-                        $selectedRefund = $refund === null ? null : \TbankRefundItems::select($refund['available'], $selectedQtyMap, $includeShipping, $includeFee);
-                        if ($selectedRefund === null || (!empty($this->request->post['marking_json']) && $this->request->post['marking_json'] !== '{}')) {
-                            $this->sendJson(['Success' => false, 'error' => 'Выбранные позиции или коды маркировки недоступны. Откройте окно возврата заново.']);
-                            return;
-                        }
-                        $targetKop = \TbankRefundItems::total($selectedRefund);
-                    } elseif ($mode === 'full' && $refund !== null) {
-                        $selectedRefund = $refund['available'];
-                    }
-                    if ($targetKop <= 0 || $targetKop > $remainingKop) {
-                        $this->sendJson(['Success' => false, 'error' => 'Сумма возврата должна быть положительной и укладываться в остаток платежа.']);
-                        return;
-                    }
-                    if ($mode === 'custom' && !empty($refund['marked'])) {
-                        $this->sendJson(['Success' => false, 'error' => 'Для возврата маркированного товара выберите строки с его кодами.']);
-                        return;
-                    }
-                    $mirror = $alreadyRefunded === 0 && $targetKop === $effectiveBase && !$isClosingSent;
-                    // When Amount is omitted, Cancel uses the original Init amount.
-                    $apiAmountKop = $mirror && $targetKop === $txAmount ? null : $targetKop;
-                    $returnedMarkNow = [];
-                    if ($isHoldOrPreAuth && $fiscalEnabled && $targetKop < $remainingKop) {
-                        if ($selectedRefund === null || empty($refund['source'])) {
-                            throw new \RuntimeException('Для частичной отмены нужны позиции исходного чека. Сверьте состав в кассе.');
-                        }
-                        $receipt = $builder->buildCapturedReceipt($orderInfoForStore ?: [], $refund['paid'], $selectedRefund, $refund['source']);
-                    }
-                    if (!$isHoldOrPreAuth && $fiscalEnabled && !$mirror) {
-                        if (empty($refund['source'])) {
-                            $this->sendJson(['Success' => false, 'error' => 'Для возврата требуется исходный состав фискального чека.']);
-                            return;
-                        }
-                        $allocation = [];
-                        $receipt = $builder->buildRefundFromSource($refund['source'], $selectedRefund ?? $refund['available'], $orderInfoForStore ?: [], $targetKop, $allocation);
-                        if ($mode === 'custom') {
-                            $selectedRefund = $refund['available'];
-                            foreach ($selectedRefund['items'] as &$row) {
-                                $allocated = $allocation[$row['order_product_id']];
-                                $left = $row['line_total_kop'] - $allocated;
-                                $quantity = (float)$row['quantity'];
-                                if ($left < 0 || ($left > 0 && floor($quantity) === $quantity && $left < $quantity)) {
-                                    throw new \RuntimeException('После компенсации остаток позиции слишком мал для указанного количества. Выберите позиции или измените сумму.');
-                                }
-                                $row['quantity'] = 0;
-                                $row['line_total_kop'] = $allocated;
-                            }
-                            unset($row);
-                        }
-                        $returnedCodes = array_column(array_column($receipt['Items'], 'MarkCode'), 'Value');
-                        $savedMarks = json_decode((string)($tx['marking_data'] ?? ''), true);
-                        foreach ((array)$savedMarks as $id => $entry) {
-                            $codes = array_values(array_intersect($entry['codes'] ?? [], $returnedCodes));
-                            if ($codes) {
-                                $returnedMarkNow[$id] = ['codes' => $codes];
-                            }
-                        }
-                    }
-
-                    $requestId = TbankApi::cancellationRequestId($paymentId, $isHoldOrPreAuth, $alreadyRefunded, $targetKop, $receipt);
-                    $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 1]);
-                    $res = $api->cancel($paymentId, $apiAmountKop, $receipt, $requestId);
-                    $uncertain = !empty($res['_transport_error']) || ($res['ErrorCode'] ?? '') === 'INVALID_JSON'
-                        || (isset($res['PaymentId']) && (string)$res['PaymentId'] !== $paymentId)
-                        || (isset($res['TerminalKey']) && (string)$res['TerminalKey'] !== (string)$tx['terminal_key'])
-                        || !is_bool($res['Success'] ?? null)
-                        || ($res['Success'] ? (empty($res['Status']) || (string)($res['ErrorCode'] ?? '0') !== '0')
-                            : (!isset($res['ErrorCode']) || (string)$res['ErrorCode'] === '0'));
-                    if ($uncertain) {
-                        $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 1]);
-                        $this->sendJson(['Success' => false, 'error' => 'Банк не подтвердил результат по этому платежу. Перед повтором выполните сверку.']);
-                        return;
-                    }
-                    if ($res['Success'] === false) {
-                        $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 0]);
-                    }
-                    if (!empty($res['Success'])) {
-                        $rawBankStatus = strtoupper(trim((string)($res['Status'] ?? ($isHoldOrPreAuth ? 'REVERSED' : 'REFUNDED'))));
-
-                        $expectedStatuses = $isHoldOrPreAuth ? ['REVERSED', 'PARTIAL_REVERSED'] : ['REFUNDED', 'PARTIAL_REFUNDED'];
-                        if (in_array($txStatus, ['NEW', 'FORM_SHOWED'], true)) {
-                            $expectedStatuses[] = 'CANCELED';
-                        }
-                        if (!in_array($rawBankStatus, $expectedStatuses, true)) {
-                            $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 1]);
-                            $this->sendJson(['Success' => false, 'error' => 'Банк ещё не подтвердил результат этой операции. Сверьте статус и остаток перед повтором.']);
-                            return;
-                        }
-
-                        // Re-read latest DB state inside lock
-                        $freshTx       = $this->model_extension_payment_tbank->getTransactionByPaymentId($paymentId) ?: $tx;
-                        $prevRefunded  = TbankApi::cancelledAmount($freshTx, $txStatus);
-                        $prevPending   = max(0, (int)($freshTx['admin_refunded_pending'] ?? 0));
-                        $freshConfKop  = max(0, (int)($freshTx['confirmed_amount'] ?? $confirmedKop));
-                        $bankNewAmtKop = (isset($res['NewAmount']) && is_numeric($res['NewAmount'])) ? max(0, (int)$res['NewAmount']) : null;
-
-                        $isRefundOrReversalStatus = in_array($rawBankStatus, ['REFUNDED', 'REVERSED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true);
-
-                        $newStatus      = $rawBankStatus;
-                        $finalRefunded  = $prevRefunded;
-                        $holdOrderSync  = false;
-                        $conflictReason = '';
-                        $addedNow       = 0;
-                        $rec            = null;
-                        $stateVerify    = null;
-
-                        if ($isRefundOrReversalStatus) {
-                            // Cross-check via GetState whenever bank returns full REFUNDED/REVERSED while NewAmount > 0 or requested partial < remaining
-                            $isContradictoryFull = (
-                                in_array($rawBankStatus, ['REFUNDED', 'REVERSED'], true)
-                                && (
-                                    ($bankNewAmtKop !== null && $bankNewAmtKop > 0)
-                                    || ($targetKop > 0 && $targetKop < $effectiveBase)
-                                )
-                            );
-                            if ($isContradictoryFull) {
-                                $stateVerify = $api->getState($paymentId);
-                            }
-
-                            $rec = TbankApi::reconcileRefundState(
-                                $rawBankStatus,
-                                $effectiveBase,
-                                $prevRefunded,
-                                $bankNewAmtKop,
-                                $targetKop > 0 ? $targetKop : null,
-                                $stateVerify
-                            );
-
-                            $newStatus      = (string)$rec['status'];
-                            $finalRefunded  = (int)$rec['refunded_amount'];
-                            $holdOrderSync  = !empty($rec['hold_order_sync']);
-                            $conflictReason = (string)($rec['reason'] ?? '');
-                            $addedNow       = max(0, $finalRefunded - $prevRefunded);
-                        }
-
-                        $updateData = [
-                            'status'          => $newStatus,
-                            TbankApi::cancellationColumn($txStatus) => $finalRefunded,
-                        ];
-
-                        if ($isRefundOrReversalStatus) {
-                            if (in_array($newStatus, ['PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true) && $addedNow > 0 && !$holdOrderSync) {
-                                // Mark delta as pending so upcoming T-Bank PARTIAL_* webhook does not double-count it
-                                $updateData['admin_refunded_pending'] = min($effectiveBase, $prevPending + $addedNow);
-                            } elseif (in_array($newStatus, ['REFUNDED', 'REVERSED'], true)) {
-                                $updateData['admin_refunded_pending'] = 0;
-                            }
-                            if ($holdOrderSync) {
-                                $updateData['reconcile_required'] = 1;
-                            }
-                        } elseif ($newStatus === 'CANCELED') {
-                            // Unpaid payment canceled before capture — never treat as refund or touch refunded_amount
-                            $updateData['admin_refunded_pending'] = 0;
-                        }
-
-                        $confirmedRefund = $isRefundOrReversalStatus && !empty($res['Status']) && empty($rec['needs_reconcile'])
-                            && $addedNow === $targetKop && $addedNow > 0;
-                        if ($confirmedRefund && $selectedRefund !== null) {
-                            $updateData['refund_balance_json'] = \TbankRefundItems::record(
-                                $refund['paid'], $refund['kind'], $refund['available'], $selectedRefund, $finalRefunded
-                            );
-                        }
-                        if ($confirmedRefund && !empty($returnedMarkNow)) {
-                            $refundedMarkingMap = json_decode((string)($tx['refunded_marking_data'] ?? ''), true);
-                            $mergedReturned = $this->mergeReturnedMarking((array)$refundedMarkingMap, $returnedMarkNow);
-                            $updateData['refunded_marking_data'] = (string)json_encode($mergedReturned, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                        }
-
-                        $this->model_extension_payment_tbank->updateTransaction($paymentId, $updateData);
-
-                        if (is_array($rec) && !empty($rec['conflict'])) {
-                            $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_REFUND_STATUS_CONFLICT', [
-                                'payment_id'      => $paymentId,
-                                'order_id'        => (int)$tx['order_id'],
-                                'requested_kop'   => $targetKop,
-                                'bank_status'     => $rawBankStatus,
-                                'bank_new_amount' => $bankNewAmtKop,
-                                'get_state'       => $stateVerify,
-                                'reconciled_to'   => $newStatus,
-                                'refunded_amount' => $finalRefunded,
-                                'remaining_kop'   => (int)$rec['remaining_amount'],
-                                'reason'          => $conflictReason,
-                            ], (int)$tx['order_id'], $paymentId);
-                            $res['reconciled_status']  = $newStatus;
-                            $res['reconcile_required'] = $holdOrderSync;
-                            $res['conflict_warning']   = $conflictReason;
-                        }
-
-                        if ($holdOrderSync) {
-                            // Do not switch order status or mark order_sync_* completed on contradictory bank response; log review note once
-                            if (!$this->model_extension_payment_tbank->hasOrderHistoryWithMarker((int)$tx['order_id'], $paymentId, 'требуется сверка возврата')) {
-                                $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
-                                    (int)$tx['order_id'],
-                                    'Т-Банк (админка, требуется сверка возврата · PaymentId #' . $paymentId . '): ' . $conflictReason
-                                );
-                            }
-                        } else {
-                            $actionLabel = ($newStatus === 'CANCELED')
-                                ? 'Отмена неоплаченного платежа (Cancel)'
-                                : ($isHoldOrPreAuth ? 'Отмена холда (Cancel)' : 'Возврат средств (Cancel)');
-                            $this->syncOrderStatusFromAdmin(
-                                (int)$tx['order_id'],
-                                $newStatus,
-                                $paymentId,
-                                $newStatus === 'CANCELED' ? $txAmount : ($addedNow > 0 ? $addedNow : $targetKop),
-                                $actionLabel,
-                                $orderStoreId,
-                                $newStatus . ':' . $freshConfKop . ':' . $finalRefunded,
-                                (string)($tx['order_sync_progress'] ?? '')
-                            );
-                            $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $freshConfKop, $finalRefunded);
-                        }
-                    }
-                    $this->sendJson($res);
+                    $this->executeCancel($command, $api);
                     return;
-
                 case 'sync':
-                    $res = $api->getState($paymentId);
-                    if (!empty($res['Success']) && !empty($res['Status'])) {
-                        $rawBankStatus  = strtoupper(trim((string)$res['Status']));
-                        $newStatus      = $rawBankStatus;
-                        $stateAmount    = TbankApi::extractGatewayAmountKop($res);
-                        $nextConfirmed  = $confirmedKop;
-                        $nextRefunded   = TbankApi::cancelledAmount($tx, $rawBankStatus);
-                        $holdOrderSync  = false;
-                        $conflictReason = '';
-                        $prevReconcile  = !empty($tx['reconcile_required']) ? 1 : 0;
-                        $txAmountModeRow = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
-                        $isUnverifiedTx  = ($txAmountModeRow === 'unverified_webhook' || $txAmount <= 0);
-
-                        $upd = [
-                            'status'     => $newStatus,
-                            'error_code' => (string)($res['ErrorCode'] ?? '0'),
-                        ];
-                        if ($isUnverifiedTx) {
-                            $holdOrderSync  = true;
-                            $conflictReason = 'Транзакция создана без локальной попытки Init (ожидаемая сумма не зафиксирована). Подтвердите сумму в ЛК Т-Бизнес и обновите заказ вручную.';
-                            $upd['status']             = ($txStatus !== '' ? $txStatus : 'NEW');
-                            $upd['reconcile_required'] = 1;
-                            $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_SYNC_UNVERIFIED_TX', [
-                                'payment_id'  => $paymentId,
-                                'order_id'    => (int)$tx['order_id'],
-                                'bank_status' => $rawBankStatus,
-                                'bank_amount' => $stateAmount,
-                                'reason'      => 'unverified_webhook_no_saved_attempt',
-                            ], (int)$tx['order_id'], $paymentId);
-                            $res['reconcile_required'] = true;
-                            $res['conflict_warning']   = $conflictReason;
-                        } elseif (in_array($newStatus, ['AUTHORIZED', 'CONFIRMED'], true)) {
-                            $amtCheck = TbankApi::validateTransactionAmount($tx, $newStatus, $stateAmount);
-                            if (empty($amtCheck['ok'])) {
-                                $holdOrderSync = true;
-                                $isMissingAmt  = (($amtCheck['code'] ?? '') !== 'mismatch');
-                                $conflictReason = $isMissingAmt
-                                    ? 'Ответ GetState не содержит подтверждённую положительную сумму (Amount). Статус заказа не изменён — требуется сверка.'
-                                    : ('Сумма ответа GetState (' . number_format(((int)$stateAmount) / 100, 2, '.', ' ') . ') не совпадает с ожидаемой суммой попытки оплаты (' . number_format($txAmount / 100, 2, '.', ' ') . '). Статус заказа не изменён.');
-                                $upd['status']             = ($txStatus !== '' ? $txStatus : 'NEW');
-                                $upd['reconcile_required'] = 1;
-                                $this->model_extension_payment_tbank->addLog('WARNING', $isMissingAmt ? 'ADMIN_SYNC_AMOUNT_MISSING' : 'ADMIN_SYNC_AMOUNT_MISMATCH', [
-                                    'payment_id'      => $paymentId,
-                                    'order_id'        => (int)$tx['order_id'],
-                                    'bank_status'     => $rawBankStatus,
-                                    'expected_amount' => $txAmount,
-                                    'bank_amount'     => $stateAmount,
-                                    'reason'          => (string)($amtCheck['reason'] ?? 'invalid_amount'),
-                                ], (int)$tx['order_id'], $paymentId);
-                                $res['reconcile_required'] = true;
-                                $res['conflict_warning']   = $conflictReason;
-                            } elseif ($newStatus === 'CONFIRMED' && $confirmedKop <= 0) {
-                                $nextConfirmed = (int)$stateAmount;
-                                $upd += TbankApi::captureAccounting($tx, $nextConfirmed);
-                            }
-                        } elseif (TbankApi::unknownRefundBase($tx, $newStatus)) {
-                            $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 1]);
-                            $this->sendJson(['Success' => false, 'error' => 'Неизвестна сумма фактического списания с холда. Сверьте операцию подтверждения в кабинете банка.']);
-                            return;
-                        } elseif (in_array($newStatus, ['REFUNDED', 'REVERSED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true)) {
-                            if (in_array($newStatus, ['PARTIAL_REFUNDED', 'REFUNDED'], true) && $confirmedKop <= 0 && $txAmount > 0) {
-                                $nextConfirmed = $txAmount;
-                                $upd['confirmed_amount'] = $nextConfirmed;
-                            }
-                            $recBase = in_array($newStatus, ['REVERSED', 'PARTIAL_REVERSED'], true)
-                                ? $txAmount
-                                : (($nextConfirmed > 0 && $nextConfirmed <= $txAmount) ? $nextConfirmed : $txAmount);
-                            $rec = TbankApi::reconcileRefundState($rawBankStatus, $recBase, $nextRefunded, null, null, $res);
-                            $newStatus      = (string)$rec['status'];
-                            $nextRefunded   = (int)$rec['refunded_amount'];
-                            $holdOrderSync  = !empty($rec['hold_order_sync']);
-                            $conflictReason = (string)($rec['reason'] ?? '');
-                            $upd['status']                 = $newStatus;
-                            $upd[TbankApi::cancellationColumn($rawBankStatus)] = $nextRefunded;
-                            $upd['admin_refunded_pending'] = 0;
-                            if ($holdOrderSync) {
-                                $upd['reconcile_required'] = 1;
-                            }
-
-                            if (!empty($rec['conflict'])) {
-                                $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_SYNC_REFUND_CONFLICT', [
-                                    'payment_id'      => $paymentId,
-                                    'order_id'        => (int)$tx['order_id'],
-                                    'bank_status'     => $rawBankStatus,
-                                    'bank_amount'     => $stateAmount,
-                                    'reconciled_to'   => $newStatus,
-                                    'refunded_amount' => $nextRefunded,
-                                    'reason'          => $conflictReason,
-                                ], (int)$tx['order_id'], $paymentId);
-                                $res['reconciled_status']  = $newStatus;
-                                $res['reconcile_required'] = $holdOrderSync;
-                                $res['conflict_warning']   = $conflictReason;
-                            }
-                        }
-
-                        if ($txStatus !== '' && TbankApi::isStatusRegression($txStatus, $newStatus)) {
-                            $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_SYNC_REGRESSION_IGNORED', [
-                                'payment_id'      => $paymentId,
-                                'current_status'  => $txStatus,
-                                'incoming_status' => $newStatus,
-                            ], (int)$tx['order_id'], $paymentId);
-                            $this->sendJson($res);
-                            return;
-                        }
-
-                        $this->model_extension_payment_tbank->updateTransaction($paymentId, $upd);
-
-                        $hasPendingPlan = trim((string)($tx['order_sync_progress'] ?? '')) !== '';
-                        $orderSyncDone = (
-                            $prevReconcile === 0
-                            && !$hasPendingPlan
-                            && !$holdOrderSync
-                            && strtoupper((string)($tx['order_sync_status'] ?? '')) === $newStatus
-                            && (int)($tx['order_sync_confirmed'] ?? 0) === $nextConfirmed
-                            && (int)($tx['order_sync_refunded'] ?? 0) === $nextRefunded
-                        );
-                        if ($holdOrderSync || $newStatus !== $txStatus || $nextRefunded !== $alreadyRefunded || $nextConfirmed !== $confirmedKop || !$orderSyncDone) {
-                            if ($holdOrderSync) {
-                                // Never call markOrderSyncCompleted on held conflict; deduplicate note
-                                if (!$this->model_extension_payment_tbank->hasOrderHistoryWithMarker((int)$tx['order_id'], $paymentId, 'сверка GetState')) {
-                                    $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
-                                        (int)$tx['order_id'],
-                                        'Т-Банк (админка, сверка GetState · PaymentId #' . $paymentId . '): ' . $conflictReason
-                                    );
-                                }
-                            } else {
-                                $this->syncOrderStatusFromAdmin(
-                                    (int)$tx['order_id'],
-                                    $newStatus,
-                                    $paymentId,
-                                    ($stateAmount !== null && $stateAmount > 0) ? $stateAmount : $txAmount,
-                                    'Сверка статуса (GetState)',
-                                    $orderStoreId,
-                                    $newStatus . ':' . $nextConfirmed . ':' . $nextRefunded,
-                                    (string)($tx['order_sync_progress'] ?? '')
-                                );
-                                $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $nextConfirmed, $nextRefunded);
-                            }
-                        }
-                    }
-                    $this->sendJson($res);
+                    $this->executeSync($command, $api);
                     return;
-
                 case 'closing_receipt':
-                    if (!$this->isClosingReceiptAllowed($orderStoreId)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Отправка закрывающего чека отключена в настройках магазина.']);
-                        return;
-                    }
-                    if (!$orderInfoForStore || (string)($orderInfoForStore['payment_code'] ?? '') !== 'tbank') {
-                        $this->sendJson(['Success' => false, 'error' => 'Для этого платежа не найден заказ, оформленный через Т-Банк.']);
-                        return;
-                    }
-                    if (!empty($tx['closing_receipt_sent'])) {
-                        $this->sendJson(['Success' => false, 'receipt_outcome' => 'stale', 'Message' => 'Закрывающий чек по платежу #' . $paymentId . ' уже был успешно отправлен ранее.']);
-                        return;
-                    }
-                    require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
-                    $source = TbankReceiptBuilder::closingSource($tx, (string)$tx['terminal_key']);
-
-                    $enabled = $this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
-                    $strict = !empty(array_diff($source['marking_rules'] ?? [], ['plain']))
-                        || ($enabled && $source['FfdVersion'] === '1.2');
-                    if ($strict && ($source['FfdVersion'] !== '1.2' || $mode !== 'items')) {
-                        throw new \RuntimeException('Для этого заказа включите маркировку ФФД 1.2 и оформите чек по позициям.');
-                    }
-                    // Parse optional Chestny Znak DataMatrix codes (FFD 1.2 MarkCode / MarkQuantity)
-                    $markingMap = $this->parseMarkingJsonPost($strict);
-
-                    // SendClosingReceipt: PaymentMethod=full_payment, direct VAT rates, Payments.AdvancePayment = net confirmed amount (Electronic = 0)
-                    $closingAmountKop = $remainingKop;
-                    require_once DIR_SYSTEM . 'library/tbank/TbankOperations.php';
-                    $delivery = (new \TbankOperations($this->db))->closingJob((int)$tx['order_id']);
-                    $deliveryDate = (int)($delivery['next_attempt'] ?? 0) >= 0 ? ($delivery['delivery_date'] ?? null) : null;
-                    $receipt = null;
-                    if ($mode === 'items') {
-                        $markErr = $this->validateMarkingCountAgainstSelection($markingMap, $selectedQtyMap);
-                        if ($markErr !== null) {
-                            $this->sendJson(['Success' => false, 'error' => $markErr]);
-                            return;
-                        }
-                        require_once DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
-                        $builder = $this->createReceiptBuilder([], $orderStoreId);
-                        $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId, $tx);
-                        $original = $this->transactionBreakdown($tx, $builder, $rate);
-                        $captured = \TbankRefundItems::capturedBasket($tx, $original);
-                        $selected = \TbankRefundItems::select($captured ?? $original, $selectedQtyMap, $includeShipping, $includeFee);
-                        if ($selected === null || \TbankRefundItems::total($selected) !== $remainingKop) {
-                            throw new \RuntimeException('Выберите переданные позиции на точную сумму зачёта. Позиции, исключённые при списании, недоступны.');
-                        }
-                        if ($strict) {
-                            $profile = $this->markProfile($orderStoreId);
-                            list($rules, $gtins, $requireGtin) = $this->markingContext((int)$tx['order_id'], $profile, $source);
-                            $available = $captured ?? $original;
-                            \TbankMarkingPolicy::assertBasket($original['items'], $available['items'], $selected['items'], $rules);
-                            \TbankMarkingPolicy::assertItems($selected['items'], $rules, $markingMap);
-                            foreach ($markingMap as $line => $scanned) {
-                                $identity = \TbankCatalogGtins::identity($gtins, (int)$line, $requireGtin);
-                                foreach ($scanned['codes'] as $code) {
-                                    \TbankGtin::assertMatch($identity, $code);
-                                }
-                            }
-                        }
-                        if ($captured !== null) {
-                            $receipt = $markingMap
-                                ? $builder->buildCapturedReceipt($orderInfoForStore, $captured, $selected, $source, $markingMap, true, $deliveryDate)
-                                : $builder->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop, $deliveryDate);
-                        } else {
-                            $usesOriginalBasket = $remainingKop === $txAmount && empty($source['partial_prepayment']);
-                            $receipt = $builder->buildCapturedReceipt($orderInfoForStore, $original, $selected,
-                                $usesOriginalBasket ? $source : null, $markingMap, true, $deliveryDate);
-                        }
-                    } else {
-                        $receipt = $this->createReceiptBuilder([], $orderStoreId)->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop, $deliveryDate);
-                    }
-
-                    if ($receipt === null) {
-                        $this->sendJson(['Success' => false, 'error' => 'Включите фискализацию 54-ФЗ в настройках для формирования закрывающего чека.']);
-                        return;
-                    }
-                    require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
-                    $registration = [];
-                    if ($strict) {
-                        $connection = $this->markRegistration($orderStoreId, $tx);
-                        $markMode = \TbankMarkingPolicy::mode($profile, $connection);
-                        if (($this->request->post['marking_mode'] ?? 'scan') !== $markMode) {
-                            throw new \RuntimeException('Способ проверки изменился. Откройте заказ снова.');
-                        }
-                        if ($markMode === 'registration' && $markingMap) {
-                            $registration = $connection;
-                        }
-                        require_once DIR_SYSTEM . 'library/tbank/TbankMarkingCheck.php';
-                        $checker = new \TbankMarkingCheck($profile);
-                        $checker->attach($receipt, $markingMap, $this->session->data['tbank_mark_checks'] ?? [], $paymentId, $markMode);
-                    }
-                    // Preserve the known receipt outcome if writing the order history or audit log fails.
-                    $closingResult = ['Success' => false, 'receipt_outcome' => 'review', 'Message' => \TbankClosingReceipt::REVIEW_MESSAGE];
-                    $closingResult = \TbankClosingReceipt::deliver($this->db, $api, $tx, $receipt, false, $markingMap, $registration);
-                    if (!empty($closingResult['Success'])) {
-                        $orderCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
-                        $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
-                            (int)$tx['order_id'],
-                            'Т-Банк 54-ФЗ (админка): закрывающий чек (' . number_format($closingAmountKop / 100, 2, '.', ' ') . ' ' . $orderCurrSym . ') успешно отправлен (PaymentId #' . $paymentId . ').'
-                        );
-                    }
-                    if (empty($closingResult['Success'])) {
-                        $this->model_extension_payment_tbank->addLog('WARNING', 'SendClosingReceipt:ManualFailed', [
-                            'error_code' => (string)($closingResult['ErrorCode'] ?? ''),
-                            'error' => (string)($closingResult['Message'] ?? ''),
-                        ], (int)$tx['order_id'], $paymentId);
-                    }
-                    $this->sendJson($closingResult);
+                    $this->executeClosingReceipt($command, $api);
                     return;
-
                 case 'reconcile_order':
-                    if (!empty($tx['reconcile_required']) && trim((string)($tx['order_sync_progress'] ?? '')) === '') {
-                        $this->sendJson(['Success' => false, 'error' => 'Сначала сверьте статус и суммы с банком. После этого можно завершить сверку складских движений заказа.']);
-                        return;
-                    }
-                    $txAmountModeRec = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
-                    $trackedRecStatuses = [
-                        'AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'REVERSED',
-                        'PARTIAL_REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED',
-                    ];
-                    if ($txAmountModeRec === 'unverified_webhook' || $txAmount <= 0) {
-                        $this->sendJson([
-                            'Success' => false,
-                            'error'   => 'Транзакция создана без локальной попытки Init (ожидаемая сумма не зафиксирована). Подтвердите оплату в ЛК Т-Бизнес и обновите заказ вручную.',
-                        ]);
-                        return;
-                    }
-                    if (!in_array($txStatus, $trackedRecStatuses, true)) {
-                        $this->sendJson([
-                            'Success' => false,
-                            'error'   => 'Сначала выполните сверку статуса с банком (GetState) — текущий статус транзакции (' . ($txStatus ?: 'NEW') . ') не подтверждён банком.',
-                        ]);
-                        return;
-                    }
-
-                    $rawReconcile = (string)($this->request->post['reconcile_items'] ?? '');
-                    $recDecoded   = $rawReconcile !== '' ? json_decode(html_entity_decode($rawReconcile, ENT_QUOTES, 'UTF-8'), true) : [];
-                    if ($rawReconcile !== '' && !is_array($recDecoded)) {
-                        $this->sendJson(['Success' => false, 'error' => 'Некорректный формат подтверждённых движений остатков (reconcile_items).']);
-                        return;
-                    }
-                    $confirmedMoves = [
-                        'applied_products' => is_array($recDecoded['applied_products'] ?? null) ? $recDecoded['applied_products'] : [],
-                        'pending_products' => is_array($recDecoded['pending_products'] ?? null) ? $recDecoded['pending_products'] : [],
-                        'applied_options'  => is_array($recDecoded['applied_options'] ?? null) ? $recDecoded['applied_options'] : [],
-                        'pending_options'  => is_array($recDecoded['pending_options'] ?? null) ? $recDecoded['pending_options'] : [],
-                    ];
-
-                    require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
-                    $recStatusKey    = TbankApi::getOrderStatusSettingKey($txStatus);
-                    $recTargetOcId   = $recStatusKey !== '' ? (int)$this->getStoreSettingValue($orderStoreId, $recStatusKey, 0) : 0;
-                    $recProcRaw      = $this->getStoreConfigValue($orderStoreId, 'config_processing_status', []);
-                    $recCompRaw      = $this->getStoreConfigValue($orderStoreId, 'config_complete_status', []);
-                    $recStockIds     = array_values(array_unique(array_filter(array_merge(
-                        is_array($recProcRaw) ? array_map('intval', $recProcRaw) : [],
-                        is_array($recCompRaw) ? array_map('intval', $recCompRaw) : []
-                    ))));
-                    if (empty($recStockIds)) {
-                        $recStockIds = [2, 5];
-                    }
-                    $recCompleteIds  = is_array($recCompRaw) ? array_values(array_unique(array_filter(array_map('intval', $recCompRaw)))) : [];
-                    if (empty($recCompleteIds)) {
-                        $recCompleteIds = [5];
-                    }
-                    $recAffiliateAuto = (bool)$this->getStoreConfigValue($orderStoreId, 'config_affiliate_auto', false);
-                    $recCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
-                    $recAmtDisp = ($txStatus === 'CONFIRMED' && $confirmedKop > 0) ? $confirmedKop : $txAmount;
-                    $recComment = sprintf(
-                        'Т-Банк (админка): Завершение сверки заказа · статус %s · %.2f %s (PaymentId #%s)',
-                        $txStatus,
-                        $recAmtDisp / 100,
-                        $recCurrSym,
-                        $paymentId
-                    );
-                    $recPlanKey = $txStatus . ':' . $recTargetOcId . ':' . $confirmedKop . ':' . $alreadyRefunded;
-
-                    $recRes = $this->model_extension_payment_tbank->confirmReconciledOrderSync(
-                        $paymentId,
-                        (int)$tx['order_id'],
-                        $recTargetOcId,
-                        $recTargetOcId <= 0 ? ($recComment . ' (статус заказа не изменялся по настройке модуля)') : $recComment,
-                        $recStockIds,
-                        $recCompleteIds,
-                        $recPlanKey,
-                        (string)($tx['order_sync_progress'] ?? ''),
-                        $confirmedMoves,
-                        $recAffiliateAuto,
-                        $txStatus
-                    );
-
-                    if (empty($recRes['ok'])) {
-                        $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_STOCK_RECONCILE_FAILED', [
-                            'payment_id' => $paymentId,
-                            'order_id'   => (int)$tx['order_id'],
-                            'stage'      => (string)($recRes['stage'] ?? 'unknown'),
-                            'error'      => (string)($recRes['error'] ?? ''),
-                        ], (int)$tx['order_id'], $paymentId);
-                        $this->sendJson([
-                            'Success' => false,
-                            'stage'   => (string)($recRes['stage'] ?? 'unknown'),
-                            'error'   => (string)($recRes['error'] ?? ('Не удалось завершить сверку (этап: ' . (string)($recRes['stage'] ?? 'unknown') . ').')),
-                        ]);
-                        return;
-                    }
-
-                    $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $txStatus, $confirmedKop, $alreadyRefunded);
-                    $appliedExtras = is_array($recRes['extras']['applied'] ?? null)
-                        ? $recRes['extras']['applied']
-                        : (is_array($recRes['extras'] ?? null) ? $recRes['extras'] : []);
-                    $this->model_extension_payment_tbank->addLog('INFO', 'ADMIN_STOCK_RECONCILE_COMPLETED', [
-                        'payment_id'      => $paymentId,
-                        'order_id'        => (int)$tx['order_id'],
-                        'status'          => $txStatus,
-                        'order_status_id' => $recTargetOcId,
-                        'was_superseded'  => !empty($recRes['was_superseded']),
-                        'applied_prods'   => count($confirmedMoves['applied_products']),
-                        'pending_prods'   => count($confirmedMoves['pending_products']),
-                        'applied_opts'    => count($confirmedMoves['applied_options']),
-                        'pending_opts'    => count($confirmedMoves['pending_options']),
-                        'extras'          => $appliedExtras,
-                    ], (int)$tx['order_id'], $paymentId);
-
-                    $this->sendJson([
-                        'Success'         => true,
-                        'stage'           => 'completed',
-                        'order_status_id' => $recTargetOcId,
-                        'was_superseded'  => !empty($recRes['was_superseded']),
-                        'extras'          => $appliedExtras,
-                    ]);
+                    $this->executeReconcileOrder($command);
                     return;
             }
         } catch (\Throwable $actionErr) {
@@ -2937,6 +2239,792 @@ class ControllerExtensionPaymentTbank extends Controller
         } finally {
             $this->model_extension_payment_tbank->releaseAdvisoryLock($lockName);
         }
+    }
+
+    private function executeResolveClosingReceipt(array $command): void
+    {
+        $paymentId = $command['paymentId'];
+        $tx = $command['tx'];
+        require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+        $attempt = (string)($this->request->post['receipt_attempt'] ?? '');
+        $outcome = (string)($this->request->post['receipt_outcome'] ?? '');
+        if (!\TbankClosingReceipt::resolve($this->db, $tx, $attempt, $outcome)) {
+            $this->sendJson(['Success' => false, 'error' => 'Эта попытка уже обработана или устарела. Обновите карточку заказа.']);
+            return;
+        }
+        $note = $outcome === 'found'
+            ? 'Менеджер сверил закрывающий чек с кассой и подтвердил его выдачу.'
+            : 'Менеджер подтвердил по данным кассы отсутствие чека и запроса в очереди.';
+        $this->model_extension_payment_tbank->addSilentOrderHistoryNote((int)$tx['order_id'], $note);
+        $this->model_extension_payment_tbank->addLog('INFO', 'SendClosingReceipt:Reconciled', [
+            'outcome' => $outcome,
+            'user_id' => (int)$this->user->getId(),
+        ], (int)$tx['order_id'], $paymentId);
+        $this->sendJson(['Success' => true]);
+        return;
+    }
+
+    private function executeConfirm(array $command, $api): void
+    {
+        $paymentId = $command['paymentId'];
+        $mode = $command['mode'];
+        $amountKop = $command['amountKop'];
+        $selectedQtyMap = $command['selectedQtyMap'];
+        $includeShipping = $command['includeShipping'];
+        $includeFee = $command['includeFee'];
+        $tx = $command['tx'];
+        $txStatus = $command['txStatus'];
+        $txAmount = $command['txAmount'];
+        $remainingKop = $command['remainingKop'];
+        $orderInfoForStore = $command['orderInfoForStore'];
+        $orderStoreId = $command['orderStoreId'];
+        if (!\OpenCarter\Tbank\Provider\Bank::actions($txStatus)['capture']) {
+            $this->sendJson(['Success' => false, 'error' => 'Подтверждение (Confirm) доступно только для платежей в холде (текущий статус: ' . $txStatus . ').']);
+            return;
+        }
+        if ($remainingKop <= 0) {
+            $this->sendJson(['Success' => false, 'error' => 'По данному холду не осталось доступной суммы для списания.']);
+            return;
+        }
+
+        if (!$orderInfoForStore) {
+            throw new \RuntimeException('Для списания не найден заказ, связанный с холдом.');
+        }
+        $builder = $this->createReceiptBuilder([], $orderStoreId);
+        $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId, $tx);
+        $comparison = null;
+        $original = $this->transactionBreakdown($tx, $builder, $rate, $orderInfoForStore, $comparison);
+        $capture = $this->captureDetails($tx, $original, $remainingKop, $orderStoreId, $comparison);
+        if ($capture['blocked'] !== '') {
+            throw new \RuntimeException($capture['blocked']);
+        }
+        $expected = $this->request->post['expected_remaining_kop'] ?? null;
+        $sourceKey = (string)($this->request->post['confirm_source'] ?? '');
+        if ((($expected !== null || $remainingKop < $txAmount) && (string)$expected !== (string)$remainingKop)
+            || ($sourceKey !== '' && !hash_equals($capture['key'], $sourceKey))) {
+            throw new \RuntimeException('Состав или сумма холда изменились. Откройте списание заново.');
+        }
+        $available = $capture['available'];
+        $selected = $available;
+        $receipt = null;
+        $targetKop = $mode === 'custom' ? (int)$amountKop : $remainingKop;
+        if ($mode === 'items') {
+            if ($capture['requires_items'] && (string)($this->request->post['confirm_composition_verified'] ?? '') !== '1') {
+                throw new \RuntimeException('Сверьте остаток с фактически продаваемыми позициями и подтвердите выбор.');
+            }
+            $selected = \TbankRefundItems::select($available ?? $original, $selectedQtyMap, $includeShipping, $includeFee);
+            if ($selected === null) {
+                throw new \RuntimeException('Выбранная позиция, количество или доставка уже недоступны. Откройте списание заново.');
+            }
+            $targetKop = \TbankRefundItems::total($selected);
+        } elseif ($capture['requires_items'] || ($capture['fiscal'] && $targetKop !== $remainingKop)) {
+            throw new \RuntimeException('Для верного чека списания выберите фактически продаваемые позиции.');
+        }
+        if ($targetKop <= 0 || $targetKop > $remainingKop) {
+            throw new \RuntimeException('Сумма списания превышает доступный остаток холда.');
+        }
+        $confirmedItemsJson = '';
+        if ($targetKop < $txAmount) {
+            if ($selected !== null && \TbankRefundItems::total($selected) === $targetKop) {
+                $confirmedItemsJson = \TbankRefundItems::captureSnapshot($selected);
+            } else {
+                $confirmedItemsJson = (string)json_encode(['mode' => 'custom', 'amount_kop' => $targetKop]);
+            }
+        }
+        if ($capture['fiscal']) {
+            $document = $capture['document'];
+            $source = $document === null ? null : json_decode($document, true);
+            if ($document !== null && !is_array($source)) {
+                throw new \RuntimeException('Не удалось прочитать состав исходного чека.');
+            }
+            $receipt = $mode !== 'items' && $targetKop === $txAmount && $source !== null
+                ? $builder->fullCaptureReceipt($source, $orderInfoForStore, $targetKop)
+                : $builder->buildCapturedReceipt($orderInfoForStore, $original, $selected, $source);
+        }
+
+        require_once DIR_SYSTEM . 'library/tbank/TbankHoldCapture.php';
+        $res = \TbankHoldCapture::submit($this->model_extension_payment_tbank, $api, $tx, $targetKop, $receipt, $confirmedItemsJson);
+        if (!empty($res['Success'])) {
+            $newStatus = 'CONFIRMED';
+            $this->syncOrderStatusFromAdmin(
+                (int)$tx['order_id'],
+                $newStatus,
+                $paymentId,
+                $targetKop,
+                ($targetKop < $txAmount) ? 'Частичное подтверждение холда (Confirm)' : 'Подтверждение списания (Confirm)',
+                $orderStoreId,
+                $newStatus . ':' . $targetKop . ':0',
+                (string)($tx['order_sync_progress'] ?? '')
+            );
+            $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $targetKop, 0);
+        }
+        $this->sendJson($res);
+        return;
+    }
+
+    private function executeCancel(array $command, $api): void
+    {
+        $paymentId = $command['paymentId'];
+        $mode = $command['mode'];
+        $amountKop = $command['amountKop'];
+        $selectedQtyMap = $command['selectedQtyMap'];
+        $includeShipping = $command['includeShipping'];
+        $includeFee = $command['includeFee'];
+        $tx = $command['tx'];
+        $txStatus = $command['txStatus'];
+        $txAmount = $command['txAmount'];
+        $confirmedKop = $command['confirmedKop'];
+        $alreadyRefunded = $command['alreadyRefunded'];
+        $effectiveBase = $command['effectiveBase'];
+        $remainingKop = $command['remainingKop'];
+        $orderInfoForStore = $command['orderInfoForStore'];
+        $orderStoreId = $command['orderStoreId'];
+        $expectedRemaining = $this->request->post['expected_remaining_kop'] ?? null;
+        if ($expectedRemaining !== null && (string)$expectedRemaining !== (string)$remainingKop) {
+            $this->sendJson(['Success' => false, 'error' => 'Остаток платежа изменился. Откройте окно возврата заново.']);
+            return;
+        }
+
+        $isHoldOrPreAuth = \OpenCarter\Tbank\Provider\Bank::actions($txStatus)['release'];
+        $isClosingSent   = !empty($tx['closing_receipt_sent']);
+        $fiscalEnabled = (bool)$this->getStoreSettingValue($orderStoreId, 'payment_tbank_fiscal_enabled', false);
+        $builder = $this->createReceiptBuilder([], $orderStoreId);
+        $rate = $this->resolveOrderBankRate($orderInfoForStore ?: [], [], $orderStoreId, $tx);
+        $refund = $this->refundBreakdown(
+            $tx, $this->transactionBreakdown($tx, $builder, $rate), $effectiveBase, $alreadyRefunded, $isHoldOrPreAuth, $fiscalEnabled
+        );
+        if (!empty($tx['capture_receipt_review']) && ($mode !== 'full' || $alreadyRefunded !== 0 || $isClosingSent)) {
+            throw new \RuntimeException(TbankReceiptBuilder::CAPTURE_REVIEW_MESSAGE);
+        }
+        if ($mode !== 'full' && in_array($txStatus, ['NEW', 'FORM_SHOWED'], true)) {
+            throw new \RuntimeException('До авторизации можно отменить только весь платёж.');
+        }
+        if ($mode === 'custom' && $isHoldOrPreAuth && $fiscalEnabled) {
+            throw new \RuntimeException('Для частичной отмены холда выберите позиции исходного чека. Также доступна полная отмена остатка.');
+        }
+        $selectedRefund = null;
+        $refundBlocked = $this->refundBlockReason($tx, $remainingKop, $isHoldOrPreAuth, $refund !== null, $fiscalEnabled, $orderStoreId, $mode === 'custom');
+        if ($refundBlocked !== '') {
+            $this->sendJson(['Success' => false, 'error' => $refundBlocked]);
+            return;
+        }
+
+        $sourceKey = $refund['source_key'] ?? '';
+        $submittedSource = (string)($this->request->post['refund_source'] ?? '');
+        if (($mode === 'items' || $submittedSource !== '') && !hash_equals($sourceKey, $submittedSource)) {
+            $this->sendJson(['Success' => false, 'error' => 'Состав чека изменился. Откройте окно возврата заново.']);
+            return;
+        }
+        $receipt = null;
+        $targetKop = $mode === 'custom' ? $amountKop : $remainingKop;
+        if ($mode === 'items') {
+            $selectedRefund = $refund === null ? null : \TbankRefundItems::select($refund['available'], $selectedQtyMap, $includeShipping, $includeFee);
+            if ($selectedRefund === null || (!empty($this->request->post['marking_json']) && $this->request->post['marking_json'] !== '{}')) {
+                $this->sendJson(['Success' => false, 'error' => 'Выбранные позиции или коды маркировки недоступны. Откройте окно возврата заново.']);
+                return;
+            }
+            $targetKop = \TbankRefundItems::total($selectedRefund);
+        } elseif ($mode === 'full' && $refund !== null) {
+            $selectedRefund = $refund['available'];
+        }
+        if ($targetKop <= 0 || $targetKop > $remainingKop) {
+            $this->sendJson(['Success' => false, 'error' => 'Сумма возврата должна быть положительной и укладываться в остаток платежа.']);
+            return;
+        }
+        if ($mode === 'custom' && !empty($refund['marked'])) {
+            $this->sendJson(['Success' => false, 'error' => 'Для возврата маркированного товара выберите строки с его кодами.']);
+            return;
+        }
+        $mirror = $alreadyRefunded === 0 && $targetKop === $effectiveBase && !$isClosingSent;
+        // When Amount is omitted, Cancel uses the original Init amount.
+        $apiAmountKop = $mirror && $targetKop === $txAmount ? null : $targetKop;
+        $returnedMarkNow = [];
+        if ($isHoldOrPreAuth && $fiscalEnabled && $targetKop < $remainingKop) {
+            if ($selectedRefund === null || empty($refund['source'])) {
+                throw new \RuntimeException('Для частичной отмены нужны позиции исходного чека. Сверьте состав в кассе.');
+            }
+            $receipt = $builder->buildCapturedReceipt($orderInfoForStore ?: [], $refund['paid'], $selectedRefund, $refund['source']);
+        }
+        if (!$isHoldOrPreAuth && $fiscalEnabled && !$mirror) {
+            if (empty($refund['source'])) {
+                $this->sendJson(['Success' => false, 'error' => 'Для возврата требуется исходный состав фискального чека.']);
+                return;
+            }
+            $allocation = [];
+            $receipt = $builder->buildRefundFromSource($refund['source'], $selectedRefund ?? $refund['available'], $orderInfoForStore ?: [], $targetKop, $allocation);
+            if ($mode === 'custom') {
+                $selectedRefund = $refund['available'];
+                foreach ($selectedRefund['items'] as &$row) {
+                    $allocated = $allocation[$row['order_product_id']];
+                    $left = $row['line_total_kop'] - $allocated;
+                    $quantity = (float)$row['quantity'];
+                    if ($left < 0 || ($left > 0 && floor($quantity) === $quantity && $left < $quantity)) {
+                        throw new \RuntimeException('После компенсации остаток позиции слишком мал для указанного количества. Выберите позиции или измените сумму.');
+                    }
+                    $row['quantity'] = 0;
+                    $row['line_total_kop'] = $allocated;
+                }
+                unset($row);
+            }
+            $returnedCodes = array_column(array_column($receipt['Items'], 'MarkCode'), 'Value');
+            $savedMarks = json_decode((string)($tx['marking_data'] ?? ''), true);
+            foreach ((array)$savedMarks as $id => $entry) {
+                $codes = array_values(array_intersect($entry['codes'] ?? [], $returnedCodes));
+                if ($codes) {
+                    $returnedMarkNow[$id] = ['codes' => $codes];
+                }
+            }
+        }
+
+        $requestId = TbankApi::cancellationRequestId($paymentId, $isHoldOrPreAuth, $alreadyRefunded, $targetKop, $receipt);
+        $result = \OpenCarter\Tbank\Provider\Bank::adjust(
+            $api, $this->model_extension_payment_tbank, $tx, $isHoldOrPreAuth ? 'release' : 'refund',
+            new \OpenCarter\Acquiring\Core\Adjustment($paymentId, $apiAmountKop, $receipt, $requestId), $targetKop
+        );
+        if ($result->state() === \OpenCarter\Acquiring\Core\AdjustmentResult::UNKNOWN) {
+            $this->sendJson(['Success' => false, 'error' => 'Банк не подтвердил результат по этому платежу. Перед повтором выполните сверку.']);
+            return;
+        }
+        $res = $result->evidence();
+        if (!empty($res['Success'])) {
+            $rawBankStatus = strtoupper(trim((string)($res['Status'] ?? ($isHoldOrPreAuth ? 'REVERSED' : 'REFUNDED'))));
+
+            $expectedStatuses = $isHoldOrPreAuth ? ['REVERSED', 'PARTIAL_REVERSED'] : ['REFUNDED', 'PARTIAL_REFUNDED'];
+            if (in_array($txStatus, ['NEW', 'FORM_SHOWED'], true)) {
+                $expectedStatuses[] = 'CANCELED';
+            }
+            if (!in_array($rawBankStatus, $expectedStatuses, true)) {
+                $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 1]);
+                $this->sendJson(['Success' => false, 'error' => 'Банк ещё не подтвердил результат этой операции. Сверьте статус и остаток перед повтором.']);
+                return;
+            }
+
+            // Re-read latest DB state inside lock
+            $freshTx       = $this->model_extension_payment_tbank->getTransactionByPaymentId($paymentId) ?: $tx;
+            $prevRefunded  = TbankApi::cancelledAmount($freshTx, $txStatus);
+            $prevPending   = max(0, (int)($freshTx['admin_refunded_pending'] ?? 0));
+            $freshConfKop  = max(0, (int)($freshTx['confirmed_amount'] ?? $confirmedKop));
+            $bankNewAmtKop = (isset($res['NewAmount']) && is_numeric($res['NewAmount'])) ? max(0, (int)$res['NewAmount']) : null;
+
+            $isRefundOrReversalStatus = in_array($rawBankStatus, ['REFUNDED', 'REVERSED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true);
+
+            $newStatus      = $rawBankStatus;
+            $finalRefunded  = $prevRefunded;
+            $holdOrderSync  = false;
+            $conflictReason = '';
+            $addedNow       = 0;
+            $rec            = null;
+            $stateVerify    = null;
+
+            if ($isRefundOrReversalStatus) {
+                // Cross-check via GetState whenever bank returns full REFUNDED/REVERSED while NewAmount > 0 or requested partial < remaining
+                $isContradictoryFull = (
+                    in_array($rawBankStatus, ['REFUNDED', 'REVERSED'], true)
+                    && (
+                        ($bankNewAmtKop !== null && $bankNewAmtKop > 0)
+                        || ($targetKop > 0 && $targetKop < $effectiveBase)
+                    )
+                );
+                if ($isContradictoryFull) {
+                    $stateVerify = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
+                }
+
+                $rec = TbankApi::reconcileRefundState(
+                    $rawBankStatus,
+                    $effectiveBase,
+                    $prevRefunded,
+                    $bankNewAmtKop,
+                    $targetKop > 0 ? $targetKop : null,
+                    $stateVerify
+                );
+
+                $newStatus      = (string)$rec['status'];
+                $finalRefunded  = (int)$rec['refunded_amount'];
+                $holdOrderSync  = !empty($rec['hold_order_sync']);
+                $conflictReason = (string)($rec['reason'] ?? '');
+                $addedNow       = max(0, $finalRefunded - $prevRefunded);
+            }
+
+            $updateData = [
+                'status'          => $newStatus,
+                TbankApi::cancellationColumn($txStatus) => $finalRefunded,
+            ];
+
+            if ($isRefundOrReversalStatus) {
+                if (in_array($newStatus, ['PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true) && $addedNow > 0 && !$holdOrderSync) {
+                    // Mark delta as pending so upcoming T-Bank PARTIAL_* webhook does not double-count it
+                    $updateData['admin_refunded_pending'] = min($effectiveBase, $prevPending + $addedNow);
+                } elseif (in_array($newStatus, ['REFUNDED', 'REVERSED'], true)) {
+                    $updateData['admin_refunded_pending'] = 0;
+                }
+                if ($holdOrderSync) {
+                    $updateData['reconcile_required'] = 1;
+                }
+            } elseif ($newStatus === 'CANCELED') {
+                // Unpaid payment canceled before capture — never treat as refund or touch refunded_amount
+                $updateData['admin_refunded_pending'] = 0;
+            }
+
+            $confirmedRefund = $isRefundOrReversalStatus && !empty($res['Status']) && empty($rec['needs_reconcile'])
+                && $addedNow === $targetKop && $addedNow > 0;
+            if ($confirmedRefund && $selectedRefund !== null) {
+                $updateData['refund_balance_json'] = \TbankRefundItems::record(
+                    $refund['paid'], $refund['kind'], $refund['available'], $selectedRefund, $finalRefunded
+                );
+            }
+            if ($confirmedRefund && !empty($returnedMarkNow)) {
+                $refundedMarkingMap = json_decode((string)($tx['refunded_marking_data'] ?? ''), true);
+                $mergedReturned = $this->mergeReturnedMarking((array)$refundedMarkingMap, $returnedMarkNow);
+                $updateData['refunded_marking_data'] = (string)json_encode($mergedReturned, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            }
+
+            $this->model_extension_payment_tbank->updateTransaction($paymentId, $updateData);
+
+            if (is_array($rec) && !empty($rec['conflict'])) {
+                $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_REFUND_STATUS_CONFLICT', [
+                    'payment_id'      => $paymentId,
+                    'order_id'        => (int)$tx['order_id'],
+                    'requested_kop'   => $targetKop,
+                    'bank_status'     => $rawBankStatus,
+                    'bank_new_amount' => $bankNewAmtKop,
+                    'get_state'       => $stateVerify,
+                    'reconciled_to'   => $newStatus,
+                    'refunded_amount' => $finalRefunded,
+                    'remaining_kop'   => (int)$rec['remaining_amount'],
+                    'reason'          => $conflictReason,
+                ], (int)$tx['order_id'], $paymentId);
+                $res['reconciled_status']  = $newStatus;
+                $res['reconcile_required'] = $holdOrderSync;
+                $res['conflict_warning']   = $conflictReason;
+            }
+
+            if ($holdOrderSync) {
+                // Do not switch order status or mark order_sync_* completed on contradictory bank response; log review note once
+                if (!$this->model_extension_payment_tbank->hasOrderHistoryWithMarker((int)$tx['order_id'], $paymentId, 'требуется сверка возврата')) {
+                    $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
+                        (int)$tx['order_id'],
+                        'Т-Банк (админка, требуется сверка возврата · PaymentId #' . $paymentId . '): ' . $conflictReason
+                    );
+                }
+            } else {
+                $actionLabel = ($newStatus === 'CANCELED')
+                    ? 'Отмена неоплаченного платежа (Cancel)'
+                    : ($isHoldOrPreAuth ? 'Отмена холда (Cancel)' : 'Возврат средств (Cancel)');
+                $this->syncOrderStatusFromAdmin(
+                    (int)$tx['order_id'],
+                    $newStatus,
+                    $paymentId,
+                    $newStatus === 'CANCELED' ? $txAmount : ($addedNow > 0 ? $addedNow : $targetKop),
+                    $actionLabel,
+                    $orderStoreId,
+                    $newStatus . ':' . $freshConfKop . ':' . $finalRefunded,
+                    (string)($tx['order_sync_progress'] ?? '')
+                );
+                $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $freshConfKop, $finalRefunded);
+            }
+        }
+        $this->sendJson($res);
+        return;
+    }
+
+    private function executeSync(array $command, $api): void
+    {
+        $paymentId = $command['paymentId'];
+        $tx = $command['tx'];
+        $txStatus = $command['txStatus'];
+        $txAmount = $command['txAmount'];
+        $confirmedKop = $command['confirmedKop'];
+        $alreadyRefunded = $command['alreadyRefunded'];
+        $orderStoreId = $command['orderStoreId'];
+        $res = \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence();
+        if (!empty($res['Success']) && !empty($res['Status'])) {
+            $rawBankStatus  = strtoupper(trim((string)$res['Status']));
+            $newStatus      = $rawBankStatus;
+            $stateAmount    = TbankApi::extractGatewayAmountKop($res);
+            $nextConfirmed  = $confirmedKop;
+            $nextRefunded   = TbankApi::cancelledAmount($tx, $rawBankStatus);
+            $holdOrderSync  = false;
+            $conflictReason = '';
+            $txAmountModeRow = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
+            $isUnverifiedTx  = ($txAmountModeRow === 'unverified_webhook' || $txAmount <= 0);
+
+            $upd = [
+                'status'     => $newStatus,
+                'error_code' => (string)($res['ErrorCode'] ?? '0'),
+            ];
+            if ($isUnverifiedTx) {
+                $holdOrderSync  = true;
+                $conflictReason = 'Транзакция создана без локальной попытки Init (ожидаемая сумма не зафиксирована). Подтвердите сумму в ЛК Т-Бизнес и обновите заказ вручную.';
+                $upd['status']             = ($txStatus !== '' ? $txStatus : 'NEW');
+                $upd['reconcile_required'] = 1;
+                $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_SYNC_UNVERIFIED_TX', [
+                    'payment_id'  => $paymentId,
+                    'order_id'    => (int)$tx['order_id'],
+                    'bank_status' => $rawBankStatus,
+                    'bank_amount' => $stateAmount,
+                    'reason'      => 'unverified_webhook_no_saved_attempt',
+                ], (int)$tx['order_id'], $paymentId);
+                $res['reconcile_required'] = true;
+                $res['conflict_warning']   = $conflictReason;
+            } elseif (in_array($newStatus, ['AUTHORIZED', 'CONFIRMED'], true)) {
+                $amtCheck = TbankApi::validateTransactionAmount($tx, $newStatus, $stateAmount);
+                if (empty($amtCheck['ok'])) {
+                    $holdOrderSync = true;
+                    $isMissingAmt  = (($amtCheck['code'] ?? '') !== 'mismatch');
+                    $conflictReason = $isMissingAmt
+                        ? 'Ответ GetState не содержит подтверждённую положительную сумму (Amount). Статус заказа не изменён — требуется сверка.'
+                        : ('Сумма ответа GetState (' . number_format(((int)$stateAmount) / 100, 2, '.', ' ') . ') не совпадает с ожидаемой суммой попытки оплаты (' . number_format($txAmount / 100, 2, '.', ' ') . '). Статус заказа не изменён.');
+                    $upd['status']             = ($txStatus !== '' ? $txStatus : 'NEW');
+                    $upd['reconcile_required'] = 1;
+                    $this->model_extension_payment_tbank->addLog('WARNING', $isMissingAmt ? 'ADMIN_SYNC_AMOUNT_MISSING' : 'ADMIN_SYNC_AMOUNT_MISMATCH', [
+                        'payment_id'      => $paymentId,
+                        'order_id'        => (int)$tx['order_id'],
+                        'bank_status'     => $rawBankStatus,
+                        'expected_amount' => $txAmount,
+                        'bank_amount'     => $stateAmount,
+                        'reason'          => (string)($amtCheck['reason'] ?? 'invalid_amount'),
+                    ], (int)$tx['order_id'], $paymentId);
+                    $res['reconcile_required'] = true;
+                    $res['conflict_warning']   = $conflictReason;
+                } elseif ($newStatus === 'CONFIRMED' && $confirmedKop <= 0) {
+                    $nextConfirmed = (int)$stateAmount;
+                    $upd += TbankApi::captureAccounting($tx, $nextConfirmed);
+                }
+            } elseif (TbankApi::unknownRefundBase($tx, $newStatus)) {
+                $this->model_extension_payment_tbank->updateTransaction($paymentId, ['reconcile_required' => 1]);
+                $this->sendJson(['Success' => false, 'error' => 'Неизвестна сумма фактического списания с холда. Сверьте операцию подтверждения в кабинете банка.']);
+                return;
+            } elseif (in_array($newStatus, ['REFUNDED', 'REVERSED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED'], true)) {
+                if (in_array($newStatus, ['PARTIAL_REFUNDED', 'REFUNDED'], true) && $confirmedKop <= 0 && $txAmount > 0) {
+                    $nextConfirmed = $txAmount;
+                    $upd['confirmed_amount'] = $nextConfirmed;
+                }
+                $recBase = in_array($newStatus, ['REVERSED', 'PARTIAL_REVERSED'], true)
+                    ? $txAmount
+                    : (($nextConfirmed > 0 && $nextConfirmed <= $txAmount) ? $nextConfirmed : $txAmount);
+                $rec = TbankApi::reconcileRefundState($rawBankStatus, $recBase, $nextRefunded, null, null, $res);
+                $newStatus      = (string)$rec['status'];
+                $nextRefunded   = (int)$rec['refunded_amount'];
+                $holdOrderSync  = !empty($rec['hold_order_sync']);
+                $conflictReason = (string)($rec['reason'] ?? '');
+                $upd['status']                 = $newStatus;
+                $upd[TbankApi::cancellationColumn($rawBankStatus)] = $nextRefunded;
+                $upd['admin_refunded_pending'] = 0;
+                if ($holdOrderSync) {
+                    $upd['reconcile_required'] = 1;
+                }
+
+                if (!empty($rec['conflict'])) {
+                    $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_SYNC_REFUND_CONFLICT', [
+                        'payment_id'      => $paymentId,
+                        'order_id'        => (int)$tx['order_id'],
+                        'bank_status'     => $rawBankStatus,
+                        'bank_amount'     => $stateAmount,
+                        'reconciled_to'   => $newStatus,
+                        'refunded_amount' => $nextRefunded,
+                        'reason'          => $conflictReason,
+                    ], (int)$tx['order_id'], $paymentId);
+                    $res['reconciled_status']  = $newStatus;
+                    $res['reconcile_required'] = $holdOrderSync;
+                    $res['conflict_warning']   = $conflictReason;
+                }
+            }
+
+            if ($txStatus !== '' && TbankApi::isStatusRegression($txStatus, $newStatus)) {
+                $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_SYNC_REGRESSION_IGNORED', [
+                    'payment_id'      => $paymentId,
+                    'current_status'  => $txStatus,
+                    'incoming_status' => $newStatus,
+                ], (int)$tx['order_id'], $paymentId);
+                $this->sendJson($res);
+                return;
+            }
+
+            $this->model_extension_payment_tbank->updateTransaction($paymentId, $upd);
+
+            if (\OpenCarter\Acquiring\Core\ApplyObservation::needsWork(
+                $tx,
+                new \OpenCarter\Acquiring\Core\Settlement($txStatus, $confirmedKop, $alreadyRefunded),
+                new \OpenCarter\Acquiring\Core\Settlement($newStatus, $nextConfirmed, $nextRefunded),
+                $holdOrderSync
+            )) {
+                if ($holdOrderSync) {
+                    // Never call markOrderSyncCompleted on held conflict; deduplicate note
+                    if (!$this->model_extension_payment_tbank->hasOrderHistoryWithMarker((int)$tx['order_id'], $paymentId, 'сверка GetState')) {
+                        $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
+                            (int)$tx['order_id'],
+                            'Т-Банк (админка, сверка GetState · PaymentId #' . $paymentId . '): ' . $conflictReason
+                        );
+                    }
+                } else {
+                    $this->syncOrderStatusFromAdmin(
+                        (int)$tx['order_id'],
+                        $newStatus,
+                        $paymentId,
+                        ($stateAmount !== null && $stateAmount > 0) ? $stateAmount : $txAmount,
+                        'Сверка статуса (GetState)',
+                        $orderStoreId,
+                        $newStatus . ':' . $nextConfirmed . ':' . $nextRefunded,
+                        (string)($tx['order_sync_progress'] ?? '')
+                    );
+                    $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $nextConfirmed, $nextRefunded);
+                }
+            }
+        }
+        $this->sendJson($res);
+        return;
+    }
+
+    private function executeClosingReceipt(array $command, $api): void
+    {
+        $paymentId = $command['paymentId'];
+        $mode = $command['mode'];
+        $selectedQtyMap = $command['selectedQtyMap'];
+        $includeShipping = $command['includeShipping'];
+        $includeFee = $command['includeFee'];
+        $tx = $command['tx'];
+        $txAmount = $command['txAmount'];
+        $remainingKop = $command['remainingKop'];
+        $orderInfoForStore = $command['orderInfoForStore'];
+        $orderStoreId = $command['orderStoreId'];
+        if (!$this->isClosingReceiptAllowed($orderStoreId)) {
+            $this->sendJson(['Success' => false, 'error' => 'Отправка закрывающего чека отключена в настройках магазина.']);
+            return;
+        }
+        if (!$orderInfoForStore || (string)($orderInfoForStore['payment_code'] ?? '') !== 'tbank') {
+            $this->sendJson(['Success' => false, 'error' => 'Для этого платежа не найден заказ, оформленный через Т-Банк.']);
+            return;
+        }
+        if (!empty($tx['closing_receipt_sent'])) {
+            $this->sendJson(['Success' => false, 'receipt_outcome' => 'stale', 'Message' => 'Закрывающий чек по платежу #' . $paymentId . ' уже был успешно отправлен ранее.']);
+            return;
+        }
+        require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+        $source = TbankReceiptBuilder::closingSource($tx, (string)$tx['terminal_key']);
+
+        $enabled = $this->getStoreSettingValue($orderStoreId, 'payment_tbank_marking_enabled', false);
+        $strict = !empty(array_diff($source['marking_rules'] ?? [], ['plain']))
+            || ($enabled && $source['FfdVersion'] === '1.2');
+        if ($strict && ($source['FfdVersion'] !== '1.2' || $mode !== 'items')) {
+            throw new \RuntimeException('Для этого заказа включите маркировку ФФД 1.2 и оформите чек по позициям.');
+        }
+        // Parse optional Chestny Znak DataMatrix codes (FFD 1.2 MarkCode / MarkQuantity)
+        $markingMap = $this->parseMarkingJsonPost($strict);
+
+        // SendClosingReceipt: PaymentMethod=full_payment, direct VAT rates, Payments.AdvancePayment = net confirmed amount (Electronic = 0)
+        $closingAmountKop = $remainingKop;
+        require_once DIR_SYSTEM . 'library/tbank/TbankOperations.php';
+        $delivery = (new \TbankOperations($this->db))->closingJob((int)$tx['order_id']);
+        $deliveryDate = (int)($delivery['next_attempt'] ?? 0) >= 0 ? ($delivery['delivery_date'] ?? null) : null;
+        $receipt = null;
+        if ($mode === 'items') {
+            $markErr = $this->validateMarkingCountAgainstSelection($markingMap, $selectedQtyMap);
+            if ($markErr !== null) {
+                $this->sendJson(['Success' => false, 'error' => $markErr]);
+                return;
+            }
+            require_once DIR_SYSTEM . 'library/tbank/TbankRefundItems.php';
+            $builder = $this->createReceiptBuilder([], $orderStoreId);
+            $rate = $this->resolveOrderBankRate($orderInfoForStore, [], $orderStoreId, $tx);
+            $original = $this->transactionBreakdown($tx, $builder, $rate);
+            $captured = \TbankRefundItems::capturedBasket($tx, $original);
+            $selected = \TbankRefundItems::select($captured ?? $original, $selectedQtyMap, $includeShipping, $includeFee);
+            if ($selected === null || \TbankRefundItems::total($selected) !== $remainingKop) {
+                throw new \RuntimeException('Выберите переданные позиции на точную сумму зачёта. Позиции, исключённые при списании, недоступны.');
+            }
+            if ($strict) {
+                $profile = $this->markProfile($orderStoreId);
+                list($rules, $gtins, $requireGtin) = $this->markingContext((int)$tx['order_id'], $profile, $source);
+                $available = $captured ?? $original;
+                \TbankMarkingPolicy::assertBasket($original['items'], $available['items'], $selected['items'], $rules);
+                \TbankMarkingPolicy::assertItems($selected['items'], $rules, $markingMap);
+                foreach ($markingMap as $line => $scanned) {
+                    $identity = \TbankCatalogGtins::identity($gtins, (int)$line, $requireGtin);
+                    foreach ($scanned['codes'] as $code) {
+                        \TbankGtin::assertMatch($identity, $code);
+                    }
+                }
+            }
+            if ($captured !== null) {
+                $receipt = $markingMap
+                    ? $builder->buildCapturedReceipt($orderInfoForStore, $captured, $selected, $source, $markingMap, true, $deliveryDate)
+                    : $builder->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop, $deliveryDate);
+            } else {
+                $usesOriginalBasket = $remainingKop === $txAmount && empty($source['partial_prepayment']);
+                $receipt = $builder->buildCapturedReceipt($orderInfoForStore, $original, $selected,
+                    $usesOriginalBasket ? $source : null, $markingMap, true, $deliveryDate);
+            }
+        } else {
+            $receipt = $this->createReceiptBuilder([], $orderStoreId)->buildClosingFromSource($source, $orderInfoForStore, $closingAmountKop, $deliveryDate);
+        }
+
+        if ($receipt === null) {
+            $this->sendJson(['Success' => false, 'error' => 'Включите фискализацию 54-ФЗ в настройках для формирования закрывающего чека.']);
+            return;
+        }
+        require_once DIR_SYSTEM . 'library/tbank/TbankClosingReceipt.php';
+        $registration = [];
+        if ($strict) {
+            $connection = $this->markRegistration($orderStoreId, $tx);
+            $markMode = \TbankMarkingPolicy::mode($profile, $connection);
+            if (($this->request->post['marking_mode'] ?? 'scan') !== $markMode) {
+                throw new \RuntimeException('Способ проверки изменился. Откройте заказ снова.');
+            }
+            if ($markMode === 'registration' && $markingMap) {
+                $registration = $connection;
+            }
+            require_once DIR_SYSTEM . 'library/tbank/TbankMarkingCheck.php';
+            $checker = new \TbankMarkingCheck($profile);
+            $checker->attach($receipt, $markingMap, $this->session->data['tbank_mark_checks'] ?? [], $paymentId, $markMode);
+        }
+        // Preserve the known receipt outcome if writing the order history or audit log fails.
+        $closingResult = ['Success' => false, 'receipt_outcome' => 'review', 'Message' => \TbankClosingReceipt::REVIEW_MESSAGE];
+        $closingResult = \TbankClosingReceipt::deliver($this->db, $api, $tx, $receipt, false, $markingMap, $registration);
+        if (!empty($closingResult['Success'])) {
+            $orderCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
+            $this->model_extension_payment_tbank->addSilentOrderHistoryNote(
+                (int)$tx['order_id'],
+                'Т-Банк 54-ФЗ (админка): закрывающий чек (' . number_format($closingAmountKop / 100, 2, '.', ' ') . ' ' . $orderCurrSym . ') успешно отправлен (PaymentId #' . $paymentId . ').'
+            );
+        }
+        if (empty($closingResult['Success'])) {
+            $this->model_extension_payment_tbank->addLog('WARNING', 'SendClosingReceipt:ManualFailed', [
+                'error_code' => (string)($closingResult['ErrorCode'] ?? ''),
+                'error' => (string)($closingResult['Message'] ?? ''),
+            ], (int)$tx['order_id'], $paymentId);
+        }
+        $this->sendJson($closingResult);
+        return;
+    }
+
+    private function executeReconcileOrder(array $command): void
+    {
+        $paymentId = $command['paymentId'];
+        $tx = $command['tx'];
+        $txStatus = $command['txStatus'];
+        $txAmount = $command['txAmount'];
+        $confirmedKop = $command['confirmedKop'];
+        $alreadyRefunded = $command['alreadyRefunded'];
+        $orderStoreId = $command['orderStoreId'];
+        if (!empty($tx['reconcile_required']) && trim((string)($tx['order_sync_progress'] ?? '')) === '') {
+            $this->sendJson(['Success' => false, 'error' => 'Сначала сверьте статус и суммы с банком. После этого можно завершить сверку складских движений заказа.']);
+            return;
+        }
+        $txAmountModeRec = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
+        $trackedRecStatuses = [
+            'AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'REFUNDED', 'REVERSED',
+            'PARTIAL_REVERSED', 'REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED',
+        ];
+        if ($txAmountModeRec === 'unverified_webhook' || $txAmount <= 0) {
+            $this->sendJson([
+                'Success' => false,
+                'error'   => 'Транзакция создана без локальной попытки Init (ожидаемая сумма не зафиксирована). Подтвердите оплату в ЛК Т-Бизнес и обновите заказ вручную.',
+            ]);
+            return;
+        }
+        if (!in_array($txStatus, $trackedRecStatuses, true)) {
+            $this->sendJson([
+                'Success' => false,
+                'error'   => 'Сначала выполните сверку статуса с банком (GetState) — текущий статус транзакции (' . ($txStatus ?: 'NEW') . ') не подтверждён банком.',
+            ]);
+            return;
+        }
+
+        $rawReconcile = (string)($this->request->post['reconcile_items'] ?? '');
+        $recDecoded   = $rawReconcile !== '' ? json_decode(html_entity_decode($rawReconcile, ENT_QUOTES, 'UTF-8'), true) : [];
+        if ($rawReconcile !== '' && !is_array($recDecoded)) {
+            $this->sendJson(['Success' => false, 'error' => 'Некорректный формат подтверждённых движений остатков (reconcile_items).']);
+            return;
+        }
+        $confirmedMoves = [
+            'applied_products' => is_array($recDecoded['applied_products'] ?? null) ? $recDecoded['applied_products'] : [],
+            'pending_products' => is_array($recDecoded['pending_products'] ?? null) ? $recDecoded['pending_products'] : [],
+            'applied_options'  => is_array($recDecoded['applied_options'] ?? null) ? $recDecoded['applied_options'] : [],
+            'pending_options'  => is_array($recDecoded['pending_options'] ?? null) ? $recDecoded['pending_options'] : [],
+        ];
+
+        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+        $recStatusKey    = TbankApi::getOrderStatusSettingKey($txStatus);
+        $recTargetOcId   = $recStatusKey !== '' ? (int)$this->getStoreSettingValue($orderStoreId, $recStatusKey, 0) : 0;
+        $recProcRaw      = $this->getStoreConfigValue($orderStoreId, 'config_processing_status', []);
+        $recCompRaw      = $this->getStoreConfigValue($orderStoreId, 'config_complete_status', []);
+        $recStockIds     = array_values(array_unique(array_filter(array_merge(
+            is_array($recProcRaw) ? array_map('intval', $recProcRaw) : [],
+            is_array($recCompRaw) ? array_map('intval', $recCompRaw) : []
+        ))));
+        if (empty($recStockIds)) {
+            $recStockIds = [2, 5];
+        }
+        $recCompleteIds  = is_array($recCompRaw) ? array_values(array_unique(array_filter(array_map('intval', $recCompRaw)))) : [];
+        if (empty($recCompleteIds)) {
+            $recCompleteIds = [5];
+        }
+        $recAffiliateAuto = (bool)$this->getStoreConfigValue($orderStoreId, 'config_affiliate_auto', false);
+        $recCurrSym = $this->resolveStoreBankCurrencySymbol($orderStoreId, $tx);
+        $recAmtDisp = ($txStatus === 'CONFIRMED' && $confirmedKop > 0) ? $confirmedKop : $txAmount;
+        $recComment = sprintf(
+            'Т-Банк (админка): Завершение сверки заказа · статус %s · %.2f %s (PaymentId #%s)',
+            $txStatus,
+            $recAmtDisp / 100,
+            $recCurrSym,
+            $paymentId
+        );
+        $recPlanKey = $txStatus . ':' . $recTargetOcId . ':' . $confirmedKop . ':' . $alreadyRefunded;
+
+        $recRes = $this->model_extension_payment_tbank->confirmReconciledOrderSync(
+            $paymentId,
+            (int)$tx['order_id'],
+            $recTargetOcId,
+            $recTargetOcId <= 0 ? ($recComment . ' (статус заказа не изменялся по настройке модуля)') : $recComment,
+            $recStockIds,
+            $recCompleteIds,
+            $recPlanKey,
+            (string)($tx['order_sync_progress'] ?? ''),
+            $confirmedMoves,
+            $recAffiliateAuto,
+            $txStatus
+        );
+
+        if (empty($recRes['ok'])) {
+            $this->model_extension_payment_tbank->addLog('WARNING', 'ADMIN_STOCK_RECONCILE_FAILED', [
+                'payment_id' => $paymentId,
+                'order_id'   => (int)$tx['order_id'],
+                'stage'      => (string)($recRes['stage'] ?? 'unknown'),
+                'error'      => (string)($recRes['error'] ?? ''),
+            ], (int)$tx['order_id'], $paymentId);
+            $this->sendJson([
+                'Success' => false,
+                'stage'   => (string)($recRes['stage'] ?? 'unknown'),
+                'error'   => (string)($recRes['error'] ?? ('Не удалось завершить сверку (этап: ' . (string)($recRes['stage'] ?? 'unknown') . ').')),
+            ]);
+            return;
+        }
+
+        $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $txStatus, $confirmedKop, $alreadyRefunded);
+        $appliedExtras = is_array($recRes['extras']['applied'] ?? null)
+            ? $recRes['extras']['applied']
+            : (is_array($recRes['extras'] ?? null) ? $recRes['extras'] : []);
+        $this->model_extension_payment_tbank->addLog('INFO', 'ADMIN_STOCK_RECONCILE_COMPLETED', [
+            'payment_id'      => $paymentId,
+            'order_id'        => (int)$tx['order_id'],
+            'status'          => $txStatus,
+            'order_status_id' => $recTargetOcId,
+            'was_superseded'  => !empty($recRes['was_superseded']),
+            'applied_prods'   => count($confirmedMoves['applied_products']),
+            'pending_prods'   => count($confirmedMoves['pending_products']),
+            'applied_opts'    => count($confirmedMoves['applied_options']),
+            'pending_opts'    => count($confirmedMoves['pending_options']),
+            'extras'          => $appliedExtras,
+        ], (int)$tx['order_id'], $paymentId);
+
+        $this->sendJson([
+            'Success'         => true,
+            'stage'           => 'completed',
+            'order_status_id' => $recTargetOcId,
+            'was_superseded'  => !empty($recRes['was_superseded']),
+            'extras'          => $appliedExtras,
+        ]);
+        return;
     }
 
     /**
@@ -3323,23 +3411,10 @@ class ControllerExtensionPaymentTbank extends Controller
             $prepayFix = max(1.0, (float)($post['payment_tbank_prepayment_fixed'] ?? ($this->hasStoreSetting($storeId, 'payment_tbank_prepayment_fixed') ? $this->getStoreSettingValue($storeId, 'payment_tbank_prepayment_fixed', 1000) : 1000)));
             $cfgPm     = trim((string)($post['payment_tbank_payment_method'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_payment_method', 'full_prepayment') ?: 'full_prepayment')));
 
-            $computePreviewAmounts = static function (int $fullKop, array $orderTotals, float $rate) use ($amountMode, $exclShip, $prepayPct, $prepayFix, $cfgPm): array {
-                $baseKop = $fullKop;
-                if ($exclShip) {
-                    $shipKop = 0;
-                    foreach ($orderTotals as $tot) {
-                        if (($tot['code'] ?? '') === 'shipping' && (float)($tot['value'] ?? 0) > 0) {
-                            $shipKop += (int)round((float)$tot['value'] * $rate * 100);
-                        }
-                    }
-                    if ($shipKop > 0 && $fullKop > $shipKop) {
-                        $baseKop = max(100, $fullKop - $shipKop);
-                    }
-                } elseif ($amountMode === 'percent') {
-                    $baseKop = max(100, (int)round($fullKop * ($prepayPct / 100.0)));
-                } elseif ($amountMode === 'fixed') {
-                    $baseKop = min($fullKop, max(100, (int)round($prepayFix * 100)));
-                }
+            require_once DIR_SYSTEM . 'library/tbank/Core/Pricing.php';
+            $computePreviewAmounts = static function (int $fullKop, array $orderTotals, float $rate) use ($amountMode, $prepayPct, $prepayFix, $cfgPm): array {
+                $quote = \OpenCarter\Acquiring\Core\Pricing::quote($fullKop, $amountMode, $orderTotals, $rate, $prepayPct, $prepayFix);
+                $baseKop = $quote['amount'];
 
                 $overridePm = (
                     in_array($amountMode, ['percent', 'fixed'], true)
@@ -3457,7 +3532,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $options['logging_enabled'] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_logging_enabled', false);
         $options['mask_sensitive'] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_mask_sensitive', true);
 
-        return new TbankApi($options, function (string $level, string $method, array $context) {
+        return \OpenCarter\Tbank\Provider\Bank::client($options, function (string $level, string $method, array $context) {
             $this->model_extension_payment_tbank->addLog($level, $method, $context);
         });
     }
@@ -3800,6 +3875,7 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function enrichTransactionsForUi(array $rows, bool $canSendClosing, int $defaultStoreId = 0, int $orderStatusId = 0): array
     {
+        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         require_once DIR_SYSTEM . 'library/tbank/TbankPaymentState.php';
         require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
         $stoppedByStore = [];
@@ -3809,7 +3885,9 @@ class ControllerExtensionPaymentTbank extends Controller
         $out       = [];
         foreach ($rows as $row) {
             $status = strtoupper((string)($row['status'] ?? ''));
-            $isHoldActive = in_array($status, ['AUTHORIZED', 'PARTIAL_REVERSED'], true);
+            $actions = \OpenCarter\Tbank\Provider\Bank::actions($status);
+            $row['can_capture'] = $isHoldActive = $actions['capture'];
+            $row['can_refund'] = $actions['refund'];
             $holdInfo = [
                 'is_hold_active'   => false,
                 'is_expiring_soon' => false,

@@ -112,9 +112,9 @@ def convert_mvc(text, side, layer):
             $this->model_setting_event->addEvent($event + ['description' => 'T-Bank acquiring', 'status' => true, 'sort_order' => 0]);
         }''' + text[end:]
         # Only stock reconciliation needs variant master rows. Receipt product lists stay unchanged.
-        text = replace_once(text, 'SELECT `order_product_id`, `product_id`, `quantity` FROM `" . DB_PREFIX . "order_product` WHERE', 'SELECT `order_product_id`, `product_id`, `quantity` FROM " . TbankApi::stockOrderProductsSql(DB_PREFIX, $orderId) . " op WHERE')
+        text = replace_once(text, 'SELECT `order_product_id`, `product_id`, `quantity` FROM `" . DB_PREFIX . "order_product` WHERE', 'SELECT `order_product_id`, `product_id`, `quantity` FROM " . \\TbankOrderSync::stockOrderProductsSql(DB_PREFIX, $orderId) . " op WHERE')
         key = '"FROM `" . DB_PREFIX . "order_product` op "'
-        text = text.replace(key, '"FROM " . TbankApi::stockOrderProductsSql(DB_PREFIX, $orderId) . " op "', 1)
+        text = text.replace(key, '"FROM " . \\TbankOrderSync::stockOrderProductsSql(DB_PREFIX, $orderId) . " op "', 1)
     return text
 
 
@@ -160,13 +160,16 @@ def apply(stage: Path):
             file.write_text(text)
     library = stage / 'system/library/tbank'
     api = library / 'TbankApi.php'
-    text = api.read_text()
+    sync = library / 'Platform/TbankOrderSync.php'
+    text = sync.read_text()
     text = replace_once(text, '$affiliateAuto && !$forceUnconfirm && ((!$wasIn && $willBeIn) || (!$wasComplete && $willBeComplete))', '$affiliateAuto && !$forceUnconfirm && !$wasComplete && $willBeComplete')
     text = replace_once(text, '$shouldReverseAff = ($wasIn && !$willBeIn) || ($forceUnconfirm && !$willBeIn);', '$shouldReverseAff = ($wasComplete || $forceUnconfirm) && !$willBeComplete;')
     marker = '    public static function buildNativeTransitionSnapshot('
     text = replace_once(text, marker, (PORT / 'stock_rows.php.inc').read_text() + '\n' + marker)
     text = text.replace('"FROM `" . $escPrefix . "order_product` op "', '"FROM " . self::stockOrderProductsSql($escPrefix, $orderId) . " op "')
     text = replace_once(text, 'SELECT `order_product_id`, `product_id`, `quantity` FROM `" . $escPrefix . "order_product` ', 'SELECT `order_product_id`, `product_id`, `quantity` FROM " . self::stockOrderProductsSql($escPrefix, $orderId) . " op ')
+    sync.write_text(text)
+    text = api.read_text()
     start = text.index('    /**\n     * Resolve writable directory for Mincifry CA bundle')
     end = text.index('    public static function getMincifryBundlePath()', start)
     text = text[:start] + r'''    /** Keep generated files outside the extension directory managed by the native installer. */

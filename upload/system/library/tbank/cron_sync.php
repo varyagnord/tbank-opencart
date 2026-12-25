@@ -213,7 +213,7 @@ $terminalKey = trim((string)($settings['payment_tbank_terminal_key'] ?? ''));
 $secretKey   = trim((string)($settings['payment_tbank_secret_key'] ?? ''));
 $apiByTerminal = [];
 if ($terminalKey !== '' && $secretKey !== '') {
-    $apiByTerminal[$terminalKey] = new TbankApi([
+    $apiByTerminal[$terminalKey] = \OpenCarter\Tbank\Provider\Bank::client([
         'terminal_key' => $terminalKey, 'secret_key' => $secretKey,
         'environment' => (string)($settings['payment_tbank_environment'] ?? 'production_tinkoff'),
         'custom_api_url' => (string)($settings['payment_tbank_custom_api_url'] ?? ''),
@@ -230,7 +230,7 @@ $gatewayForTerminal = static function (string $rowTerminal) use (&$apiByTerminal
             if (!$options && $storeId > 0) {
                 $options = TbankStoreSettings::archivedOptions($previousByStore[0] ?? [], 0, $rowTerminal);
             }
-            $apiByTerminal[$rowTerminal] = $options ? new TbankApi($options + [
+            $apiByTerminal[$rowTerminal] = $options ? \OpenCarter\Tbank\Provider\Bank::client($options + [
                 'logging_enabled' => $loggingEnabled, 'mask_sensitive' => $maskSensitive,
             ], $logCallback) : null;
         } catch (\RuntimeException $error) {
@@ -504,7 +504,7 @@ foreach ($pending as $tx) {
 
     $rowTerminal = (string)$tx['terminal_key'];
     $api = $gatewayForTerminal($rowTerminal);
-    $state = $api ? $api->getState($paymentId) : [];
+    $state = $api ? \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence() : [];
     if (empty($state['Success']) || empty($state['Status'])) {
         $errors++;
         if ($isReconcileQ) {
@@ -583,8 +583,6 @@ foreach ($pending as $tx) {
         $txAmountMode    = strtolower(trim((string)($tx['amount_mode'] ?? 'full')));
         $confirmedBefore = (int)($tx['confirmed_amount'] ?? 0);
         $refundedBefore  = TbankApi::cancelledAmount($tx, $rawBankStatus);
-        $reconcileBefore = $hasReconcileCol ? (int)($tx['reconcile_required'] ?? 0) : 0;
-        $hasPendingPlan  = $hasProgressCol && trim((string)($tx['order_sync_progress'] ?? '')) !== '';
         $effectiveBase   = ($confirmedBefore > 0 && $confirmedBefore <= $txAmount) ? $confirmedBefore : $txAmount;
 
         // Guard: quarantined unverified webhook rows (no saved local Init attempt) MUST stay held for manual/operator review
@@ -666,15 +664,12 @@ foreach ($pending as $tx) {
         }
 
         $isTracked     = in_array($newStatus, $trackedOrderStatuses, true);
-        $orderSyncDone = !$hasOrderSyncCols
-            ? ($oldStatus === $newStatus && $nextConfirmed === $confirmedBefore && $nextRefunded === $refundedBefore && $reconcileBefore === 0 && !$hasPendingPlan)
-            : ($reconcileBefore === 0
-                && !$hasPendingPlan
-                && strtoupper((string)($tx['order_sync_status'] ?? '')) === $newStatus
-                && (int)($tx['order_sync_confirmed'] ?? 0) === $nextConfirmed
-                && (int)($tx['order_sync_refunded'] ?? 0) === $nextRefunded);
-
-        if (!$holdOrderSync && $oldStatus === $newStatus && $nextConfirmed === $confirmedBefore && $nextRefunded === $refundedBefore && (!$isTracked || $orderSyncDone)) {
+        if (!\OpenCarter\Acquiring\Core\ApplyObservation::needsWork(
+            $tx,
+            new \OpenCarter\Acquiring\Core\Settlement($oldStatus, $confirmedBefore, $refundedBefore),
+            new \OpenCarter\Acquiring\Core\Settlement($newStatus, $nextConfirmed, $nextRefunded),
+            $holdOrderSync, $isTracked, $hasOrderSyncCols
+        )) {
             $touchTx($paymentId);
             continue;
         }
