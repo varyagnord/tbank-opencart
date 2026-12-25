@@ -508,10 +508,7 @@
                   {{ ui.help_tip('module_status', 'Статус платёжного модуля', 'Включает или скрывает способ оплаты через Т-Банк на странице оформления заказа.', 'Удобно временно отключить приём новых оплат на время технических работ, не теряя историю и доступ к возвратам.', 'Совет', 'select[name="payment_tbank_status"]', 'Кликните ? · разбор вариантов') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_status" class="form-control">
-                    <option value="1" {% if payment_tbank_status %}selected{% endif %}>{{ text_enabled|default('Включено') }}</option>
-                    <option value="0" {% if not payment_tbank_status %}selected{% endif %}>{{ text_disabled|default('Отключено') }}</option>
-                  </select>
+                  {{ acquiring_inputs.status|raw }}
                 </div>
               </div>
 
@@ -599,11 +596,7 @@
                   {{ ui.help_tip('ssl_mode', 'Проверка TLS-сертификатов (Минцифры РФ)', 'Отвечает за доверенную цепочку SSL при подключении к доменам tbank.ru и tinkoff.ru, устраняя ошибку cURL 60.', '', '', '#input-tbank-ssl-mode', 'Кликните ? · варианты и кейсы') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_ssl_mode" id="input-tbank-ssl-mode" class="form-control">
-                    <option value="mincifry_bundle" {% if payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle' %}selected{% endif %}>Минцифры РФ (автообновляемая связка · рекомендуется)</option>
-                    <option value="system" {% if payment_tbank_ssl_mode == 'system' %}selected{% endif %}>Системное хранилище CA хостинга</option>
-                    <option value="custom_pem" {% if payment_tbank_ssl_mode == 'custom_pem' %}selected{% endif %}>Собственный путь к .pem/.crt файлу</option>
-                  </select>
+                  {{ acquiring_inputs.ssl_mode|raw }}
                 </div>
               </div>
 
@@ -755,7 +748,7 @@
                   {{ ui.help_tip('checkout_title', 'Название метода на оформлении заказа', 'Заголовок, который видит покупатель при выборе способа оплаты в корзине OpenCart.', '', '', '', 'Кликните ? · примеры использования') }}
                 </label>
                 <div class="col-sm-9">
-                  <input type="text" name="payment_tbank_title" value="{{ payment_tbank_title }}" class="form-control" />
+                  {{ acquiring_inputs.title|raw }}
                 </div>
               </div>
 
@@ -765,10 +758,7 @@
                   {{ ui.help_tip('pay_type', 'Схема проведения платежа (PayType)', 'Определяет, списываются ли деньги с карты клиента сразу или сначала замораживаются до проверки заказа.', 'По умолчанию на новом терминале включена схема O. Чтобы работать по схеме T, запросите включение двухстадийных платежей в чате ЛК Т-Бизнес.', 'Важно', '#input-tbank-pay-type', 'Кликните ? · варианты и кейсы') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_pay_type" id="input-tbank-pay-type" class="form-control">
-                    <option value="O" {% if payment_tbank_pay_type == 'O' %}selected{% endif %}>Одностадийная (O) — мгновенное списание</option>
-                    <option value="T" {% if payment_tbank_pay_type == 'T' %}selected{% endif %}>Двухстадийная (T) — холдирование с подтверждением из админки</option>
-                  </select>
+                  {{ acquiring_inputs.pay_type|raw }}
                   <p class="help-block" id="tbank-hold-receipt-note"{% if payment_tbank_pay_type != 'T' %} style="display:none"{% endif %}>При холде на стоимость заказа проверьте в кассе чек предоплаты с датой и временем блокировки. Подтверждение платежа в банке само по себе не подтверждает выдачу чека.</p>
                 </div>
               </div>
@@ -779,10 +769,7 @@
                   {{ ui.help_tip('auto_confirm_mode', 'Подтверждение списания холда (Confirm)', 'Выбирает, как именно замороженные на карте средства (AUTHORIZED) будут переводиться в реальное списание (CONFIRMED).', 'Автоматика срабатывает только для целого нетронутого холда. Если часть суммы уже списана или отменена вручную, автосписание не вмешается.', 'Важно', '#input-tbank-auto-confirm-mode', 'Кликните ? · варианты и кейсы') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_auto_confirm_mode" id="input-tbank-auto-confirm-mode" class="form-control">
-                    <option value="manual" {% if payment_tbank_auto_confirm_mode|default('manual') != 'auto_on_status' %}selected{% endif %}>Только вручную (по кнопке «Списать» в карточке заказа)</option>
-                    <option value="auto_on_status" {% if payment_tbank_auto_confirm_mode|default('manual') == 'auto_on_status' %}selected{% endif %}>Автоматически при смене статуса заказа (и вручную)</option>
-                  </select>
+                  {{ acquiring_inputs.auto_confirm_mode|raw }}
 
                   <div id="tbank-auto-confirm-status-wrap" style="{% if payment_tbank_pay_type != 'T' or payment_tbank_auto_confirm_mode|default('manual') != 'auto_on_status' %}display:none;{% endif %}margin-top:10px; padding:12px 14px; border:1px solid #e2e6ec; border-radius:6px; background:#f8fafc;">
                     <label for="input-tbank-auto-confirm-status-id" style="display:block; font-size:12.5px; font-weight:600; color:#111317; margin-bottom:6px;">
@@ -816,10 +803,8 @@
                   {{ ui.help_tip('payment_channels', 'Способы оплаты на чекауте и в ЛК', 'Управляет тем, какие кнопки оплаты отображаются покупателю на финальном шаге оформления заказа и в личном кабинете.', 'Чтобы СБП и T-Pay работали на боевом сайте, убедитесь, что эти способы активированы в настройках терминала в ЛК Т-Бизнес.', 'Что делать', '', 'Кликните ? · разбор вариантов') }}
                 </label>
                 <div class="col-sm-9">
-                  <div class="checkbox"><label><input type="checkbox" name="payment_tbank_enable_card" value="1" {% if payment_tbank_enable_card %}checked{% endif %} /> Банковская карта / Mir Pay (МИР, Visa, Mastercard)</label></div>
-                  <div class="checkbox"><label><input type="checkbox" name="payment_tbank_enable_sbp_qr" value="1" {% if payment_tbank_enable_sbp_qr %}checked{% endif %} /> СБП (динамический QR-код с проверкой статуса без перезагрузки)</label></div>
-                  <div class="checkbox"><label><input type="checkbox" name="payment_tbank_enable_tpay" value="1" {% if payment_tbank_enable_tpay %}checked{% endif %} /> T-Pay (быстрая оплата в приложении Т-Банк)</label></div>
-                  <div class="checkbox"><label><input type="checkbox" name="payment_tbank_repeat_pay" value="1" {% if payment_tbank_repeat_pay %}checked{% endif %} /> Кнопка оплаты неоплаченного заказа в личном кабинете покупателя</label></div>
+                  {{ acquiring_channels|raw }}
+                  {{ acquiring_inputs.repeat_pay|raw }}
                   <div id="tbank-no-channels-warn" class="alert alert-danger" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
                     <i class="fa fa-exclamation-circle"></i>
                     <strong>Не выбран ни один канал оплаты!</strong> Отметьте хотя бы один способ (Карта, СБП или T-Pay), иначе покупатели не смогут оплатить заказ.
@@ -833,10 +818,7 @@
                   {{ ui.help_tip('payment_form_mode', 'Форма оплаты банковской картой', 'Выбирает, открывается ли платёжная форма Т-Банка на отдельной странице банка или встраивается прямо на ваш сайт.', 'Настройка влияет только на оплату картой: СБП QR всегда открывается встроенным виджетом прямо на сайте.', 'Совет', '#input-tbank-form-mode', 'Кликните ? · разбор вариантов') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_form_mode" id="input-tbank-form-mode" class="form-control">
-                    <option value="redirect" {% if payment_tbank_form_mode|default('redirect') != 'iframe' %}selected{% endif %}>Переход на защищённую страницу Т-Банка (редирект · по умолчанию)</option>
-                    <option value="iframe" {% if payment_tbank_form_mode == 'iframe' %}selected{% endif %}>Встроенная платёжная форма на сайте (iFrame · без редиректа, PCI DSS)</option>
-                  </select>
+                  {{ acquiring_inputs.form_mode|raw }}
                 </div>
               </div>
 
@@ -950,10 +932,7 @@
                   {{ ui.help_tip('auto_email_pay_link', 'Письмо со ссылкой на оплату', 'Управляет отправкой клиенту письма с прямой защищённой ссылкой на оплату заказа и кнопкой «Перейти к оплате».', 'Встроена защита от повторной отправки: одно и то же письмо не уйдёт клиенту дважды для одного заказа.', 'Важно', '#input-tbank-auto-email-pay-link', 'Кликните ? · варианты и кейсы') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_auto_email_pay_link" id="input-tbank-auto-email-pay-link" class="form-control">
-                    <option value="0" {% if not payment_tbank_auto_email_pay_link %}selected{% endif %}>Только вручную из карточки заказа (рекомендуется по умолчанию)</option>
-                    <option value="1" {% if payment_tbank_auto_email_pay_link %}selected{% endif %}>Автоматически отправлять письмо при переводе в разрешённый статус (и вручную)</option>
-                  </select>
+                  {{ acquiring_inputs.auto_email_pay_link|raw }}
 
                   <div style="margin-top:8px;">
                     <button type="button" id="btn-tbank-toggle-email-tpl" class="btn btn-default btn-xs">
@@ -996,10 +975,7 @@
                   {{ ui.help_tip('language', 'Язык платёжной формы Т-Банка', 'Задаёт язык интерфейса защищённой платёжной страницы банка (параметр Language в /v2/Init).', '', '', 'select[name="payment_tbank_language"]', 'Кликните ? · разбор вариантов') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_language" class="form-control">
-                    <option value="ru" {% if payment_tbank_language == 'ru' %}selected{% endif %}>Русский (ru)</option>
-                    <option value="en" {% if payment_tbank_language == 'en' %}selected{% endif %}>English (en)</option>
-                  </select>
+                  {{ acquiring_inputs.language|raw }}
                 </div>
               </div>
 
@@ -1042,7 +1018,7 @@
                   {% endif %}
                 </div>
                 <div class="col-sm-4">
-                  <input type="number" name="payment_tbank_sort_order" value="{{ payment_tbank_sort_order }}" class="form-control" placeholder="Порядок сортировки" />
+                  {{ acquiring_inputs.sort_order|raw }}
                 </div>
               </div>
 
@@ -1060,12 +1036,7 @@
                         {{ ui.help_tip('amount_mode', 'Сумма к оплате онлайн', 'Позволяет принимать не только полную оплату, но и частичную предоплату, фиксированный аванс или оплату товаров без стоимости доставки.', 'При частичной оплате модуль автоматически пропорционально масштабирует суммы строк в чеке 54-ФЗ с точным выравниванием до копейки.', 'Важно', '#input-tbank-amount-mode', 'Кликните ? · варианты и кейсы') }}
                       </label>
                       <div class="col-sm-5">
-                        <select name="payment_tbank_amount_mode" id="input-tbank-amount-mode" class="form-control">
-                          <option value="full" {% if payment_tbank_amount_mode|default('full') == 'full' %}selected{% endif %}>Полная сумма заказа (100%)</option>
-                          <option value="without_shipping" {% if payment_tbank_amount_mode == 'without_shipping' %}selected{% endif %}>Без учёта стоимости доставки</option>
-                          <option value="percent" {% if payment_tbank_amount_mode == 'percent' %}selected{% endif %}>Частичная предоплата (% от заказа)</option>
-                          <option value="fixed" {% if payment_tbank_amount_mode == 'fixed' %}selected{% endif %}>Фиксированная предоплата (₽)</option>
-                        </select>
+                        {{ acquiring_inputs.amount_mode|raw }}
                       </div>
                       <div class="col-sm-4" id="wrap-tbank-prepay-percent" style="{% if payment_tbank_amount_mode != 'percent' %}display:none;{% endif %}">
                         <input type="number" step="0.1" min="1" max="100" name="payment_tbank_prepayment_percent" id="input-tbank-prepay-percent" value="{{ payment_tbank_prepayment_percent|default(30) }}" class="form-control" placeholder="% предоплаты" />
@@ -1238,10 +1209,7 @@
                   {{ ui.help_tip('fiscal_enabled', 'Передавать чеки 54-ФЗ (объект Receipt)', 'Включает автоматическую отправку состава заказа в облачную кассу при оплате, списании холда, возврате и закрытии аванса.', 'Подключите облачную кассу (АТОЛ Онлайн, CloudKassir, Orange Data, Бизнес.Ру и др.) в ЛК Т-Бизнес → Онлайн-касса.', 'Что делать', '#input-tbank-fiscal-enabled', 'Кликните ? · разбор вариантов') }}
                 </label>
                 <div class="col-sm-9">
-                  <select name="payment_tbank_fiscal_enabled" id="input-tbank-fiscal-enabled" class="form-control">
-                    <option value="1" {% if payment_tbank_fiscal_enabled %}selected{% endif %}>Да, формировать и передавать чеки в облачную кассу</option>
-                    <option value="0" {% if not payment_tbank_fiscal_enabled %}selected{% endif %}>Нет, фискализация отключена</option>
-                  </select>
+                  {{ acquiring_inputs.fiscal_enabled|raw }}
                   <div id="tbank-fiscal-disabled-note" class="alert alert-info" style="{% if payment_tbank_fiscal_enabled %}display:none;{% endif %}margin:10px 0 0; padding:9px 12px; font-size:12.5px;">
                     <i class="fa fa-info-circle"></i>
                     Фискализация 54-ФЗ отключена — оплата проводится без отправки объекта <code>Receipt</code>. Параметры ниже показаны для ознакомления и станут доступны сразу после включения передачи чеков.

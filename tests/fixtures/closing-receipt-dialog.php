@@ -34,6 +34,11 @@ if ($order && ($argv[2] ?? '') === 'documents') {
         $receiptIcons[] = ['id'=>$doc['fn'] . '-' . $fd, 'title'=>$view['title'], 'json'=>json_encode($view)];
     }
 }
+require_once $upload . 'system/library/tbank/Provider/Bank.php';
+$settings += [ 'payment_tbank_title'=>'', 'payment_tbank_sort_order'=>'', 'payment_tbank_status'=>0,
+    'payment_tbank_enable_card'=>0, 'payment_tbank_enable_tpay'=>0, 'payment_tbank_enable_sbp_qr'=>0,
+    'payment_tbank_repeat_pay'=>0 ];
+$settings += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $settings);
 echo $engine->render($order ? 'tbank_order_tab.twig' : 'tbank.twig', $settings + [
     'admin_help_js' => file_get_contents($upload . 'system/library/tbank/admin-help.js'),
     'payment_state_css' => file_get_contents($upload . 'system/library/tbank/payment-state.css'),

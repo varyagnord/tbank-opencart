@@ -12,10 +12,5 @@
         if (!$method) {
             return [];
         }
-        return [
-            'code' => 'tbank',
-            'name' => $method['title'],
-            'option' => ['tbank' => ['code' => 'tbank.tbank', 'name' => $method['title']]],
-            'sort_order' => $method['sort_order'],
-        ];
+        return \OpenCarter\Tbank\Core\Storefront::method('tbank', $method['title'], $method['sort_order'], true);
     }

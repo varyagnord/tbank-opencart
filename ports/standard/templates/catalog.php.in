@@ -1,0 +1,40 @@
+<?php
+@namespace@
+use OpenCarter\Acquiring\Core\Module;
+use OpenCarter\Acquiring\Core\Controls;
+require_once @library@ . '/Module.php';
+
+class @class@ extends @base@
+{
+    public function index()
+    {
+        $app = new Module($this->config);
+        if (!$app->module->allows('simulate') || !$app->available(null)) return '';
+        $url = str_replace('&amp;', '&', $this->url->link(Module::ROUTE.(version_compare(VERSION,'4','>=') ? '.' : '/').'preview', '', true));
+        return '<section class="acq-preview"><style>'.file_get_contents(@library@.'/Presentation/panel.css').'</style>'
+            .'<p>'.Controls::escape($app->profile['notice']).'</p>'
+            .'<button type="button" class="acq-btn" data-url="'.Controls::escape($url).'">Проверить оплату</button>'
+            .'<div aria-live="polite"></div><script>'.file_get_contents(@library@.'/Presentation/preview.js').'</script></section>';
+    }
+
+    public function preview()
+    {
+        $app = new Module($this->config);
+        $id = (int)($this->session->data['order_id'] ?? 0);
+        if ($app->module->allows('simulate') && $id && $this->request->server['REQUEST_METHOD']==='POST') {
+            $this->load->model('checkout/order');
+            $row = $this->model_checkout_order->getOrder($id);
+            $method = $row['payment_code'] ?? ($row['payment_method']['code'] ?? '');
+            $amount = (int)round(100*($row['total'] ?? 0));
+            if ($row && in_array($method, [Module::CODE,Module::CODE.'.'.Module::CODE], true)
+                && (int)$row['store_id']===(int)$this->config->get('config_store_id')
+                && (int)$row['customer_id']===(int)$this->customer->getId()
+                && $row['currency_code']==='RUB' && $app->available($amount)) {
+                $this->response->setOutput($app->preview($amount));
+                return;
+            }
+        }
+        $this->response->addHeader('HTTP/1.1 403 Forbidden');
+        $this->response->setOutput('Проверьте заказ и выбранный способ оплаты.');
+    }
+}

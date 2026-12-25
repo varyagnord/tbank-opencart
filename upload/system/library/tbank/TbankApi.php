@@ -24,7 +24,7 @@ class TbankApi
 {
     use TbankTransport, TbankDiagnostics;
 
-    public const MODULE_VERSION = '3.16.0';
+    public const MODULE_VERSION = '4.0.0';
     public const ENDPOINT_PROD_TINKOFF = 'https://securepay.tinkoff.ru/v2/';
     public const ENDPOINT_TEST         = 'https://rest-api-test.tinkoff.ru/v2/';
 

@@ -3280,12 +3280,12 @@ class ControllerExtensionPaymentTbank extends Controller
     private function getCheckoutChannels(int $storeId, ?int $amount = null): array
     {
         require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
-        $thresholds = \OpenCarter\Tbank\Provider\Bank::channels(self::SBP_MIN_KOPEKS);
-        $enabled = [];
-        foreach ($thresholds as $channel => $minimum) {
-            $enabled[$channel] = (bool)$this->getStoreSettingValue($storeId, 'payment_tbank_enable_' . $channel, true);
-        }
-        return \OpenCarter\Acquiring\Core\PaymentPolicy::channels($thresholds, $enabled, $amount);
+        return \OpenCarter\Acquiring\Core\Storefront::channels(
+            \OpenCarter\Tbank\Provider\Bank::module(), 'payment_tbank_',
+            function ($key, $fallback) use ($storeId) {
+                return $this->getStoreSettingValue($storeId, $key, $fallback);
+            }, $amount
+        );
     }
 
     private function checkoutChannelNotice(int $storeId, ?int $amount, array $channels): string
@@ -3301,23 +3301,11 @@ class ControllerExtensionPaymentTbank extends Controller
     private function checkoutUi(array $channels, string $selected, string $inputName): array
     {
         $dir = DIR_SYSTEM . 'library/tbank/checkout/';
-        $methods = [
-            'card'   => ['Картой или Mir Pay', 'card.svg', 26, 22],
-            'sbp_qr' => ['СБП', 'sbp.svg', 20, 24],
-            'tpay'   => ['T-Pay', 'tpay.svg', 48, 20],
-        ];
-        $options = '';
-        foreach (array_keys(array_filter($channels)) as $channel) {
-            [$name, $icon, $width, $height] = $methods[$channel];
-            $label = '<img alt="" width="' . $width . '" height="' . $height . '" src="data:image/svg+xml;base64,'
-                . base64_encode(file_get_contents($dir . $icon)) . '">' . $name;
-            $options .= '<label class="tb-option' . ($channel === $selected ? ' is-selected' : '') . '"><input type="radio" name="' . $inputName . '" value="' . $channel
-                . '"' . ($channel === $selected ? ' checked' : '') . '>' . $label . '</label>';
-        }
-        $single = count(array_filter($channels)) === 1;
+        require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
         return [
-            'checkout_methods' => '<fieldset class="tb-methods" data-tb-choice' . ($single ? ' hidden' : '')
-                . '><legend>Чем оплатить?</legend><div class="tb-options">' . $options . '</div></fieldset>',
+            'checkout_methods' => \OpenCarter\Acquiring\Core\Controls::choices(
+                \OpenCarter\Tbank\Provider\Bank::module(), $channels, $selected, $inputName, $dir
+            ),
             'checkout_panel' => '<style>' . file_get_contents($dir . 'checkout.css') . '</style>'
                 . ($channels['sbp_qr'] ? file_get_contents($dir . 'sbp.html')
                     . '<script>' . file_get_contents($dir . 'sbp.js') . '</script>' : ''),

@@ -1,0 +1,63 @@
+"""Check both distributed products together with the PHP images used by archives.sh."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+packages = Path(sys.argv[1])
+matrix = Path(__file__).with_name('archives.sh').read_text().split("<<'MATRIX'\n")[1].split('\nMATRIX')[0]
+program = r"""
+define('VERSION', $argv[1]);
+define('DIR_SYSTEM', '/qa/system/');
+define('DIR_EXTENSION', '/qa/');
+$modern = version_compare(VERSION, '4', '>=');
+$bank = $modern ? '/qa/tbank/system/library/tbank/' : DIR_SYSTEM.'library/tbank/';
+$demo = $modern ? '/qa/acqdemo/system/library/acqdemo/' : DIR_SYSTEM.'library/acqdemo/';
+require $bank.'TbankApi.php';
+require $demo.'Module.php';
+class ConfigFixture {
+    public $enabled = false;
+    public $scenario;
+    public function get($key) {
+        if (substr($key, -7)==='_status') return $this->enabled;
+        if (substr($key, -9)==='_scenario') return $this->scenario;
+    }
+}
+$config = new ConfigFixture();
+if ((new OpenCarter\Acqdemo\Core\Module($config))->method(10)) exit(2);
+$config->enabled = true;
+foreach (array('paid','pending','declined') as $scenario) {
+    $config->scenario = $scenario;
+    $app = new OpenCarter\Acqdemo\Core\Module($config);
+    $method = $app->method(10);
+    if ($method['code'] !== 'acqdemo' || isset($method['option']) !== $modern) exit(3);
+    if (strpos($app->preview(1000), 'data-phase="'.$scenario.'"') === false) exit(4);
+}
+if (!class_exists('OpenCarter\Tbank\Core\Provider',false)) exit(5);
+echo VERSION.' / PHP '.PHP_VERSION." OK\n";
+"""
+for line in matrix.splitlines():
+    container, version, path = line.split()
+    modern = path == '4'
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for code in ('acqdemo', 'tbank'):
+            mask = code + ('.ocmod.zip' if modern else '_opencart' + path[:2] + '*.zip')
+            archive, = (packages / code).glob(mask)
+            with zipfile.ZipFile(archive) as data:
+                for name in data.namelist():
+                    content = data.read(name)
+                    if code == 'acqdemo' and b'tbank' in (name.encode()+content).lower():
+                        raise ValueError('Bank dependency in ' + name)
+                    if name.endswith('.php') and b'OpenCarter\\Acquiring\\Core' in content:
+                        raise ValueError('Unscoped class in ' + name)
+                    target = root/code/name if modern else root/name
+                    if target.exists():
+                        raise ValueError('Collision ' + name)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
+        image = subprocess.check_output(['docker','inspect',container,'--format','{{.Image}}'], text=True).strip()
+        mount = root if modern else root/'upload'
+        subprocess.run(['docker','run','--rm','--network','none','--entrypoint','php',
+                        '-v',f'{mount}:/qa:ro',image,'-r',program,version], check=True)

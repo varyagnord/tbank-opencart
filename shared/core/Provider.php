@@ -43,7 +43,7 @@ final class Provider
         $this->policies = $policies;
         $this->ports = ['create' => $creator, 'read' => $reader];
         $contracts = [
-            'lookup' => PaymentRecovery::class, 'capture' => HoldCapturer::class,
+            'preview' => PaymentPreview::class, 'lookup' => PaymentRecovery::class, 'capture' => HoldCapturer::class,
             'release' => HoldReleaser::class, 'refund' => PaymentRefunder::class,
             'verify' => NotificationVerifier::class, 'close' => ClosingReceiptProvider::class,
             'qr' => QrProvider::class, 'wallet' => WalletProvider::class,

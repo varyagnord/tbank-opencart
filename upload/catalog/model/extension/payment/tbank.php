@@ -545,12 +545,10 @@ class ModelExtensionPaymentTbank extends Model
 
         $customTitle = trim((string)$this->config->get('payment_tbank_title'));
 
-        return [
-            'code'       => 'tbank',
-            'title'      => $customTitle !== '' ? $customTitle : $this->language->get('text_title'),
-            'terms'      => '',
-            'sort_order' => (int)$this->config->get('payment_tbank_sort_order'),
-        ];
+        require_once DIR_SYSTEM . 'library/tbank/Application/Storefront.php';
+        return \OpenCarter\Acquiring\Core\Storefront::method('tbank',
+            $customTitle !== '' ? $customTitle : $this->language->get('text_title'),
+            $this->config->get('payment_tbank_sort_order'), false);
     }
 
     /**

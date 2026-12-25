@@ -6,7 +6,7 @@ import tempfile
 import re
 
 root = Path(__file__).resolve().parents[1]
-source = root / "upload/system/library/tbank/Core"
+source = root / "shared/core"
 for file in source.glob("*.php"):
     if re.search(r"Tbank|Tochka|DIR_SYSTEM|DB_PREFIX|\$_(GET|POST|SESSION)|curl_exec|->query\(", file.read_text(), re.I):
         raise SystemExit(f"Platform or bank dependency in {file.name}")
@@ -54,7 +54,7 @@ def compile_product(port, stage, upload, twig, product):
     builder = runpy.run_path(str(root / "scripts/build.py"))
     builder["PRODUCTS"]["minimal"] = dict(source=str(package / "source"), namespace="Minimal",
         library="system/library/minimal", bootstrap="Bank.php", ports=str(package),
-        archives={"oc4": "minimal.zip"})
+        archives={"oc4": "minimal.ocmod.zip"})
     result = builder["build"]("oc4", package, None, "minimal")
     with zipfile.ZipFile(result) as archive:
         if any("tbank" in name.lower() for name in archive.namelist()):

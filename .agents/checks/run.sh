@@ -18,3 +18,4 @@ php tests/fiscal-source.php
 php tests/order-status-defaults.php
 php tests/settlement-parity.php
 python3 tests/core-isolation.py
+php tests/shared-profile.php

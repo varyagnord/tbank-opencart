@@ -2,11 +2,16 @@
 namespace OpenCarter\Tbank\Provider;
 use OpenCarter\Acquiring\Core;
 require_once dirname(__DIR__) . '/Core/Provider.php';
+require_once dirname(__DIR__) . '/Application/PaymentModule.php';
+require_once dirname(__DIR__) . '/Application/Storefront.php';
+require_once dirname(__DIR__) . '/Presentation/OrderView.php';
+require_once dirname(__DIR__) . '/Presentation/Controls.php';
 
 require_once dirname(__DIR__) . '/Core/AdjustPayment.php';
 require_once dirname(__DIR__) . '/Platform/AdjustmentJournal.php';
 require_once dirname(__DIR__) . '/Platform/OrderEffects.php';
 require_once __DIR__ . '/AdjustmentDecoder.php';
+require_once __DIR__ . '/Settings.php';
 require_once __DIR__ . '/TbankSettlement.php';
 
 final class Bank implements Core\ProviderFactory
@@ -16,10 +21,27 @@ final class Bank implements Core\ProviderFactory
         return new \TbankApi($options, $log);
     }
 
-    /** Channel thresholds are independent of stored toggles. */
+    public static function module()
+    {
+        static $module;
+        if (!$module) $module = new Core\PaymentModule(self::forClient(null), require __DIR__.'/profile.php');
+        return $module;
+    }
+
     public static function channels($minimumQr)
     {
-        return ['card' => 1, 'sbp_qr' => $minimumQr, 'tpay' => 1];
+        $limits = self::module()->thresholds();
+        if (isset($limits['sbp_qr'])) $limits['sbp_qr'] = $minimumQr;
+        return $limits;
+    }
+
+    public static function form($prefix, array $data)
+    {
+        $module = self::module();
+        $inputs = Core\Controls::inputs($module, $prefix, $data);
+        $channels = [];
+        foreach ($module->channels() as $code=>$spec) $channels[] = $inputs['enable_'.$code];
+        return ['acquiring_inputs'=>$inputs, 'acquiring_channels'=>implode("\n                  ", $channels)];
     }
 
     public static function forClient($client)
@@ -34,10 +56,7 @@ final class Bank implements Core\ProviderFactory
 
     public static function actions($status)
     {
-        // This profile is used only for local decisions. It cannot send a bank request.
-        static $profile;
-        if (!$profile) $profile = self::forClient(null);
-        return Core\PaymentPolicy::actions($profile, \TbankSettlement::phase($status));
+        return self::module()->actions(\TbankSettlement::phase($status));
     }
 
     public static function adjust($client, $model, array $tx, $action, Core\Adjustment $request, $amount)

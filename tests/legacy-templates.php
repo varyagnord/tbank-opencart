@@ -4,6 +4,7 @@ if (PHP_SAPI !== 'cli' || $argc !== 3) exit(2);
 require $argv[1];
 define('DIR_SYSTEM', realpath($argv[2]) . '/system/');
 
+require_once DIR_SYSTEM.'library/tbank/Provider/Bank.php';
 function nativeTemplate($file, $values) {
     extract($values, EXTR_SKIP);
     ob_start();
@@ -46,6 +47,7 @@ foreach ($iterator as $file) {
     $name = $file->getFilename();
     $twig = new Twig\Environment(new Twig\Loader\ArrayLoader([$name=>file_get_contents($file->getPathname())]), ['autoescape'=>false]);
     foreach ($contexts as $i=>$context) {
+        $context += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $context);
         $reference = $twig->render($name, $context);
         $native = nativeTemplate(substr($file->getPathname(), 0, -5) . '.tpl', $context);
         if ($name === 'tbank.twig' && strpos($file->getPathname(), '/admin/') !== false) {

@@ -1,0 +1,18 @@
+<?php
+@namespace@
+use OpenCarter\Acquiring\Core\Module;
+require_once @library@ . '/Module.php';
+
+class @class@ extends @base@
+{
+    public function getMethod($address, $total)
+    {
+        return (new Module($this->config))->method($total);
+    }
+
+    public function getMethods(array $address = [])
+    {
+        if ($this->cart->hasSubscription()) return [];
+        return (new Module($this->config))->method(null);
+    }
+}

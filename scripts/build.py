@@ -5,6 +5,7 @@ import hashlib
 import json
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -51,18 +52,36 @@ def make_zip(stage, target):
 def build(port, output, twig, provider='tbank'):
     product = PRODUCTS[provider]
     driver = load_driver(product)
-    version = driver.package_version()
+    version = product.get('version') or driver.package_version()
+    if not re.fullmatch(r'[a-z][a-z0-9_]{1,30}', provider) or not re.fullmatch(r'[A-Z][A-Za-z0-9]+', product['namespace']):
+        raise ValueError('Unsafe extension identifier')
     filename = product['archives'][port].format(version=version)
+    if Path(filename).name != filename or not filename.endswith('.ocmod.zip'):
+        raise ValueError('Unsafe archive name')
+    for key in ('library', 'bootstrap'):
+        path = Path(product[key])
+        if path.is_absolute() or '..' in path.parts:
+            raise ValueError('Unsafe product path')
     with tempfile.TemporaryDirectory(prefix=provider + '-installer-') as name:
         stage = Path(name)
         upload = stage if port == 'oc4' else stage / 'upload'
-        shutil.copytree(ROOT / product['source'], upload, dirs_exist_ok=True)
-        shared = ROOT / 'upload/system/library/tbank/Core'
-        target = upload / product['library'] / 'Core'
-        if (ROOT / product['source'] / product['library'] / 'Core').resolve() != shared.resolve():
-            # A second product receives the same shared source, never a copy of the T-Bank adapter.
-            shutil.copytree(shared, target)
         library = upload / product['library']
+        if 'source' in product:
+            def ignore_shared(directory, names):
+                if Path(directory) == ROOT / product['source'] / product['library']:
+                    return ['Core', 'Application', 'Presentation', 'admin-help.js', 'admin-help.css']
+                return []
+            shutil.copytree(ROOT / product['source'], upload, dirs_exist_ok=True, ignore=ignore_shared)
+        else:
+            shutil.copytree(ROOT/'providers'/provider, library, ignore=shutil.ignore_patterns('opencart'))
+        for folder, target in [('core','Core'),('opencart','Application'),('ui','Presentation')]:
+            shutil.copytree(ROOT/'shared'/folder, library/target)
+        (library/'Presentation/checkout.css').unlink()
+        for asset in (ROOT/'shared/assets').glob('admin-help.*'):
+            content = asset.read_text().replace('Tbank', product['namespace']).replace('TBANK', provider.upper()).replace('tbank', provider)
+            (library/asset.name).write_text(content)
+        if hasattr(driver, 'prepare'):
+            driver.prepare(port, stage, upload, provider, product)
         if not (library / product['bootstrap']).is_file():
             raise ValueError(f'Missing provider bootstrap for {provider}')
         subprocess.run(['php', str(TOOLS / 'assemble.php'), str(upload), product['namespace']], check=True)
@@ -72,16 +91,39 @@ def build(port, output, twig, provider='tbank'):
             raise ValueError(f'{provider} lost required files after platform compilation')
         package = output / filename
         make_zip(stage, package)
-        print(hashlib.sha256(package.read_bytes()).hexdigest(), package)
         return package
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--provider', choices=sorted(PRODUCTS), default='tbank')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--provider', choices=sorted(PRODUCTS), default='tbank')
+    selection.add_argument('--all', action='store_true', help='Build every registered product, including test products')
     parser.add_argument('--port', choices=PORTS, action='append')
     parser.add_argument('--output', type=Path, default=ROOT / 'dist')
     parser.add_argument('--twig-autoload', default=os.environ.get('OC3_TWIG_AUTOLOAD'))
     args = parser.parse_args()
-    for port in args.port or PORTS:
-        build(port, args.output, args.twig_autoload, args.provider)
+    selected = list(PRODUCTS) if args.all else [args.provider]
+    for key in ('namespace','library'):
+        identities = [spec[key].lower() for spec in PRODUCTS.values()]
+        if len(set(identities)) != len(identities):
+            parser.error('Duplicate product ' + key)
+    # Validate all products before publishing any package from this batch.
+    with tempfile.TemporaryDirectory(prefix='acquiring-batch-') as tmp:
+        result = []
+        for provider in selected:
+            for port in dict.fromkeys(args.port or PORTS):
+                archive = build(port, Path(tmp)/provider, args.twig_autoload, provider)
+                target = (args.output/provider if args.all else args.output)/archive.name
+                if any(target == item[1] for item in result):
+                    parser.error('Colliding archive names')
+                result.append((archive, target))
+        for archive, target in result:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                staging = Path(handle.name)
+                with archive.open('rb') as source:
+                    shutil.copyfileobj(source, handle)
+            staging.chmod(0o644)
+            staging.replace(target)
+            print(hashlib.sha256(target.read_bytes()).hexdigest(), target)

@@ -4,6 +4,8 @@ namespace OpenCarter\Acquiring\Core;
 /** Only payment creation and lookup are required for every profile. */
 interface PaymentCreator { public function create(array $intent); }
 interface PaymentReader { /** @return Observation */ public function read($id); }
+/** Local simulation only. Never submit to a payment or fiscal service. */
+interface PaymentPreview { public function preview($amount, array $settings); }
 interface PaymentRecovery { public function lookup($reference); }
 interface HoldCapturer { public function capture(Adjustment $command); }
 interface HoldReleaser { public function release(Adjustment $command); }

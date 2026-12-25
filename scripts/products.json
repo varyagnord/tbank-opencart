@@ -10,5 +10,18 @@
       "oc23": "tbank_opencart23-3x_v{version}.ocmod.zip",
       "oc4": "tbank.ocmod.zip"
     }
+  },
+  "acqdemo": {
+    "namespace": "Acqdemo",
+    "library": "system/library/acqdemo",
+    "bootstrap": "Provider/Bank.php",
+    "ports": "ports/standard",
+    "version": "4.0.0",
+    "name": "OpenCarter · Демо-эквайринг",
+    "archives": {
+      "oc21": "acqdemo_opencart21_v{version}.ocmod.zip",
+      "oc23": "acqdemo_opencart23-3x_v{version}.ocmod.zip",
+      "oc4": "acqdemo.ocmod.zip"
+    }
   }
 }

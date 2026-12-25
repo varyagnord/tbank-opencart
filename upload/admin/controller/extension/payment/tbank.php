@@ -269,11 +269,8 @@ class ControllerExtensionPaymentTbank extends Controller
             }
 
             // Normalize checkboxes so unchecked boxes persist as 0
+            require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
             $checkboxKeys = [
-                'payment_tbank_enable_card',
-                'payment_tbank_enable_sbp_qr',
-                'payment_tbank_enable_tpay',
-                'payment_tbank_repeat_pay',
                 'payment_tbank_enable_saved_cards',
                 'payment_tbank_allow_pay_later',
                 'payment_tbank_admin_only',
@@ -284,6 +281,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 'payment_tbank_logging_enabled',
                 'payment_tbank_mask_sensitive',
             ];
+            $checkboxKeys = array_merge($checkboxKeys, \OpenCarter\Tbank\Provider\Bank::module()->checkboxes('payment_tbank_'));
             foreach ($checkboxKeys as $cbKey) {
                 $post[$cbKey] = !empty($post[$cbKey]) ? 1 : 0;
             }
@@ -667,86 +665,9 @@ class ControllerExtensionPaymentTbank extends Controller
             $defaultClosingMode = $getStoreCfg('payment_tbank_auto_closing_receipt') ? 'manual' : 'disabled';
         }
 
-        // Default module settings (pre-configured during build)
-        $defaults = [
-            'payment_tbank_status'                       => 1,
-            'payment_tbank_terminal_key'                 => '1700000000000DEMO',
-            'payment_tbank_secret_key'                   => '',
-            'payment_tbank_environment'                  => 'production_tinkoff',
-            'payment_tbank_custom_api_url'               => '',
-            'payment_tbank_ssl_mode'                     => 'mincifry_bundle',
-            'payment_tbank_custom_pem_path'              => '',
-                        'payment_tbank_pay_type'                     => 'O',
-            'payment_tbank_flow_mode'                    => 'immediate',
-            'payment_tbank_allow_pay_later'              => 0,
-            'payment_tbank_deferred_status_id'           => $defaultDeferredStatusId,
-            'payment_tbank_allowed_pay_statuses'         => $defaultAllowedPayStatuses,
-            'payment_tbank_auto_email_pay_link'          => 0,
-            'payment_tbank_pay_link_subject'             => 'Заказ №{order_id} подтверждён — ссылка на оплату ({store_name})',
-            'payment_tbank_pay_link_body'                => 'Здравствуйте, {customer_name}!
-
-Ваш заказ №{order_id} на сумму {total} подтверждён и готов к оплате.
-Перейдите по защищённой ссылке, чтобы оплатить заказ банковской картой, через СБП или T-Pay:
-{pay_url}
-
-С уважением, команда {store_name}.',
-            'payment_tbank_amount_mode'                  => 'full',
-            'payment_tbank_prepayment_percent'           => 30,
-            'payment_tbank_prepayment_fixed'             => 1000,
-            'payment_tbank_admin_only'                   => 0,
-            'payment_tbank_customer_groups'              => [],
-            'payment_tbank_shipping_codes'               => '',
-            'payment_tbank_checkout_instruction'         => '',
-            'payment_tbank_success_text'                 => '',
-            'payment_tbank_fail_text'                    => '',
-            'payment_tbank_auto_confirm_mode'            => 'manual',
-            'payment_tbank_auto_confirm_status_id'       => $smartStatuses['confirm_trigger'],
-            'payment_tbank_enable_card'                  => 1,
-            'payment_tbank_enable_sbp_qr'                => 1,
-            'payment_tbank_enable_tpay'                  => 1,
-            'payment_tbank_repeat_pay'                   => 1,
-            'payment_tbank_form_mode'                    => 'redirect',
-            'payment_tbank_enable_saved_cards'           => 0,
-            'payment_tbank_link_ttl'                     => 60,
-            'payment_tbank_language'                     => 'ru',
-            'payment_tbank_title'                        => 'Т-Банк (Карта, СБП, T-Pay)',
-            'payment_tbank_fiscal_enabled'               => 1,
-            'payment_tbank_ffd_version'                  => '1.2',
-            'payment_tbank_taxation'                     => 'usn_income',
-            'payment_tbank_vat_mode'                     => 'single',
-            'payment_tbank_default_vat'                  => 'vat105',
-            'payment_tbank_shipping_vat'                 => 'vat105',
-            'payment_tbank_tax_class_map'                => [],
-            'payment_tbank_payment_method'               => 'full_prepayment',
-            'payment_tbank_payment_object'               => 'commodity',
-            'payment_tbank_measurement_unit'             => 'шт',
-            'payment_tbank_receipt_item_name_mode'       => 'name_options',
-            'payment_tbank_send_basket_items'            => 1,
-            'payment_tbank_order_summary_name'           => 'Оплата заказа №{order_id}',
-            'payment_tbank_shipping_receipt_name'        => '',
-            'payment_tbank_normalize_phone_e164'         => 1,
-            'payment_tbank_email_company'                => '',
-            'payment_tbank_marking_enabled'              => 0,
-            'payment_tbank_auto_closing_receipt'         => 1,
-            'payment_tbank_closing_receipt_mode'         => $defaultClosingMode,
-            'payment_tbank_closing_receipt_status_id'    => $smartStatuses['closing'],
-            'payment_tbank_fallback_email'               => $this->getStoreConfigValue($storeId, 'config_email', ''),
-            'payment_tbank_order_status_new'             => $smartStatuses['new'],
-            'payment_tbank_order_status_authorized'      => $smartStatuses['authorized'],
-            'payment_tbank_order_status_confirmed'       => $smartStatuses['confirmed'],
-            'payment_tbank_order_status_partial_refund'  => $smartStatuses['partial_refund'],
-            'payment_tbank_order_status_refunded'        => $smartStatuses['refunded'],
-            'payment_tbank_order_status_rejected'        => $smartStatuses['rejected'],
-            'payment_tbank_notify_authorized'            => 0,
-            'payment_tbank_notify_confirmed'             => 1,
-            'payment_tbank_logging_enabled'              => 1,
-            'payment_tbank_mask_sensitive'               => 1,
-            'payment_tbank_cron_token'                   => '',
-            'payment_tbank_min_total'                    => 0,
-            'payment_tbank_max_total'                    => 0,
-            'payment_tbank_geo_zone_id'                  => 0,
-            'payment_tbank_sort_order'                   => 1,
-        ];
+        $defaults = \OpenCarter\Tbank\Provider\Settings::defaults('payment_tbank_', $smartStatuses,
+            $defaultDeferredStatusId, $defaultAllowedPayStatuses, $defaultClosingMode,
+            $this->getStoreConfigValue($storeId, 'config_email', ''));
 
         $validStatusIdSet = [];
         foreach ($orderStatuses as $osRow) {
@@ -794,6 +715,7 @@ class ControllerExtensionPaymentTbank extends Controller
             }
         }
 
+        $data += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $data);
         if (!is_array($data['payment_tbank_allowed_pay_statuses'])) {
             $data['payment_tbank_allowed_pay_statuses'] = [];
         } else {
@@ -2205,26 +2127,14 @@ class ControllerExtensionPaymentTbank extends Controller
                 'alreadyRefunded' => $alreadyRefunded,
                 'effectiveBase' => $effectiveBase,
             ];
-            switch ($action) {
-                case 'resolve_closing_receipt':
-                    $this->executeResolveClosingReceipt($command);
-                    return;
-                case 'confirm':
-                    $this->executeConfirm($command, $api);
-                    return;
-                case 'cancel':
-                    $this->executeCancel($command, $api);
-                    return;
-                case 'sync':
-                    $this->executeSync($command, $api);
-                    return;
-                case 'closing_receipt':
-                    $this->executeClosingReceipt($command, $api);
-                    return;
-                case 'reconcile_order':
-                    $this->executeReconcileOrder($command);
-                    return;
-            }
+            \OpenCarter\Tbank\Provider\Bank::module()->dispatch($action, [
+                'resolve_closing_receipt' => function () use ($command) { $this->executeResolveClosingReceipt($command); },
+                'confirm' => function () use ($command, $api) { $this->executeConfirm($command, $api); },
+                'cancel' => function () use ($command, $api) { $this->executeCancel($command, $api); },
+                'sync' => function () use ($command, $api) { $this->executeSync($command, $api); },
+                'closing_receipt' => function () use ($command, $api) { $this->executeClosingReceipt($command, $api); },
+                'reconcile_order' => function () use ($command) { $this->executeReconcileOrder($command); },
+            ]);
         } catch (\Throwable $actionErr) {
             $this->model_extension_payment_tbank->addLog('ERROR', 'ADMIN_TX_ACTION_ERROR', [
                 'action'     => $action,
@@ -3902,9 +3812,10 @@ class ControllerExtensionPaymentTbank extends Controller
         $out       = [];
         foreach ($rows as $row) {
             $status = strtoupper((string)($row['status'] ?? ''));
-            $actions = \OpenCarter\Tbank\Provider\Bank::actions($status);
-            $row['can_capture'] = $isHoldActive = $actions['capture'];
-            $row['can_refund'] = $actions['refund'];
+            $row = array_replace($row, \OpenCarter\Acquiring\Core\OrderView::flags(
+                \OpenCarter\Tbank\Provider\Bank::module(), \TbankSettlement::phase($status)
+            ));
+            $isHoldActive = $row['can_capture'];
             $holdInfo = [
                 'is_hold_active'   => false,
                 'is_expiring_soon' => false,

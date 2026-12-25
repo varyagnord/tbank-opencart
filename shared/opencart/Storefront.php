@@ -1,0 +1,32 @@
+<?php
+namespace OpenCarter\Acquiring\Core;
+
+/** Reusable boundary for settings and the native OpenCart payment-method model. */
+final class Storefront
+{
+    public static function settings(PaymentModule $module, $config, $prefix)
+    {
+        $values = $module->defaults($prefix);
+        foreach ($values as $key=>$fallback) {
+            $saved = $config->get($key);
+            if (is_scalar($saved)) $values[$key] = $saved;
+        }
+        return $values;
+    }
+
+    public static function channels(PaymentModule $module, $prefix, callable $setting, $amount)
+    {
+        $enabled = [];
+        foreach ($module->thresholds() as $code=>$limit) {
+            $enabled[$code] = (bool)$setting($prefix.'enable_'.$code, true);
+        }
+        return PaymentPolicy::channels($module->thresholds(), $enabled, $amount);
+    }
+
+    public static function method($code, $name, $sort, $modern)
+    {
+        $common = ['code'=>$code, 'sort_order'=>(int)$sort];
+        if (!$modern) return $common + ['title'=>$name, 'terms'=>''];
+        return $common + ['name'=>$name, 'option'=>[$code=>['code'=>$code.'.'.$code,'name'=>$name]]];
+    }
+}

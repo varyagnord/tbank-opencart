@@ -42,13 +42,13 @@ final class LegacySyntax extends NodeVisitorAbstract {
             });
             if ($sideEffects) throw new LogicException('Coalesced key requires single evaluation at line ' . $n->getStartLine());
             $isset = $n->left instanceof Expr\ArrayDimFetch && $n->left->var instanceof Expr\ClassConstFetch
-                ? new Expr\StaticCall(new Name\FullyQualified('TbankLegacyPhp'), 'hasValue', [new Node\Arg($n->left->var), new Node\Arg($n->left->dim)])
+                ? new Expr\StaticCall(new Name\FullyQualified(PRODUCT_COMPAT), 'hasValue', [new Node\Arg($n->left->var), new Node\Arg($n->left->dim)])
                 : new Expr\Isset_([$n->left]);
             $n = new Expr\Ternary($isset, $n->left, $n->right);
         } elseif ($n instanceof Expr\BinaryOp\Spaceship) {
-            $n = new Expr\StaticCall(new Name\FullyQualified('TbankLegacyPhp'), 'compare', [new Node\Arg($n->left), new Node\Arg($n->right)]);
+            $n = new Expr\StaticCall(new Name\FullyQualified(PRODUCT_COMPAT), 'compare', [new Node\Arg($n->left), new Node\Arg($n->right)]);
         } elseif ($n instanceof Expr\FuncCall && $n->name instanceof Name && $n->name->toLowerString() === 'random_bytes') {
-            $n = new Expr\StaticCall(new Name\FullyQualified('TbankLegacyPhp'), 'randomBytes', $n->args);
+            $n = new Expr\StaticCall(new Name\FullyQualified(PRODUCT_COMPAT), 'randomBytes', $n->args);
         } elseif ($n instanceof Expr\FuncCall && $n->name instanceof Name && $n->name->toLowerString() === 'dirname' && count($n->args) === 2) {
             if (!$n->args[1]->value instanceof Node\Scalar\Int_ || $n->args[1]->value->value < 1) throw new LogicException('Expected literal dirname depth');
             $value = $n->args[0]->value;
@@ -67,6 +67,9 @@ final class LegacySyntax extends NodeVisitorAbstract {
     }
 }
 
+$code = $argv[2] ?? 'tbank';
+if (!preg_match('/^[a-z][a-z0-9_]+$/D', $code)) exit(2);
+define('PRODUCT_COMPAT', ucfirst($code).'LegacyPhp');
 $upload = realpath($argv[1]);
 $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($upload, FilesystemIterator::SKIP_DOTS));
 $files = [];
@@ -74,7 +77,7 @@ foreach ($iterator as $entry) if ($entry->getExtension() === 'php') $files[] = $
 $parser = (new PhpParser\ParserFactory())->createForNewestSupportedVersion();
 $printer = new PhpParser\PrettyPrinter\Standard(['phpVersion'=>PhpParser\PhpVersion::fromString('5.6')]);
 foreach ($files as $file) {
-    if ($file === $upload . '/system/library/tbank/LegacyPhp.php') continue;
+    if ($file === $upload . '/system/library/'.$code.'/LegacyPhp.php') continue;
     $source = file_get_contents($file);
     $relocated = '';
     foreach (token_get_all($source) as $token) {
@@ -92,18 +95,18 @@ foreach ($files as $file) {
     if (!$visitor->changed) continue;
     $name = basename($file);
     $dir = dirname($file);
-    foreach (['tbank_native', 'tbank_legacy'] as $sub) if (!is_dir("$dir/$sub")) mkdir("$dir/$sub", 0755);
-    file_put_contents("$dir/tbank_native/$name", $relocated);
+    foreach ([$code.'_native', $code.'_legacy'] as $sub) if (!is_dir("$dir/$sub")) mkdir("$dir/$sub", 0755);
+    file_put_contents("$dir/{$code}_native/$name", $relocated);
     // PHP 5.6 warns when a standalone command formats dates without an ini timezone.
     // The certificate command starts outside the OpenCart front controller.
     if ($file === $upload . '/system/library/tbank/certs/update_mincifry_certs.php') {
         $cliSetup = $parser->parse("<?php if (PHP_SAPI === 'cli' && !ini_get('date.timezone')) { date_default_timezone_set('UTC'); }");
         $legacy = array_merge($cliSetup, $legacy);
     }
-    file_put_contents("$dir/tbank_legacy/$name", $printer->prettyPrintFile($legacy) . "\n");
-    $library = $upload . '/system/library/tbank';
+    file_put_contents("$dir/{$code}_legacy/$name", $printer->prettyPrintFile($legacy) . "\n");
+    $library = $upload . '/system/library/'.$code;
     $helper = strpos($dir . '/', $library . '/') === 0
         ? "__DIR__ . '" . str_repeat('/..', substr_count(substr($dir, strlen($library)), '/')) . "/LegacyPhp.php'"
-        : "DIR_SYSTEM . 'library/tbank/LegacyPhp.php'";
-    file_put_contents($file, "<?php\nif (PHP_VERSION_ID < 70200) {\n    require_once $helper;\n    return require __DIR__ . '/tbank_legacy/$name';\n}\nreturn require __DIR__ . '/tbank_native/$name';\n");
+        : "DIR_SYSTEM . 'library/{$code}/LegacyPhp.php'";
+    file_put_contents($file, "<?php\nif (PHP_VERSION_ID < 70200) {\n    require_once $helper;\n    return require __DIR__ . '/{$code}_legacy/$name';\n}\nreturn require __DIR__ . '/{$code}_native/$name';\n");
 }

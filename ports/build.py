@@ -42,6 +42,13 @@ def validate_layout(port, stage):
         raise ValueError(f'{port} installer paths: missing {sorted(required - files)}, unexpected {unexpected}')
 
 
+def prepare(port, stage, upload, code, product):
+    library = upload / product['library']
+    shutil.copyfile(ROOT / 'shared/ui/checkout.css', library / 'checkout/checkout.css')
+    for unused in ('panel.css', 'preview.js', 'Panel.php'):
+        (library / 'Presentation' / unused).unlink()
+
+
 def compile_product(port, stage, upload, twig, product):
     if port != 'oc4':
         if not twig or not Path(twig).is_file():
