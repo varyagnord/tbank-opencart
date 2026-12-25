@@ -5,7 +5,7 @@ final class Settings
 {
     /** Preserve old configuration keys for both native and legacy stores. */
     public static function defaults($prefix, array $smartStatuses, $defaultDeferredStatusId, $defaultAllowedPayStatuses,
-        $defaultClosingMode, $fallbackEmail)
+        $defaultClosingMode)
     {
         $specific = [
             'terminal_key'                 => '1700000000000DEMO',
@@ -55,7 +55,6 @@ final class Settings
             'auto_closing_receipt'         => 1,
             'closing_receipt_mode'         => $defaultClosingMode,
             'closing_receipt_status_id'    => $smartStatuses['closing'],
-            'fallback_email'               => $fallbackEmail,
             'order_status_new'             => $smartStatuses['new'],
             'order_status_authorized'      => $smartStatuses['authorized'],
             'order_status_confirmed'       => $smartStatuses['confirmed'],
@@ -74,5 +73,63 @@ final class Settings
         $values = Bank::module()->defaults($prefix);
         foreach ($specific as $name=>$value) $values[$prefix.$name] = $value;
         return $values;
+    }
+
+    public static function validRates(array $values, $prefix)
+    {
+        require_once dirname(__DIR__).'/TbankReceiptBuilder.php';
+        if (isset($values[$prefix.'payment_method']) && !is_string($values[$prefix.'payment_method'])) return false;
+        foreach (['default_vat','shipping_vat'] as $name) {
+            $key = $prefix.$name;
+            if (array_key_exists($key, $values) && (!is_string($values[$key]) || !\TbankReceiptBuilder::isValidVat($values[$key]))) return false;
+        }
+        $map = $values[$prefix.'tax_class_map'] ?? [];
+        if (!is_array($map)) return false;
+        foreach ($map as $rate) {
+            if (!is_string($rate) || ($rate !== '' && !\TbankReceiptBuilder::isValidVat($rate))) return false;
+        }
+        return true;
+    }
+
+    /** Settings describe new sales. Never migrate an archived receipt in place. */
+    public static function currentRates(array $values, $prefix)
+    {
+        require_once dirname(__DIR__).'/TbankReceiptBuilder.php';
+        $method = $values[$prefix.'payment_method'] ?? 'full_prepayment';
+        if (!is_string($method)) $values[$prefix.'payment_method'] = $method = 'full_prepayment';
+        foreach (['default_vat','shipping_vat'] as $name) {
+            $key = $prefix.$name;
+            if (isset($values[$key]) && is_string($values[$key])) {
+                $values[$key] = \TbankReceiptBuilder::normalizeCurrentVat($values[$key], $method);
+            }
+        }
+        $key = $prefix.'tax_class_map';
+        if (!isset($values[$key]) || !is_array($values[$key])) $values[$key] = [];
+        foreach ($values[$key] as $id=>$rate) {
+            if (!is_string($rate) || $rate === '') {
+                unset($values[$key][$id]);
+            } else {
+                $values[$key][$id] = \TbankReceiptBuilder::normalizeCurrentVat($rate, 'full_payment');
+            }
+        }
+        return $values;
+    }
+
+    public static function vatOptions()
+    {
+        require_once dirname(__DIR__).'/TbankReceiptBuilder.php';
+        $fixed = [['code'=>'none','label'=>'Без НДС (НДС не облагается)'], ['code'=>'vat0','label'=>'НДС 0%']];
+        $options = ['direct'=>$fixed, 'prepay'=>$fixed, 'toDirect'=>[], 'toPrepay'=>[], 'short'=>['none'=>'без НДС','vat0'=>'0%']];
+        foreach ([5,7,10,22] as $rate) {
+            $direct = 'vat'.$rate;
+            $calculated = \TbankReceiptBuilder::toPrepaymentVat($direct);
+            $options['direct'][] = ['code'=>$direct,'label'=>'НДС '.$rate.'%'];
+            $options['prepay'][] = ['code'=>$calculated,'label'=>'НДС '.$rate.'/'.(100 + $rate).' (расчётная)'];
+            $options['short'][$direct] = $rate.'%';
+            $options['short'][$calculated] = $rate.'/'.(100 + $rate);
+            $options['toDirect'][$calculated] = $direct;
+            $options['toPrepay'][$direct] = $calculated;
+        }
+        return $options;
     }
 }

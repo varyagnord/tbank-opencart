@@ -101,7 +101,6 @@ final class TbankClosingWorker
                 }
                 $builder = new TbankReceiptBuilder([
                     'email_company' => $settings['payment_tbank_email_company'] ?? '',
-                    'fallback_email' => $settings['payment_tbank_fallback_email'] ?? '',
                     'normalize_phone_e164' => !isset($settings['payment_tbank_normalize_phone_e164']) || !empty($settings['payment_tbank_normalize_phone_e164']),
                 ]);
                 $amount = (int)($tx['confirmed_amount'] ?? 0) ?: (int)$tx['amount'];

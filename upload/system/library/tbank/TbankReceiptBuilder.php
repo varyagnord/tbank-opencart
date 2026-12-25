@@ -1,5 +1,7 @@
 <?php
+require_once __DIR__ . '/TbankMarkQuantity.php';
 require_once __DIR__ . '/Core/Allocation.php';
+require_once __DIR__ . '/Provider/ReceiptContacts.php';
 /**
  * 54-FZ Online Fiscal Receipt Builder (FFD 1.05 & FFD 1.2) for T-Bank Acquiring API v2
  *
@@ -60,7 +62,6 @@ class TbankReceiptBuilder
             'shipping_receipt_name' => '',
             'normalize_phone_e164'  => true,
             'email_company'         => '',
-            'fallback_email'        => 'shop@example.ru',
         ], $config);
     }
 
@@ -330,8 +331,8 @@ class TbankReceiptBuilder
             }
             $marking[$id] = ['codes' => array_fill(0, $units, 'PREVIEW-CODE')];
             if ($quantity < 1) {
-                $marking[$id]['numerator'] = 1;
-                $marking[$id]['denominator'] = 2;
+                $marking[$id]['numerator'] = (int)round($quantity * 100000);
+                $marking[$id]['denominator'] = 100000;
             }
         }
 
@@ -1484,34 +1485,21 @@ class TbankReceiptBuilder
                 $codes[] = $cleaned;
             }
         }
-        if (empty($codes)) {
-            return [$baseItem];
+        $baseQty = (float)$baseItem['Quantity'];
+        $totalAmount = (int)$baseItem['Amount'];
+        if (count($codes) !== count($rawCodes) || $totalAmount < count($codes)
+            || !TbankMarkQuantity::matches($baseQty, $markEntry)) {
+            throw new \RuntimeException('Проверьте количество, дробь, сумму и коды маркировки позиции.');
         }
-
-        $num = isset($markEntry['numerator']) ? (int)$markEntry['numerator'] : 0;
-        $den = isset($markEntry['denominator']) ? (int)$markEntry['denominator'] : 0;
-        $markQty = ($num > 0 && $den > 1 && $num < $den)
-            ? ['Numerator' => $num, 'Denominator' => $den]
-            : null;
-
-        $baseQty     = max(0.001, (float)($baseItem['Quantity'] ?? 1));
-        $totalAmount = max(1, (int)$baseItem['Amount']);
-
-        // Cap excess DataMatrix codes to ordered integer quantity so extra codes never inflate item count
-        $maxAssignableUnits = max(1, (int)floor($baseQty + 0.0001));
-        if ($markQty === null && count($codes) > $maxAssignableUnits) {
-            $codes = array_slice($codes, 0, $maxAssignableUnits);
-        }
-
-        // Single code for qty=1 or fractional unit with explicit MarkQuantity
-        if (count($codes) === 1 && ($baseQty <= 1.0001 || $markQty !== null)) {
+        if (count($codes) === 1) {
             $single = $baseItem;
             $single['MarkProcessingMode'] = '0';
             $single['MarkCode'] = [
                 'MarkCodeType' => self::detectMarkCodeType($codes[0]),
                 'Value'        => $codes[0],
             ];
-            if ($markQty !== null) {
+            if ($baseQty < 1) {
+                $markQty = ['Numerator'=>$markEntry['numerator'], 'Denominator'=>$markEntry['denominator']];
                 $single['MeasurementUnit'] = '0';
                 $single['MarkQuantity'] = $markQty;
             }
@@ -1519,19 +1507,9 @@ class TbankReceiptBuilder
         }
 
         // Strict FFD 1.2 split: each DataMatrix code MUST occupy its own Quantity=1 line.
-        // If fewer codes than Quantity were supplied, keep the unmarked remainder on a separate clean line.
         $markedCount = count($codes);
-        $unmarkedQty = max(0.0, $baseQty - $markedCount);
-        $hasUnmarked = ($unmarkedQty > 0.0001);
-
-        $totalUnitsForSplit = $hasUnmarked ? $baseQty : (float)$markedCount;
-        $markedTotalKop = $hasUnmarked
-            ? max($markedCount, min($totalAmount - 1, (int)round($totalAmount * ($markedCount / $totalUnitsForSplit))))
-            : max($markedCount, $totalAmount);
-        $unmarkedKop = $hasUnmarked ? max(1, $totalAmount - $markedTotalKop) : 0;
-
-        $baseUnit  = (int)floor($markedTotalKop / $markedCount);
-        $remainder = $markedTotalKop - ($baseUnit * $markedCount);
+        $baseUnit = (int)floor($totalAmount / $markedCount);
+        $remainder = $totalAmount - $baseUnit * $markedCount;
 
         $out = [];
         foreach ($codes as $idx => $code) {
@@ -1545,19 +1523,7 @@ class TbankReceiptBuilder
                 'MarkCodeType' => self::detectMarkCodeType($code),
                 'Value'        => $code,
             ];
-            if ($markQty !== null) {
-                $splitItem['MeasurementUnit'] = '0';
-                $splitItem['MarkQuantity'] = $markQty;
-            }
             $out[] = $splitItem;
-        }
-
-        if ($hasUnmarked && $unmarkedKop > 0) {
-            $remItem = $baseItem;
-            $remItem['Quantity'] = (abs($unmarkedQty - round($unmarkedQty)) < 0.0001) ? (int)round($unmarkedQty) : round($unmarkedQty, 3);
-            $remItem['Amount']   = $unmarkedKop;
-            $remItem['Price']    = ($remItem['Quantity'] == 1) ? $unmarkedKop : max(1, (int)round($unmarkedKop / $remItem['Quantity']));
-            $out[] = $remItem;
         }
 
         return $out;
@@ -1565,41 +1531,11 @@ class TbankReceiptBuilder
 
     private function receiptWithContacts(string $ffdVersion, string $taxation, array $items, array $orderInfo): array
     {
-        $email = trim((string)($orderInfo['email'] ?? ''));
-        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $email = (string)$this->config['fallback_email'];
-        }
-
-        $receipt = [
+        return [
             'FfdVersion' => $ffdVersion,
-            'Email'      => $email,
             'Taxation'   => $taxation,
             'Items'      => $items,
-        ];
-
-        $emailCompany = $this->resolveEmailCompany();
-        if ($emailCompany !== null) {
-            $receipt['EmailCompany'] = $emailCompany;
-        }
-
-        $rawTel = trim((string)($orderInfo['telephone'] ?? ''));
-        $phone  = !empty($this->config['normalize_phone_e164'])
-            ? $this->normalizePhone($rawTel)
-            : ($rawTel !== '' ? $rawTel : null);
-        if ($phone !== null) {
-            $receipt['Phone'] = $phone;
-        }
-
-        return $receipt;
-    }
-
-    private function resolveEmailCompany(): ?string
-    {
-        $raw = trim((string)($this->config['email_company'] ?? ''));
-        if ($raw !== '' && filter_var($raw, FILTER_VALIDATE_EMAIL)) {
-            return $raw;
-        }
-        return null;
+        ] + \OpenCarter\Tbank\Provider\ReceiptContacts::fields($orderInfo, $this->config);
     }
 
     /**
@@ -1715,21 +1651,5 @@ class TbankReceiptBuilder
             return 'Товар';
         }
         return $this->truncateUtf8($clean, 128);
-    }
-
-    private function normalizePhone(string $rawPhone): ?string
-    {
-        $digits = preg_replace('/\D+/', '', $rawPhone);
-        if (strlen((string)$digits) === 11 && strpos((string)$digits, '8') === 0) {
-            $digits = '7' . substr((string)$digits, 1);
-        } elseif (strlen((string)$digits) === 10) {
-            $digits = '7' . $digits;
-        }
-
-        if (strlen((string)$digits) >= 11 && strlen((string)$digits) <= 15) {
-            return '+' . $digits;
-        }
-
-        return null;
     }
 }

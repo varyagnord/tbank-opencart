@@ -72,6 +72,23 @@ $validate = new ReflectionMethod(ControllerExtensionPaymentTbank::class, 'valida
 if (PHP_VERSION_ID < 80100) {
     $validate->setAccessible(true);
 }
+$fiscal = ['payment_tbank_fiscal_enabled'=>1, 'payment_tbank_default_vat'=>'vat120',
+    'payment_tbank_shipping_vat'=>'vat20', 'payment_tbank_tax_class_map'=>[2=>'vat120'],
+    'payment_tbank_payment_method'=>'full_prepayment', 'payment_tbank_fallback_email'=>'legacy@example.org'];
+foreach (['default_vat'=>'foo', 'shipping_vat'=>'vat42', 'tax_class_map'=>[2=>'invalid']] as $field=>$value) {
+    $controller = gatewayController($production, ['payment_tbank_'.$field=>$value] + $fiscal);
+    expectGateway(!$validate->invoke($controller, 0), 'Invalid VAT accepted: '.$field);
+}
+$controller = gatewayController($production, $fiscal);
+try {
+    $controller->index();
+    throw new RuntimeException('Expected redirect after VAT migration');
+} catch (GatewayRedirect $redirect) {}
+$saved = $controller->model_setting_setting->stores[0];
+expectGateway($saved['payment_tbank_default_vat']==='vat122' && $saved['payment_tbank_shipping_vat']==='vat122'
+    && $saved['payment_tbank_tax_class_map'][2]==='vat22' && !isset($saved['payment_tbank_fallback_email']),
+    'Unexpected fiscal settings after saving');
+
 foreach ([
     [$production, [$env => 'test'], false],
     [$production, [$env => 'test', 'payment_tbank_status' => '0'], false],

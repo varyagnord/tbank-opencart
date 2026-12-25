@@ -23,8 +23,9 @@ for key, topic in topics.items():
         check_text(option, ("value", "label", "description"), key)
 
 used = set()
-for base in (root / "upload/admin", root / "ports"):
-    for path in base.rglob("*.twig"):
+for base, pattern in ((root / "upload/admin", "*.twig"), (root / "ports", "*.twig"),
+                      (root / "upload/system/library/tbank", "*.js")):
+    for path in base.rglob(pattern):
         source = path.read_text()
         references = re.findall(r"""data-mark-help=["']([^"']+)["']""", source)
         for call in re.findall(r"TbankHelp\.button\(([^)]*)\)", source):

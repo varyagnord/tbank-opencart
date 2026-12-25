@@ -921,8 +921,8 @@ foreach ($pending as $tx) {
     }
 }
 
-$settings['payment_tbank_fallback_email'] = !empty($settings['payment_tbank_fallback_email'])
-    ? $settings['payment_tbank_fallback_email'] : ($storeCoreCfg['config_email'] ?? '');
+$settings['payment_tbank_email_company'] = !empty($settings['payment_tbank_email_company'])
+    ? $settings['payment_tbank_email_company'] : ($storeCoreCfg['config_email'] ?? '');
 $closingWorker = new TbankClosingWorker($operationsDb);
 foreach ($operations->dueClosings($storeId) as $job) {
     try {

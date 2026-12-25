@@ -1124,7 +1124,7 @@
           if (isMarkingActive() && isChecked && !it.is_voucher) {
             var opKey = String(it.order_product_id);
             if (!state.marking[opKey]) {
-              state.marking[opKey] = { raw: '', numerator: '', denominator: '', showFrac: false };
+              state.marking[opKey] = { raw: '', numerator: '', denominator: '' };
             }
             var mObj = state.marking[opKey];
             var expectedUnits = Math.max(1, Math.round(curQ));
@@ -1161,30 +1161,9 @@
               updateSummary();
             });
 
-            var $fracToggle = $('<button/>', {
-              'type': 'button',
-              'class': 'tbank-txm-custom-toggle',
-              'style': 'margin-top:4px;font-size:11px;'
-            }).text(mObj.showFrac ? 'Скрыть дробное кол-во (MarkQuantity)' : '+ Дробное кол-во из упаковки (MarkQuantity)');
-
-            var $fracWrap = $('<div/>', { 'class': 'tbank-txm-mark-frac-row' }).toggle(!!mObj.showFrac);
-            var $numIn = $('<input/>', {
-              'type': 'number', 'min': 1, 'class': 'tbank-txm-mark-frac-input', 'placeholder': 'Числ.'
-            }).val(mObj.numerator);
-            var $denIn = $('<input/>', {
-              'type': 'number', 'min': 2, 'class': 'tbank-txm-mark-frac-input', 'placeholder': 'Знам.'
-            }).val(mObj.denominator);
-            $numIn.on('input', function() { mObj.numerator = $(this).val(); });
-            $denIn.on('input', function() { mObj.denominator = $(this).val(); });
-            $fracWrap.append($('<span/>').text('Дробная часть (теги 1293/1294):'), $numIn, $('<span/>').text('/'), $denIn);
-
-            $fracToggle.on('click', function() {
-              mObj.showFrac = !mObj.showFrac;
-              $fracWrap.toggle(mObj.showFrac);
-              $(this).text(mObj.showFrac ? 'Скрыть дробное кол-во (MarkQuantity)' : '+ Дробное кол-во из упаковки (MarkQuantity)');
-            });
-
-            $mBox.append($mHead, $ta, $fracToggle, window.TbankHelp.button('mark_fraction').addClass('js-tb-frac-help'), $fracWrap);
+            $mBox.append($mHead, $ta);
+            var $fraction = markFractionFields(mObj, curQ);
+            $mBox.append($fraction);
             if ((state.data.fiscal && state.data.fiscal.strict_marking)) {
               var $retryMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs js-tb-mark-retry'}).text('Повторить проверку').hide();
               $retryMark.on('click', function() {
@@ -1194,20 +1173,17 @@
               $mBox.append($retryMark, window.TbankHelp.button('mark_retry').addClass('js-tb-mark-retry').hide());
               if (it.mark_requirement === 'unknown') {
                 $ta.hide();
-                $fracToggle.hide();
-                $mBox.find('.js-tb-frac-help').hide();
+                $fraction.hide();
               } else if (it.mark_requirement === 'plain' && !mObj.raw && !mObj.expanded) {
                 $ta.hide();
-                $fracToggle.hide();
-                $mBox.find('.js-tb-frac-help').hide();
+                $fraction.hide();
                 var $addMark = $('<button/>', {type:'button', 'class':'btn btn-default btn-xs'}).text('Добавить код с упаковки');
                 $addMark.on('click', function() {
                   mObj.expanded = true;
                   $mBox.find('.js-tb-add-help').remove();
                   $addMark.remove();
                   $ta.show().focus();
-                  $fracToggle.show();
-                  $mBox.find('.js-tb-frac-help').show();
+                  $fraction.show();
                 });
                 $mBox.append($addMark, window.TbankHelp.button('mark_add').addClass('js-tb-add-help'));
               }
@@ -2223,8 +2199,8 @@
             if (mCodes.length > 0) {
               markPayload[mOpId] = {
                 codes: mCodes,
-                numerator: parseInt(mState.numerator, 10) || 0,
-                denominator: parseInt(mState.denominator, 10) || 0
+                numerator: selectedList[mIdx].quantity < 1 ? Number(mState.numerator) : 0,
+                denominator: selectedList[mIdx].quantity < 1 ? Number(mState.denominator) : 0
               };
             }
           }

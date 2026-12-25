@@ -1,4 +1,5 @@
 """Chromium regression for marking settings and both order dialogs. Uses the same environment as closing-receipt-dialog.py."""
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -14,7 +15,7 @@ static = {'/jquery.js': assets / 'jquery/jquery-2.1.1.min.js',
           '/bootstrap.css': assets / 'bootstrap/css/bootstrap.min.css'}
 
 
-def open_view(browser, view, mode, width=1080, gtin=''):
+def open_view(browser, view, mode, width=1080, gtin='', qty=2, requirement='required'):
     page = browser.new_page(viewport={'width': width, 'height': 820})
     page.set_default_timeout(4500)
     errors, checks, sends = [], [], []
@@ -38,7 +39,7 @@ def open_view(browser, view, mode, width=1080, gtin=''):
                 request.fulfill(json={'success':code != 'denied01','error':'Продажа запрещена','ttl':300})
         elif path == '/items':
             request.fulfill(json={'success':True,'fiscal':{'enabled':True,'marking_enabled':True,'strict_marking':True,'marking_mode':mode},
-                'items':[{'name':'Товар','order_product_id':3,'quantity':2,'line_total_kop':104000,'unit_price_kop':52000,'mark_requirement':'required','mark_gtin':gtin}],
+                'items':[{'name':'Товар','order_product_id':3,'quantity':qty,'line_total_kop':104000,'unit_price_kop':52000,'mark_requirement':requirement,'mark_gtin':gtin}],
                 'transaction':{'payment_id':'42','order_id':1,'status':'CONFIRMED','remaining_kop':104000,'amount_kop':104000,'closing_rows':2,'closing_row_limit':100},'shipping':{'available':False}})
         elif path == '/action':
             sends.append(form)
@@ -106,6 +107,31 @@ with sync_playwright() as pw:
         assert not errors, errors
         page.close()
     for view in ('order','list'):
+        for requirement in ('plain','required','unknown'):
+            page, errors, checks, sends = open_view(browser,view,'registration',390,qty=0.5,requirement=requirement)
+            page.locator('button[data-action="closing_receipt"]').first.click()
+            dialog = page.locator('.modal:visible').last
+            submit = dialog.locator('[id$="-submit"]')
+            expect(dialog.locator('.tbank-txm-mark-input')).to_have_count(1)
+            if requirement == 'unknown':
+                expect(submit).to_be_disabled()
+                expect(dialog.get_by_label('Числитель')).to_be_hidden()
+            else:
+                if requirement == 'plain':
+                    dialog.get_by_role('button', name='Добавить код с упаковки', exact=True).click()
+                dialog.locator('.tbank-txm-mark-input').fill('valid001')
+                expect(submit).to_be_disabled()
+                dialog.get_by_label('Числитель').fill('1')
+                dialog.get_by_label('Знаменатель').fill('3')
+                expect(submit).to_be_disabled()
+                dialog.get_by_label('Знаменатель').fill('2')
+                expect(submit).to_be_enabled()
+                check_help(page,'fraction')
+                submit.click()
+                expect(dialog.get_by_text('Проверьте марки.', exact=True)).to_be_visible()
+                assert json.loads(sends[0]['marking_json'][0])['3'] == {'codes':['valid001'],'numerator':1,'denominator':2}
+            assert not errors, errors
+            page.close()
         for mode in ('scan','registration'):
             page, errors, checks, sends = open_view(browser,view,mode,390 if mode == 'registration' else 1080)
             page.evaluate("$(document).on('shown.bs.modal', '.tbank-txm', function() { this.dataset.ready = 'true'; })")
@@ -118,6 +144,7 @@ with sync_playwright() as pw:
             scan = dialog.locator('.tbank-txm-mark-input')
             if not scan.count():
                 dialog.locator('[id$="-items-body"] input[type=checkbox]').first.check()
+            expect(dialog.get_by_label('Числитель')).to_have_count(0)
             check_help(page,'scan_field')
             scan.fill('valid001')
             expect(submit).to_be_disabled()

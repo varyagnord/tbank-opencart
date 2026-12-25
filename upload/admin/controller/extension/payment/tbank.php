@@ -242,7 +242,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $post = $this->request->post;
             unset($post['mark_config'], $post[$profileKey], $post['tbank_previous_terminal'], $post['tbank_previous_secret'], $post['tbank_previous_environment']);
             // Keep the original display/rate mode for transactions saved without a pricing snapshot.
-            unset($post['payment_tbank_bank_currency']);
+            unset($post['payment_tbank_bank_currency'], $post['payment_tbank_fallback_email']);
             if (isset($localSettings['payment_tbank_bank_currency'])) {
                 $post['payment_tbank_bank_currency'] = $localSettings['payment_tbank_bank_currency'];
             }
@@ -362,7 +362,6 @@ class ControllerExtensionPaymentTbank extends Controller
                     'payment_tbank_measurement_unit',
                     'payment_tbank_receipt_item_name_mode',
                     'payment_tbank_email_company',
-                    'payment_tbank_fallback_email',
                     'payment_tbank_marking_enabled',
                     'payment_tbank_closing_receipt_mode',
                     'payment_tbank_closing_receipt_status_id',
@@ -381,8 +380,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 // Normalize VAT rates to match payment_method per FNS 54-FZ rules (calculated for prepayment, direct for full payment)
                 require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
                 $pmPost = (string)($post['payment_tbank_payment_method'] ?? 'full_prepayment');
-                $post['payment_tbank_default_vat']  = TbankReceiptBuilder::normalizeVatForMethod((string)($post['payment_tbank_default_vat'] ?? 'vat105'), $pmPost);
-                $post['payment_tbank_shipping_vat'] = TbankReceiptBuilder::normalizeVatForMethod((string)($post['payment_tbank_shipping_vat'] ?? 'vat105'), $pmPost);
+                $post['payment_tbank_default_vat']  = TbankReceiptBuilder::normalizeCurrentVat((string)($post['payment_tbank_default_vat'] ?? 'vat105'), $pmPost);
+                $post['payment_tbank_shipping_vat'] = TbankReceiptBuilder::normalizeCurrentVat((string)($post['payment_tbank_shipping_vat'] ?? 'vat105'), $pmPost);
 
                 $vatModePost = (string)($post['payment_tbank_vat_mode'] ?? 'single');
                 $post['payment_tbank_vat_mode'] = in_array($vatModePost, ['single', 'by_tax_class'], true) ? $vatModePost : 'single';
@@ -403,7 +402,7 @@ class ControllerExtensionPaymentTbank extends Controller
                         $tcIdInt = (int)$tcId;
                         $tcVatStr = trim((string)$tcVat);
                         if ($tcIdInt > 0 && $tcVatStr !== '' && TbankReceiptBuilder::isValidVat($tcVatStr)) {
-                            $cleanTaxMap[$tcIdInt] = TbankReceiptBuilder::toDirectVat($tcVatStr);
+                            $cleanTaxMap[$tcIdInt] = TbankReceiptBuilder::normalizeCurrentVat($tcVatStr, 'full_payment');
                         }
                     }
                 }
@@ -667,8 +666,7 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         $defaults = \OpenCarter\Tbank\Provider\Settings::defaults('payment_tbank_', $smartStatuses,
-            $defaultDeferredStatusId, $defaultAllowedPayStatuses, $defaultClosingMode,
-            $this->getStoreConfigValue($storeId, 'config_email', ''));
+            $defaultDeferredStatusId, $defaultAllowedPayStatuses, $defaultClosingMode);
 
         $validStatusIdSet = [];
         foreach ($orderStatuses as $osRow) {
@@ -716,6 +714,7 @@ class ControllerExtensionPaymentTbank extends Controller
             }
         }
 
+        $data = \OpenCarter\Tbank\Provider\Settings::currentRates($data, 'payment_tbank_');
         $data += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $data);
         if (!is_array($data['payment_tbank_allowed_pay_statuses'])) {
             $data['payment_tbank_allowed_pay_statuses'] = [];
@@ -3178,6 +3177,10 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         if (!empty($post['payment_tbank_fiscal_enabled'])) {
+            require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
+            if (!\OpenCarter\Tbank\Provider\Settings::validRates($post, 'payment_tbank_')) {
+                $this->error['warning'] = 'Проверьте ставки НДС товаров, доставки и налоговых классов.';
+            }
             $emailCompany = trim((string)($this->request->post['payment_tbank_email_company'] ?? ''));
             if ($emailCompany !== '' && filter_var($emailCompany, FILTER_VALIDATE_EMAIL) === false) {
                 $this->error['email_company'] = 'Укажите корректный Email компании для поля EmailCompany в чеке 54-ФЗ (или оставьте поле пустым — подставится e-mail магазина).';
@@ -3513,7 +3516,6 @@ class ControllerExtensionPaymentTbank extends Controller
             'measurement_unit'      => $overrides['payment_tbank_measurement_unit'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_measurement_unit', 'шт') ?: 'шт'),
             'item_name_mode'        => $overrides['payment_tbank_receipt_item_name_mode'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_receipt_item_name_mode', 'name_options') ?: 'name_options'),
             'email_company'         => trim((string)($overrides['payment_tbank_email_company'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_email_company', '') ?: $this->getStoreConfigValue($storeId, 'config_email', '')))),
-            'fallback_email'        => $overrides['payment_tbank_fallback_email'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_fallback_email', '') ?: $this->getStoreConfigValue($storeId, 'config_email', '')),
             'send_basket_items'     => $sendBasket,
             'order_summary_name'    => (string)($overrides['payment_tbank_order_summary_name'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_order_summary_name', 'Оплата заказа №{order_id}') ?: 'Оплата заказа №{order_id}')),
             'shipping_receipt_name' => (string)($overrides['payment_tbank_shipping_receipt_name'] ?? ($this->getStoreSettingValue($storeId, 'payment_tbank_shipping_receipt_name', '') ?: '')),
@@ -3661,11 +3663,12 @@ class ControllerExtensionPaymentTbank extends Controller
             }
             if (!empty($codes)) {
                 $itemMark = ['codes' => array_values($codes)];
-                $num = isset($entry['numerator']) ? (int)$entry['numerator'] : 0;
-                $den = isset($entry['denominator']) ? (int)$entry['denominator'] : 0;
-                if ($num > 0 && $den > 0 && $num < $den) {
-                    $itemMark['numerator']   = $num;
-                    $itemMark['denominator'] = $den;
+                foreach (['numerator', 'denominator'] as $key) {
+                    $value = $entry[$key] ?? 0;
+                    if ($value !== 0 && $value !== '0') {
+                        $itemMark[$key] = is_int($value) || is_string($value)
+                            ? filter_var($value, FILTER_VALIDATE_INT) : false;
+                    }
                 }
                 $markingMap[$opId] = $itemMark;
             }

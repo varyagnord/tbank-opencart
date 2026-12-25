@@ -3100,7 +3100,6 @@ class ControllerExtensionPaymentTbank extends Controller
                     'measurement_unit'      => $this->getStoreSettingValue($orderStoreId, 'payment_tbank_measurement_unit', 'шт') ?: 'шт',
                     'item_name_mode'        => $this->getStoreSettingValue($orderStoreId, 'payment_tbank_receipt_item_name_mode', 'name_options') ?: 'name_options',
                     'email_company'         => trim((string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_email_company', '') ?: $storeConfigEmail)),
-                    'fallback_email'        => $this->getStoreSettingValue($orderStoreId, 'payment_tbank_fallback_email', '') ?: $storeConfigEmail,
                     'send_basket_items'     => $sendBasket,
                     'order_summary_name'    => (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_order_summary_name', 'Оплата заказа №{order_id}') ?: 'Оплата заказа №{order_id}'),
                     'shipping_receipt_name' => (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_shipping_receipt_name', '') ?: ''),
@@ -3240,12 +3239,12 @@ class ControllerExtensionPaymentTbank extends Controller
         require_once DIR_SYSTEM . 'library/tbank/TbankClosingWorker.php';
         $settings = [];
         foreach (['fiscal_enabled', 'closing_receipt_mode', 'marking_enabled', 'email_company',
-            'fallback_email', 'normalize_phone_e164'] as $name) {
+            'normalize_phone_e164'] as $name) {
             $key = 'payment_tbank_' . $name;
             $settings[$key] = $this->getStoreSettingValue($storeId, $key);
         }
-        if (empty($settings['payment_tbank_fallback_email'])) {
-            $settings['payment_tbank_fallback_email'] = $this->getStoreConfigValue($storeId, 'config_email', '');
+        if (empty($settings['payment_tbank_email_company'])) {
+            $settings['payment_tbank_email_company'] = $this->getStoreConfigValue($storeId, 'config_email', '');
         }
         try {
             (new \TbankClosingWorker($this->db))->run($job, $settings, function (string $terminal) use ($storeId) {
@@ -3453,7 +3452,6 @@ class ControllerExtensionPaymentTbank extends Controller
                 'measurement_unit'      => $this->getStoreSettingValue($orderStoreId, 'payment_tbank_measurement_unit', 'шт') ?: 'шт',
                 'item_name_mode'        => $this->getStoreSettingValue($orderStoreId, 'payment_tbank_receipt_item_name_mode', 'name_options') ?: 'name_options',
                 'email_company'         => trim((string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_email_company', '') ?: $storeConfigEmail)),
-                'fallback_email'        => $this->getStoreSettingValue($orderStoreId, 'payment_tbank_fallback_email', '') ?: $storeConfigEmail,
                 'send_basket_items'     => $sendBasketVal,
                 'order_summary_name'    => (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_order_summary_name', '') ?: 'Оплата заказа №{order_id}'),
                 'shipping_receipt_name' => (string)($this->getStoreSettingValue($orderStoreId, 'payment_tbank_shipping_receipt_name', '') ?: ''),

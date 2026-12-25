@@ -34,6 +34,7 @@ while read -r container version root; do
         php /tests/hold-schema.php catalog
         php /tests/fiscal-notification.php
         php /tests/receipt-documents.php
+        php /tests/receipt-rules.php
         php /tests/provider-contracts.php
         php /tests/settlement-parity.php
     '

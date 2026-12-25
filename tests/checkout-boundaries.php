@@ -19,6 +19,7 @@ require DIR_SYSTEM . 'library/tbank/TbankMarkingCredentials.php';
 
 final class CheckoutFixture
 {
+    public $buyerEmail = 'buyer@example.invalid';
     public $values = [
         'config_store_id' => 0, 'config_currency' => 'USD', 'config_name' => 'QA',
         'config_email' => 'merchant@example.invalid', 'payment_tbank_fiscal_enabled' => true,
@@ -42,7 +43,7 @@ final class CheckoutFixture
     public function convert($amount, $from, $to) { return $amount * $this->getValue($to) / $this->getValue($from); }
     public function getOrder($id) {
         return ['order_id' => $id, 'store_id' => 0, 'order_status_id' => 1,
-            'total' => $this->quantity * $this->unitPrice + $this->delivery + ($this->ordinary ? 20 : 0), 'email' => 'buyer@example.invalid'];
+            'total' => $this->quantity * $this->unitPrice + $this->delivery + ($this->ordinary ? 20 : 0), 'email' => $this->buyerEmail];
     }
     public function getOrderProducts($id) {
         $items = [['order_product_id' => 1, 'product_id' => 1, 'name' => 'Marked', 'quantity' => $this->quantity,
@@ -158,7 +159,7 @@ foreach ([['quantity' => 101], ['quantity' => 100, 'delivery' => 30],
 }
 
 $builder = new TbankReceiptBuilder(['ffd_version' => '1.2', 'payment_method' => 'full_prepayment']);
-foreach ([[99, 30, 100], [100, 0, 100], [0.5, 0, 1]] as $case) {
+foreach ([[99, 30, 100], [100, 0, 100], [0.5, 0, 1], [0.25, 0, 1]] as $case) {
     list($f->quantity, $f->delivery, $count) = $case;
     $f->ordinary = false;
     $order = $f->getOrder(1);
@@ -182,6 +183,10 @@ try {
     CheckoutGatewayFixture::$fixture = $f;
     $f->quantity = 99;
     $f->delivery = 30;
+    $f->buyerEmail = '';
+    $missing = $init->invoke($c, 1, 'card');
+    verifyCheckout(!$missing['success'] && !CheckoutGatewayFixture::$writes && !$f->pending, 'Invalid receipt started a bank payment');
+    $f->buyerEmail = 'buyer@example.invalid';
     $reply = $init->invoke($c, 1, 'card');
     $sent = CheckoutGatewayFixture::$writes[0] ?? [];
     verifyCheckout(!$f->pending, 'A saved payment must release the Init journal');

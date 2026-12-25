@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/TbankMarkQuantity.php';
 
 require_once __DIR__ . '/TbankMarkingCredentials.php';
 require_once __DIR__ . '/TbankMarkingProviders.php';
@@ -360,9 +361,7 @@ class TbankMarkingPolicy
             }
             $q = (float)$item['quantity'];
             $count = count($codes[$id]['codes'] ?? []);
-            if (($flag === 'required' || $count > 0) && ($count !== (int)ceil($q) || ($q != floor($q)
-                && ($q >= 1 || empty($codes[$id]['denominator']) || empty($codes[$id]['numerator'])
-                    || abs($codes[$id]['numerator'] / $codes[$id]['denominator'] - $q) > 0.00001)))) {
+            if (($flag === 'required' || $count > 0) && !TbankMarkQuantity::matches($q, $codes[$id] ?? [])) {
                 throw new RuntimeException('«' . $item['name'] . '» — требуется кодов: ' . (int)ceil($q) . ', отсканировано: ' . $count . '. Проверьте количество и дробную часть.');
             }
         }

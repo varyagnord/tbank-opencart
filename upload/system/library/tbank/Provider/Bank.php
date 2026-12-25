@@ -41,7 +41,9 @@ final class Bank implements Core\ProviderFactory
         $inputs = Core\Controls::inputs($module, $prefix, $data);
         $channels = [];
         foreach ($module->channels() as $code=>$spec) $channels[] = $inputs['enable_'.$code];
-        return ['acquiring_inputs'=>$inputs, 'acquiring_channels'=>implode("\n                  ", $channels)];
+        $rates = Settings::vatOptions();
+        return ['acquiring_vat'=>$rates, 'acquiring_vat_json'=>json_encode($rates, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG),
+            'acquiring_inputs'=>$inputs, 'acquiring_channels'=>implode("\n                  ", $channels)];
     }
 
     public static function forClient($client)

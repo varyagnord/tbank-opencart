@@ -38,6 +38,12 @@ require_once $upload . 'system/library/tbank/Provider/Bank.php';
 $settings += [ 'payment_tbank_title'=>'', 'payment_tbank_sort_order'=>'', 'payment_tbank_status'=>0,
     'payment_tbank_enable_card'=>0, 'payment_tbank_enable_tpay'=>0, 'payment_tbank_enable_sbp_qr'=>0,
     'payment_tbank_repeat_pay'=>0 ];
+if (($argv[2] ?? '') === 'legacy-vat') {
+    $settings += ['payment_tbank_default_vat'=>'vat120', 'payment_tbank_shipping_vat'=>'vat20',
+        'payment_tbank_payment_method'=>'full_prepayment', 'payment_tbank_vat_mode'=>'by_tax_class',
+        'payment_tbank_tax_class_map'=>[2=>'vat20'], 'tax_classes'=>[['tax_class_id'=>2,'title'=>'Test']]];
+    $settings = \OpenCarter\Tbank\Provider\Settings::currentRates($settings, 'payment_tbank_');
+}
 $settings += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $settings);
 if (($argv[2] ?? '') === 'release-only') {
     $settings['transactions'] = [['order_id'=>1, 'payment_id'=>'77', 'status'=>'AUTHORIZED', 'pay_type'=>'T',

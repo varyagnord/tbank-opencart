@@ -32,6 +32,20 @@ function scanIdentityProblem(item, code) {
   if (!mark) return 'В коде не найден GTIN товара (AI 01). Проверьте упаковку и режим сканера.';
   return mark[1] === item.mark_gtin ? '' : 'GTIN DataMatrix относится к другому товару.';
 }
+function markFractionFields(entry, qty) {
+  if (qty >= 1) return $();
+  function field(key, label, min) {
+    return $('<input/>', {type:'number', min:min, step:1, 'class':'tbank-txm-mark-frac-input',
+      'aria-label':label, placeholder:label.slice(0,4)+'.'}).val(entry[key]).on('input', function() {
+      entry[key] = this.value;
+      refreshAllMarkBadges();
+      updateSummary();
+    });
+  }
+  return $('<div/>', {'class':'tbank-txm-mark-frac-row'}).append(
+    $('<span/>').text('Доля упаковки'), field('numerator','Числитель',1),
+    $('<span/>').text('/'), field('denominator','Знаменатель',2), window.TbankHelp.button('mark_fraction'));
+}
 function markStatus(it, qty) {
   if (!state.data || !(state.data.fiscal && state.data.fiscal.strict_marking) || it.is_voucher || !qty) return '';
   if (it.mark_requirement === 'unknown') return 'Признак не определён. Уточните его в каталоге или настройках модуля.';
@@ -46,6 +60,12 @@ function markStatus(it, qty) {
   }
   if ((it.mark_requirement === 'required' || codes.length) && codes.length !== expected)
     return 'Нужно кодов: ' + expected + ' · отсканировано: ' + codes.length;
+  if (codes.length && qty < 1) {
+    var entry = state.marking[it.order_product_id];
+    var n = Number(entry.numerator), d = Number(entry.denominator);
+    if (!(n > 0 && n < d && n % 1 === 0 && d % 1 === 0 && Math.abs(n/d - qty) <= 0.00001))
+      return 'Укажите долю упаковки для количества ' + String(qty).replace('.', ',') + '.';
+  }
   if (atRegistration()) return '';
   for (var j = 0; j < codes.length; j++) {
     var p = markResults[markKey(it.order_product_id, codes[j])];
