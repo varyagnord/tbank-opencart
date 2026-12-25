@@ -175,4 +175,25 @@ foreach ([
             'Explicit or previously saved shipping status was lost');
     }
 }
+// Invalid forms must keep the submitted choices instead of restoring old settings.
+class GatewayRedisplay extends RuntimeException {}
+class GatewayInvalidForm extends ControllerExtensionPaymentTbank {
+    protected function validate(int $storeId = 0): bool {
+        expectGateway(!parent::validate($storeId), 'Missing terminal should prevent saving');
+        throw new GatewayRedisplay();
+    }
+}
+$invalid = new GatewayInvalidForm();
+foreach (gatewayController($legacyDemo, [$terminal=>'', 'payment_tbank_status'=>'1', 'payment_tbank_enable_sbp_qr'=>'1']) as $key=>$value) {
+    $invalid->$key = $value;
+}
+try {
+    $invalid->index();
+    throw new RuntimeException('Invalid form reached save');
+} catch (GatewayRedisplay $stop) {
+    foreach (['enable_card'=>0, 'enable_sbp_qr'=>1, 'enable_tpay'=>0, 'repeat_pay'=>0] as $key=>$expected) {
+        expectGateway(($invalid->request->post['payment_tbank_'.$key] ?? null) === $expected, 'Lost checkbox '.$key);
+    }
+    expectGateway($invalid->model_setting_setting->stores[0] === $legacyDemo, 'Invalid submission persisted');
+}
 echo "Admin gateway validation, connection diagnostics and partial saves passed.\n";

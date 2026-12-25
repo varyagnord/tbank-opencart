@@ -17,10 +17,11 @@ final class Storefront
     public static function channels(PaymentModule $module, $prefix, callable $setting, $amount)
     {
         $enabled = [];
-        foreach ($module->thresholds() as $code=>$limit) {
+        $thresholds = $module->thresholds();
+        foreach ($thresholds as $code=>$limit) {
             $enabled[$code] = (bool)$setting($prefix.'enable_'.$code, true);
         }
-        return PaymentPolicy::channels($module->thresholds(), $enabled, $amount);
+        return PaymentPolicy::channels($thresholds, $enabled, $amount);
     }
 
     public static function method($code, $name, $sort, $modern)

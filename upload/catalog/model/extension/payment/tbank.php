@@ -431,15 +431,6 @@ class ModelExtensionPaymentTbank extends Model
         $minTotal = (float)$this->config->get('payment_tbank_min_total');
         $maxTotal = (float)$this->config->get('payment_tbank_max_total');
 
-        $hasChannel = false;
-        foreach (['card', 'sbp_qr', 'tpay'] as $channel) {
-            $configured = $this->config->get('payment_tbank_enable_' . $channel);
-            $hasChannel = $hasChannel || ($configured === null || (bool)$configured);
-        }
-        if (!$hasChannel) {
-            return [];
-        }
-
         $checkTotal = (float)$total;
         $storeCurrency = strtoupper(trim((string)($this->config->get('config_currency') ?: 'RUB')));
         require_once DIR_SYSTEM . 'library/tbank/TbankStoreSettings.php';
@@ -448,6 +439,33 @@ class ModelExtensionPaymentTbank extends Model
             return [];
         }
         $checkTotal *= $rate;
+        // Before the order exists, its delivery breakdown is unknown. The full
+        // total is an upper bound in that mode. Recheck the exact quote at Init.
+        require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
+        require_once DIR_SYSTEM . 'library/tbank/Core/Pricing.php';
+        $amount = null;
+        $flow = $this->config->get('payment_tbank_flow_mode');
+        if ($total !== null && !in_array($flow, ['deferred', 'stock_check'], true)) {
+            $percent = $this->config->get('payment_tbank_prepayment_percent');
+            $fixed = $this->config->get('payment_tbank_prepayment_fixed');
+            $quote = \OpenCarter\Acquiring\Core\Pricing::quote(
+                max(0, (int)round($checkTotal * 100)), $this->config->get('payment_tbank_amount_mode'),
+                [], $rate, (float)($percent ?? 30),
+                (float)($fixed ?? 1000)
+            );
+            $amount = $quote['amount'];
+        }
+        $channels = \OpenCarter\Acquiring\Core\Storefront::channels(
+            \OpenCarter\Tbank\Provider\Bank::module(), 'payment_tbank_',
+            function ($key, $fallback) {
+                $value = $this->config->get($key);
+                return $value ?? $fallback;
+            }, $amount
+        );
+        if (!in_array(true, $channels, true)) {
+            return [];
+        }
+
 
         $status = true;
         if ($minTotal > 0 && $checkTotal < $minTotal) {
@@ -545,7 +563,6 @@ class ModelExtensionPaymentTbank extends Model
 
         $customTitle = trim((string)$this->config->get('payment_tbank_title'));
 
-        require_once DIR_SYSTEM . 'library/tbank/Application/Storefront.php';
         return \OpenCarter\Acquiring\Core\Storefront::method('tbank',
             $customTitle !== '' ? $customTitle : $this->language->get('text_title'),
             $this->config->get('payment_tbank_sort_order'), false);

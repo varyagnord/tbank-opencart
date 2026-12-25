@@ -23,6 +23,11 @@ class @class@ extends @base@
             try {
                 $command = $post['command'] ?? '';
                 if (!in_array($command, ['simulate','save'], true)) throw new \InvalidArgumentException('Действие');
+                foreach ($app->module->fields() as $key=>$field) {
+                    $name = $app->prefix.$key;
+                    if ($field['type']==='checkbox') $app->values[$name] = 0;
+                    if (isset($post[$name]) && is_scalar($post[$name])) $app->values[$name] = $post[$name];
+                }
                 $app->values = $app->module->normalize($post, $app->prefix);
                 if ($command==='save') {
                     if ($app->values[$app->prefix.'status'] && !$app->available(null)) throw new \InvalidArgumentException('Способы оплаты');

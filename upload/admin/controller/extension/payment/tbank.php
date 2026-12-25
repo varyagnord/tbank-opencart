@@ -146,6 +146,25 @@ class ControllerExtensionPaymentTbank extends Controller
         $registration = \TbankMarkingPolicy::registration($storeId,
             trim((string)($this->request->post['payment_tbank_terminal_key'] ?? $getStoreCfg('payment_tbank_terminal_key'))),
             (string)($this->request->post['payment_tbank_environment'] ?? $getStoreCfg('payment_tbank_environment')));
+        if ($this->request->server['REQUEST_METHOD'] === 'POST') {
+            // A missing checkbox is unchecked, also when validation redisplays the form.
+            require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
+            $checkboxKeys = [
+                'payment_tbank_enable_saved_cards',
+                'payment_tbank_allow_pay_later',
+                'payment_tbank_admin_only',
+                'payment_tbank_send_basket_items',
+                'payment_tbank_normalize_phone_e164',
+                'payment_tbank_notify_authorized',
+                'payment_tbank_notify_confirmed',
+                'payment_tbank_logging_enabled',
+                'payment_tbank_mask_sensitive',
+            ];
+            $checkboxKeys = array_merge($checkboxKeys, \OpenCarter\Tbank\Provider\Bank::module()->checkboxes('payment_tbank_'));
+            foreach ($checkboxKeys as $cbKey) {
+                $this->request->post[$cbKey] = !empty($this->request->post[$cbKey]) ? 1 : 0;
+            }
+        }
         $saving = $this->request->server['REQUEST_METHOD'] === 'POST' && $this->validate($storeId);
         if ($saving && isset($this->request->post['mark_config'])) {
             try {
@@ -266,24 +285,6 @@ class ControllerExtensionPaymentTbank extends Controller
                 $post['payment_tbank_cron_token'] = $existingCronToken;
             } else {
                 $post['payment_tbank_cron_token'] = $this->generateSecureToken();
-            }
-
-            // Normalize checkboxes so unchecked boxes persist as 0
-            require_once DIR_SYSTEM . 'library/tbank/Provider/Bank.php';
-            $checkboxKeys = [
-                'payment_tbank_enable_saved_cards',
-                'payment_tbank_allow_pay_later',
-                'payment_tbank_admin_only',
-                'payment_tbank_send_basket_items',
-                'payment_tbank_normalize_phone_e164',
-                'payment_tbank_notify_authorized',
-                'payment_tbank_notify_confirmed',
-                'payment_tbank_logging_enabled',
-                'payment_tbank_mask_sensitive',
-            ];
-            $checkboxKeys = array_merge($checkboxKeys, \OpenCarter\Tbank\Provider\Bank::module()->checkboxes('payment_tbank_'));
-            foreach ($checkboxKeys as $cbKey) {
-                $post[$cbKey] = !empty($post[$cbKey]) ? 1 : 0;
             }
 
             // Normalize Payment Form display mode (redirect vs embedded iFrame)

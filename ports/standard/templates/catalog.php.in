@@ -10,7 +10,7 @@ class @class@ extends @base@
     {
         $app = new Module($this->config);
         if (!$app->module->allows('simulate') || !$app->available(null)) return '';
-        $url = str_replace('&amp;', '&', $this->url->link(Module::ROUTE.(version_compare(VERSION,'4','>=') ? '.' : '/').'preview', '', true));
+        $url = str_replace('&amp;', '&', $this->url->link(Module::action('preview'), '', true));
         return '<section class="acq-preview"><style>'.file_get_contents(@library@.'/Presentation/panel.css').'</style>'
             .'<p>'.Controls::escape($app->profile['notice']).'</p>'
             .'<button type="button" class="acq-btn" data-url="'.Controls::escape($url).'">Проверить оплату</button>'
@@ -25,8 +25,10 @@ class @class@ extends @base@
             $this->load->model('checkout/order');
             $row = $this->model_checkout_order->getOrder($id);
             $method = $row['payment_code'] ?? ($row['payment_method']['code'] ?? '');
-            $amount = (int)round(100*($row['total'] ?? 0));
-            if ($row && in_array($method, [Module::CODE,Module::CODE.'.'.Module::CODE], true)
+            // OpenCart stores totals in the shop's base currency. Use the rate frozen on the order.
+            $amount = (int)round(100 * (float)($row['total'] ?? 0) * (float)($row['currency_value'] ?? 0));
+            if ($row && (int)$row['order_status_id'] === 0 && $amount > 0
+                && in_array($method, [Module::CODE,Module::CODE.'.'.Module::CODE], true)
                 && (int)$row['store_id']===(int)$this->config->get('config_store_id')
                 && (int)$row['customer_id']===(int)$this->customer->getId()
                 && $row['currency_code']==='RUB' && $app->available($amount)) {

@@ -30,9 +30,21 @@ final class Module
         $this->values = Storefront::settings($this->module, $config, $this->prefix);
     }
 
+    public static function action($name)
+    {
+        $separator = version_compare(VERSION, '4', '<') ? '/' : (version_compare(VERSION, '4.0.2.0', '<') ? '|' : '.');
+        return self::ROUTE.$separator.$name;
+    }
+
     public function available($amount)
     {
         if (empty($this->values[$this->prefix.'status'])) return false;
+        // An obsolete scenario or malformed option must never surface as a checkout exception.
+        try {
+            $this->module->normalize($this->values, $this->prefix);
+        } catch (\InvalidArgumentException $invalid) {
+            return false;
+        }
         $channels = Storefront::channels($this->module, $this->prefix, function ($key,$fallback) {
             return $this->values[$key] ?? $fallback;
         }, $amount);
@@ -43,7 +55,7 @@ final class Module
     {
         if (!$this->available($total===null ? null : (int)round($total*100))) return [];
         return Storefront::method(self::CODE, $this->values[$this->prefix.'title'],
-            $this->values[$this->prefix.'sort_order'], version_compare(VERSION,'4','>='));
+            $this->values[$this->prefix.'sort_order'], version_compare(VERSION,'4.0.2.0','>='));
     }
 
     public function preview($amount)

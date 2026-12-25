@@ -5,14 +5,29 @@ require_once @library@ . '/Module.php';
 
 class @class@ extends @base@
 {
-    public function getMethod($address, $total)
+    public function getMethod($address, $total = null)
     {
+        if (version_compare(VERSION, '4', '>=') && $this->cart->hasSubscription()) return [];
+        $base = $this->config->get('config_currency') ?: 'RUB';
+        if (($this->session->data['currency'] ?? $base) !== 'RUB') return [];
+        if (version_compare(VERSION, '4', '>=') && $total === null) {
+            $totals = [];
+            $taxes = $this->cart->getTaxes();
+            $total = 0;
+            $this->load->model('checkout/cart');
+            $calculate = $this->model_checkout_cart->getTotals;
+            $calculate($totals, $taxes, $total);
+        }
+        if ($total !== null && $base !== 'RUB') {
+            $rate = (float)$this->currency->getValue('RUB');
+            if ($rate <= 0) return [];
+            $total *= $rate;
+        }
         return (new Module($this->config))->method($total);
     }
 
     public function getMethods(array $address = [])
     {
-        if ($this->cart->hasSubscription()) return [];
-        return (new Module($this->config))->method(null);
+        return $this->getMethod($address);
     }
 }

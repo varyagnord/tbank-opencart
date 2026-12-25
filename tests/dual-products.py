@@ -34,9 +34,14 @@ foreach (array('paid','pending','declined') as $scenario) {
     if ($method['code'] !== 'acqdemo' || isset($method['option']) !== $modern) exit(3);
     if (strpos($app->preview(1000), 'data-phase="'.$scenario.'"') === false) exit(4);
 }
+$config->scenario = 'retired';
+if ((new OpenCarter\Acqdemo\Core\Module($config))->method(10)) exit(6);
 if (!class_exists('OpenCarter\Tbank\Core\Provider',false)) exit(5);
-echo VERSION.' / PHP '.PHP_VERSION." OK\n";
+
 """
+program += Path(__file__).with_name('packaged-methods.php').read_text().split('<?php', 1)[1]
+
+program += '''echo VERSION.' / PHP '.PHP_VERSION." OK\\n";'''
 for line in matrix.splitlines():
     container, version, path = line.split()
     modern = path == '4'
@@ -59,5 +64,13 @@ for line in matrix.splitlines():
                     target.write_bytes(content)
         image = subprocess.check_output(['docker','inspect',container,'--format','{{.Image}}'], text=True).strip()
         mount = root if modern else root/'upload'
-        subprocess.run(['docker','run','--rm','--network','none','--entrypoint','php',
-                        '-v',f'{mount}:/qa:ro',image,'-r',program,version], check=True)
+        command = ['docker','run','--rm','--network','none','--entrypoint','sh',
+                   '-v',f'{mount}:/qa:ro',image,'-ec']
+        subprocess.run(command + [r"""
+            skip='*/acqdemo_native/*'
+            if php -r 'exit(PHP_VERSION_ID >= 70200 ? 0 : 1);'; then skip='*/acqdemo_legacy/*'; fi
+            find /qa -name '*.php' -path '*acqdemo*' ! -path "$skip" -print | while read -r f; do
+                php -l "$f" >/dev/null || { echo "$f"; exit 1; }
+            done
+            exec php -r "$1" "$2"
+        """, 'qa', program, version], check=True)

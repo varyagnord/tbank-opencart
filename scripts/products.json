@@ -16,7 +16,7 @@
     "library": "system/library/acqdemo",
     "bootstrap": "Provider/Bank.php",
     "ports": "ports/standard",
-    "version": "4.0.0",
+    "version": "4.0.1",
     "name": "OpenCarter · Демо-эквайринг",
     "archives": {
       "oc21": "acqdemo_opencart21_v{version}.ocmod.zip",

@@ -103,7 +103,9 @@ class ControllerExtensionPaymentTbank extends Controller
         $selectedStore = (int)($orderInfo['store_id'] ?? $this->config->get('config_store_id'));
         $amount = $previewAmounts['card']['amount_kop'] ?? null;
         $channels = $this->getCheckoutChannels($selectedStore, $amount);
-        [$enableCard, $enableSbpQr, $enableTpay] = array_values($channels);
+        $enableCard = !empty($channels['card']);
+        $enableSbpQr = !empty($channels['sbp_qr']);
+        $enableTpay = !empty($channels['tpay']);
         $defaultChannel = $enableCard ? 'card' : ($enableSbpQr ? 'sbp_qr' : 'tpay');
         $channelNotice = $this->checkoutChannelNotice($selectedStore, $amount, $channels);
 
@@ -3307,7 +3309,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 \OpenCarter\Tbank\Provider\Bank::module(), $channels, $selected, $inputName, $dir
             ),
             'checkout_panel' => '<style>' . file_get_contents($dir . 'checkout.css') . '</style>'
-                . ($channels['sbp_qr'] ? file_get_contents($dir . 'sbp.html')
+                . (!empty($channels['sbp_qr']) ? file_get_contents($dir . 'sbp.html')
                     . '<script>' . file_get_contents($dir . 'sbp.js') . '</script>' : ''),
         ];
     }
@@ -3335,7 +3337,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $channels = $this->getCheckoutChannels($orderStoreId, $amountKop);
         if (empty($channels[$channel])) {
             $configured = $this->getCheckoutChannels($orderStoreId);
-            $message = $channel === 'sbp_qr' && $configured[$channel] && $amountKop < self::SBP_MIN_KOPEKS
+            $message = $channel === 'sbp_qr' && !empty($configured[$channel]) && $amountKop < self::SBP_MIN_KOPEKS
                 ? 'СБП доступна для платежей от 10 ₽. Выберите другой способ оплаты.'
                 : 'Этот способ оплаты недоступен. Выберите другой способ или обратитесь в магазин.';
             return ['success' => false, 'error' => $message];
@@ -4259,8 +4261,8 @@ class ControllerExtensionPaymentTbank extends Controller
             $this->renderPayStatusPage('Оплата недоступна', $channelNotice);
             return;
         }
-        $enableCard = $channels['card'];
-        $enableSbpQr = $channels['sbp_qr'];
+        $enableCard = !empty($channels['card']);
+        $enableSbpQr = !empty($channels['sbp_qr']);
         $defaultChannel = $enableCard ? 'card' : ($enableSbpQr ? 'sbp_qr' : 'tpay');
         $instructionRaw = trim((string)($this->hasStoreSetting($orderStoreId, 'payment_tbank_checkout_instruction') ? $this->getStoreSettingValue($orderStoreId, 'payment_tbank_checkout_instruction', '') : ''));
 
