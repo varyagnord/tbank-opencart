@@ -69,6 +69,20 @@ final class Module
         return self::ROUTE.$separator.$name;
     }
 
+    public function registerDiagnostic($probe=false)
+    {
+        if ($this->value('fiscal')==='bank') return 'Чек оформляет банк';
+        $services=$this->provider->services();
+        if (!$services->supports('receiptComposer')) return 'Проверьте доступ к отдельной кассе на сервере';
+        $register=$services->port('receiptComposer');
+        $label=$register instanceof TrackedReceipt ? $register->label() : 'DigitalKassa';
+        if ($probe && $register instanceof RegisterSession) {
+            $register->authenticate();
+            return $label.' · авторизация успешна. Проверьте группу касс у оператора.';
+        }
+        return $label.' · реквизиты заданы. Доступ оператора не проверен.';
+    }
+
     public function registerBinding()
     {
         $services=$this->provider->services();

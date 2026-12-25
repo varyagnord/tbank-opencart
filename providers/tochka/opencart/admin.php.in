@@ -102,7 +102,7 @@ class @class@ extends @base@
                     $choices = \OpenCarter\Acquiring\Core\Uapi::options($app->provider->port('diagnose')->diagnose());
                     $scope = ['owner'=>$app->identity(),'options'=>$choices];
                     $app->checkOptions($choices);
-                    $message = 'Точка активна. Способ оплаты подключён.';
+                    $message = 'Точка активна. Способ оплаты подключён. '.$app->registerDiagnostic(true);
                 } elseif ($command==='registry') {
                     $day = is_string($post['day'] ?? null) ? $post['day'] : '';
                     $rows = $app->provider->services()->port('settlements')->settlements($day);
@@ -155,7 +155,7 @@ class @class@ extends @base@
             'checks'=>['Код и точка'=>(bool)($app->value('client_code') && $app->value('retailer')),
                 'Ключ планировщика'=>strlen((string)getenv('TOCHKA_SYNC_KEY'))>=32,
                 'Статус заказа'=>(int)$app->value('paid')>0],
-            'connection'=>getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан',
+            'register'=>$app->registerDiagnostic(),'connection'=>getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан',
             'commands'=>$grants,
             'guide'=>$profile['guide'],'orders'=>$orders,'id'=>$id,'row'=>$record,'recent'=>$recent,'reason'=>$reason,
             'day'=>$day,'report'=>$output,'events'=>$record ? $journal->timeline($id) : [],

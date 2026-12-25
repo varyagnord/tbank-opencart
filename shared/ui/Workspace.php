@@ -40,6 +40,7 @@ final class Workspace
         $tools .= '<p>'.Controls::escape($view['connection']).'</p>';
         if ($allowed('discover')) $tools .= self::button('discover','Найти точки');
         if ($allowed('diagnose')) $tools .= self::button('diagnose','Проверить связь');
+        if (!empty($view['register'])) $tools .= '<p>'.Controls::escape($view['register']).'</p>';
         $panels = ['connection'=>$tools.'</section></aside>'];
         if (!empty($view['guide'])) {
             $html = '<section><h2>Как подключить оплату</h2><ol>';
@@ -76,7 +77,7 @@ final class Workspace
         foreach ($view['recent'] as $record) {
             $link = Controls::escape($url.'&order_id='.(int)$record['order'].'#acq-order');
             $history .= '<p><a href="'.$link.'">№ '.(int)$record['order'].' · '.PaymentCard::money($record['amount'])
-                .(!empty($record['failure']) ? ' · нужна сверка' : '').'</a></p>';
+                .(isset($record['receiptReview']) || !empty($record['failure']) ? ' · нужна сверка' : '').'</a></p>';
         }
         if ($history) $tools .= '<section><h2>Последние операции</h2>'.$history.'</section>';
         $panels['transactions'] = $tools.'</div></aside>';

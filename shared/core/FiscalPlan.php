@@ -62,6 +62,8 @@ final class ReceiptPending extends \DomainException {}
 /** Persist the intent first. Only the creator may attempt submission. */
 final class FiscalWorkflow
 {
+    const REVIEW_AFTER = 1800;
+
     public static function process(CommerceServices $services,array &$row,$kind,array $sale,$slot,callable $persist,callable $check,$manual='')
     {
         $composer=$services->port('receiptComposer');
@@ -75,7 +77,7 @@ final class FiscalWorkflow
             $body=$composer->compose($sale,$kind,$station);
             if ($composer instanceof RegisterSession) $composer->authenticate();
             $row['settled']=false;
-            $row['docs'][$slot]=['state'=>'pending'];
+            $row['docs'][$slot]=['state'=>'pending','started'=>time()];
             if ($composer instanceof TrackedReceipt) $row['docs'][$slot]['tracked']=true;
             $persist($row,'receipt_queued');
             $proof=$services->port('fiscalSubmit')->submit($key,$body);
@@ -88,10 +90,18 @@ final class FiscalWorkflow
             $proof=$services->port('fiscalStatus')->status($key);
         }
         if (!in_array($proof['state'] ?? '',['pending','registered','failed'],true)) throw new \DomainException('Неизвестный ответ кассы');
+        $proof['started']=$row['docs'][$slot]['started'] ?? time();
         if ($proof['state']==='pending' && !empty($proof['reference'])) unset($row['failure']);
+        if ($proof['state']==='failed' || ($proof['state']==='pending' && time()-$proof['started']>=self::REVIEW_AFTER)) {
+            $row['receiptReview']=$slot;
+            $row['docs'][$slot]=$proof;
+            $persist($row,'receipt_review');
+            throw new \DomainException($proof['state']==='failed' ? 'Касса отклонила чек. Сверьте причину у оператора.'
+                : 'Касса не подтвердила чек за 30 минут. Проверьте документ у оператора и обновите статус.');
+        }
+        if (($row['receiptReview'] ?? null)===$slot) unset($row['receiptReview']);
         $row['docs'][$slot]=$proof;
         $persist($row,'receipt_'.$proof['state']);
-        if ($proof['state']==='failed') throw new \DomainException('Касса отклонила чек. Сверьте причину у оператора.');
         if ($proof['state']!=='registered') throw new ReceiptPending('Ожидаем подтверждение кассы');
     }
 }

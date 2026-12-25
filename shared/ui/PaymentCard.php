@@ -30,6 +30,9 @@ final class PaymentCard
         if (!empty($row['busy']) || !empty($row['failure']) || empty($row['fingerprint']) || ($row['applied'] ?? '')==='started') {
             $html .= '<p role="status">Нужна сверка. Не повторяйте операцию до подтверждения.</p>';
         }
+        if (isset($row['receiptReview']) || ($row['failure'] ?? 0)>=10) {
+            $html .= '<p role="alert" class="acq-review"><strong>Нужна сверка</strong><br>Автопроверка приостановлена. Проверьте операцию у поставщика и обновите статус. Не повторяйте оплату.</p>';
+        }
         return $html;
     }
 
@@ -73,7 +76,7 @@ final class PaymentCard
     public static function eventName($name)
     {
         $labels = ['init'=>'Создание платежа','linked'=>'Ссылка создана','review'=>'Требуется сверка','receipt_queued'=>'Чек в очереди',
-            'receipt_registered'=>'Чек зарегистрирован','receipt_pending'=>'Ожидаем кассу','capture_queued'=>'Запрос списания',
+            'receipt_review'=>'Нужна сверка чека','receipt_failed'=>'Чек отклонён','receipt_registered'=>'Чек зарегистрирован','receipt_pending'=>'Ожидаем кассу','capture_queued'=>'Запрос списания',
             'refund_queued'=>'Запрос возврата','history_started'=>'Заказ обновляется','history_done'=>'Заказ обновлён',
             'recovered'=>'Сверка завершена','bank_paid'=>'Банк подтвердил оплату','bank_held'=>'Холд подтверждён',
             'bank_pending'=>'Ожидание оплаты','bank_expired'=>'Срок истёк','bank_refunding'=>'Ожидаем возврат',

@@ -237,7 +237,8 @@ final class CloudRegister extends RegisterClient
         $this->checkId($reference);
         $state=$this->call('/status/get',['Id'=>$reference]);
         if ($state==='Error') return ['state'=>'failed','reference'=>$reference];
-        if ($state!=='Processed') return ['state'=>'pending','reference'=>$reference];
+        if ($state==='Queued') return ['state'=>'pending','reference'=>$reference];
+        if ($state!=='Processed') throw new \DomainException('Неизвестный статус CloudKassir. Сверьте документ у оператора.');
         $r=$this->call('/get',['Id'=>$reference]);
         $p=$r['AdditionalData'] ?? [];
         $type=in_array($kind,['return','returnAdvance'],true) ? 'IncomeReturn' : 'Income';

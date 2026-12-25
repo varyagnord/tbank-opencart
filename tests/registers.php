@@ -99,6 +99,18 @@ foreach (['atol','evotor','cloud'] as $name) {
         registerAssert(!isset($before['docs']),'token failure must not create an uncertain submission');
     }
     $row=$sale;
+    $row['docs']['sale']=['state'=>'pending','reference'=>$uuid,'started'=>time()-1801];
+    if ($cloud) {
+        $http->answers=[['Success'=>true,'Model'=>'FutureState']];
+        mustReject(function () use ($register,$uuid) { $register->lookup('Q1sale',$uuid,'sale',24198); });
+    }
+    $http->answers=$cloud ? [['Success'=>true,'Model'=>'Queued']] : [['uuid'=>$uuid,'status'=>'wait']];
+    mustReject(function () use ($services,&$row,$sale,$save,$check) { C\FiscalWorkflow::process($services,$row,'sale',$sale,'sale',$save,$check); });
+    registerAssert($row['receiptReview']==='sale' && end($events)==='receipt_review','late receipt review');
+    $http->answers=$cloud ? [$processed,$proof] : [$proof];
+    C\FiscalWorkflow::process($services,$row,'sale',$sale,'sale',$save,$check);
+    registerAssert(!isset($row['receiptReview']) && $row['docs']['sale']['state']==='registered','manual recovery');
+    $row=$sale;
     $http->answers=[false];
     mustReject(function () use ($services,&$row,$sale,$save,$check) { C\FiscalWorkflow::process($services,$row,'sale',$sale,'sale',$save,$check); });
     mustReject(function () use ($services,&$row,$sale,$save,$check) { C\FiscalWorkflow::process($services,$row,'sale',$sale,'sale',$save,$check); });

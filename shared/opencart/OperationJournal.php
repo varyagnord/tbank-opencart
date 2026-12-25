@@ -141,7 +141,7 @@ final class OperationJournal
             $due = "DATE_ADD(UTC_TIMESTAMP(),INTERVAL ".$delay." SECOND)";
             if ($data['failure']>=10) $due = 'NULL';
         }
-        if (!empty($data['settled'])) $due = "NULL";
+        if (!empty($data['settled']) || isset($data['receiptReview'])) $due = "NULL";
         $fields = "payload='".$this->db->escape($json)."', rev=".($rev+1).", external_id=".$external.", changed_at=UTC_TIMESTAMP(), due_at=".$due;
         // Record only references, amounts and lifecycle evidence. No customer data or credentials.
         $audit = array_intersect_key($next,array_flip(['id','ref','phase','busy','amount','returned','state','applied','next','settled','delivered','revoked','failure']));
@@ -184,7 +184,7 @@ final class OperationJournal
     public function postpone($id,$rev)
     {
         $data = $this->get($id);
-        if (!$data || $data['rev']!==$rev || !empty($data['settled'])) return;
+        if (!$data || $data['rev']!==$rev || !empty($data['settled']) || isset($data['receiptReview'])) return;
         $data['failure'] = (int)($data['failure'] ?? 0)+1;
         $this->save($data,'review');
     }
