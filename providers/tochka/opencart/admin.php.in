@@ -68,7 +68,7 @@ class @class@ extends @base@
                         if (!$app->available(null,true) || !$this->db->query("SELECT order_status_id FROM ".DB_PREFIX."order_status WHERE order_status_id=".(int)$app->value('paid'))->num_rows) {
                             throw new \DomainException('Проверьте токен, статус заказа, кассу и способ оплаты');
                         }
-                        $api = new \OpenCarter\Acquiring\Core\Uapi(new \OpenCarter\Acquiring\Core\SecureJson(),
+                        $api = new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),
                             $app->value('client_code'),$app->value('retailer'),getenv('TOCHKA_TOKEN'));
                         $choices = \OpenCarter\Acquiring\Core\Uapi::options($api->diagnose());
                         $app->checkOptions($choices);
@@ -85,7 +85,7 @@ class @class@ extends @base@
                 } elseif ($command==='discover') {
                     $client = $post[$app->prefix.'client_code'] ?? '';
                     if (!is_string($client)) throw new \DomainException('Код клиента');
-                    $api = new \OpenCarter\Acquiring\Core\Uapi(new \OpenCarter\Acquiring\Core\SecureJson(),trim($client),'',getenv('TOCHKA_TOKEN'));
+                    $api = new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),trim($client),'',getenv('TOCHKA_TOKEN'));
                     $options = $api->retailers();
                     $app->profile['fields']['retailer'] = array_replace($app->profile['fields']['retailer'],
                         ['type'=>'select','choices'=>[''=>'Выберите торговую точку']+$options]);

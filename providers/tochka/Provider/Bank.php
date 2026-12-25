@@ -9,7 +9,7 @@ final class Bank implements ProviderFactory
     {
         $prefix = version_compare(VERSION,'3','<') ? 'tochka_' : 'payment_tochka_';
         $http = new SecureJson();
-        $api = new Uapi($http,$client->get($prefix.'client_code'),$client->get($prefix.'retailer'),getenv('TOCHKA_TOKEN'));
+        $api = new Uapi(Uapi::transport(),$client->get($prefix.'client_code'),$client->get($prefix.'retailer'),getenv('TOCHKA_TOKEN'));
         $ports = ['verify'=>new Webhook(),'capture'=>$api,'refund'=>$api,'lookup'=>$api,'diagnose'=>$api];
         $dk = null;
         if (getenv('DK_GROUP') && getenv('DK_LOGIN') && getenv('DK_PASSWORD')) {
@@ -30,6 +30,13 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
     private $merchant;
     private $token;
     private $modes = ['card','sbp','tinkoff','dolyame'];
+
+    // Optional operator-managed trust bundle for the bank only. Never reuse it for the fiscal service.
+    public static function transport()
+    {
+        $path = defined('DIR_STORAGE') ? DIR_STORAGE.'tochka/ca.pem' : '';
+        return new SecureJson($path !== '' && is_file($path) ? $path : null);
+    }
 
     public function __construct(callable $http,$client,$merchant,$token)
     {

@@ -309,4 +309,5 @@ for ($i=0;$i<10000;$i++) {
 }
 $counts = array_count_values(C\Reconciliation::compare($expected,$reported));
 check410($counts===['matched'=>10000],'large report');
+require __DIR__.'/tochka-trust.php';
 echo json_encode(['requests'=>$requests,'receipts'=>$docs]),"\n";

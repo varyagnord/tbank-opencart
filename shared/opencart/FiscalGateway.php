@@ -4,6 +4,13 @@ require_once dirname(__DIR__).'/Core/Commerce.php';
 
 final class SecureJson
 {
+    private $caFile;
+
+    public function __construct($caFile = null)
+    {
+        $this->caFile = $caFile;
+    }
+
     public function __invoke($verb, $url, $auth, $body)
     {
         if (!function_exists('curl_init') || preg_match('/[\r\n]/',$auth)) throw new \DomainException('Настройка подключения');
@@ -14,6 +21,11 @@ final class SecureJson
             CURLOPT_HTTPHEADER=>['Authorization: '.$auth,'Content-Type: application/json','Accept: application/json'],
             CURLOPT_CUSTOMREQUEST=>$verb
         ]);
+        if ($this->caFile !== null && (!is_readable($this->caFile)
+            || !curl_setopt($ch,CURLOPT_CAINFO,$this->caFile))) {
+            curl_close($ch);
+            throw new \DomainException('Недоступен файл доверенных сертификатов');
+        }
         if ($body!==null) {
             $json = json_encode($body);
             if ($json===false) throw new \DomainException('Некорректный запрос');
