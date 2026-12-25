@@ -83,6 +83,15 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
         return $match[0];
     }
 
+    public static function options(array $terminal)
+    {
+        if (!isset($terminal['paymentModes']) || !is_array($terminal['paymentModes'])) {
+            throw new \DomainException('Не удалось проверить способы оплаты точки');
+        }
+        return ['channel'=>array_values(array_intersect(['card','sbp','tinkoff','dolyame'],array_filter($terminal['paymentModes'],'is_string'))),
+            'fiscal'=>!empty($terminal['cashbox']) ? ['bank'] : ['sale','advance']];
+    }
+
     private function base(array $intent)
     {
         $amount = $intent['amount'];

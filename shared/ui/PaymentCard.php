@@ -65,7 +65,7 @@ final class PaymentCard
         return $html.'</div>';
     }
 
-    public static function history(array $events)
+    public static function eventName($name)
     {
         $labels = ['init'=>'Создание платежа','linked'=>'Ссылка создана','review'=>'Требуется сверка','receipt_queued'=>'Чек в очереди',
             'receipt_registered'=>'Чек зарегистрирован','receipt_pending'=>'Ожидаем кассу','capture_queued'=>'Запрос списания',
@@ -73,11 +73,15 @@ final class PaymentCard
             'recovered'=>'Сверка завершена','bank_paid'=>'Банк подтвердил оплату','bank_held'=>'Холд подтверждён',
             'bank_pending'=>'Ожидание оплаты','bank_expired'=>'Срок истёк','bank_refunding'=>'Ожидаем возврат',
             'bank_part_refunded'=>'Частичный возврат','bank_refunded'=>'Возврат подтверждён'];
+        return $labels[$name] ?? 'Изменение состояния';
+    }
+
+    public static function history(array $events)
+    {
         if (!$events) return '';
         $html = '<details><summary>История операций · UTC</summary>';
         foreach ($events as $entry) {
-            if (!isset($labels[$entry['event']])) continue;
-            $html .= '<p>'.Controls::escape($entry['happened']).' · '.$labels[$entry['event']].'</p>';
+            $html .= '<p>'.Controls::escape($entry['happened']).' · '.self::eventName($entry['event']).'</p>';
         }
         return $html.'</details>';
     }

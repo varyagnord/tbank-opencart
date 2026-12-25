@@ -119,6 +119,21 @@ $http = function ($method,$url,$auth,$body) use (&$payment,&$posts,&$requests,&$
 };
 $api = new C\Uapi($http,'1234567ab','200000000001097','fake');
 check410(count($api->retailers())===1,'retailer discovery');
+$options = C\Uapi::options($api->diagnose());
+$app->checkOptions($options);
+$scoped = $app->module->restricted($options);
+check410(array_keys($scoped->fields()['channel']['choices'])===['card'],'terminal contract');
+check410(array_keys($scoped->fields()['fiscal']['choices'])===['sale','advance'],'external receipts');
+check410(!$scoped->restricted(['channel'=>['sbp','unsupported']])->fields()['channel']['choices'],'scope cannot grant');
+$forged = $app->values;
+$forged[$app->prefix.'channel'] = 'sbp';
+try {
+    $scoped->normalize($forged,$app->prefix);
+    throw new Exception('forged terminal channel');
+} catch (InvalidArgumentException $expected) {
+    check410($expected->getMessage()==='Способ оплаты','verified channel restriction');
+}
+blocked410(function () use ($app) { $app->checkOptions(['channel'=>['card'],'fiscal'=>['bank']]); });
 $dk = new C\DigitalKassa($http,'qa','fixture','fake');
 $app->provider = new C\Provider($api,$api,['diagnose'=>$api,'lookup'=>$api,'refund'=>$api,'capture'=>$api],
     ['refund'=>['phases'=>['paid'],'partial'=>true],'capture'=>['phases'=>['held'],'partial'=>false]],new C\CommerceServices($api,$api,$dk,$dk));

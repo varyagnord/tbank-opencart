@@ -42,10 +42,10 @@ def verify(browser, version, host, out):
     assert 'задайте TOCHKA_TOKEN' not in page.locator('body').inner_text()
     tabs = page.locator('.acq-tabs a')
     assert tabs.evaluate_all('(links) => links.map(a=>a.hash)') == [
-        '#tab-connection', '#tab-payment', '#tab-statuses', '#tab-fiscal', '#tab-transactions']
+        '#tab-connection', '#tab-payment', '#tab-statuses', '#tab-fiscal', '#tab-transactions', '#tab-logs', '#tab-guide']
     assert card.is_visible() and not page.locator('.acq-save').is_visible()
     card.screenshot(path=str(out / f'{version}-card.png'))
-    tabs.last.press('ArrowLeft')
+    tabs.nth(4).press('ArrowLeft')
     assert page.locator('#tab-fiscal').is_visible()
     assert page.get_by_role('heading', name='Фискализация', exact=True).count() == 1
     page.locator('#acq-fiscal').select_option('advance')
@@ -58,20 +58,22 @@ def verify(browser, version, host, out):
         page.evaluate('document.activeElement.blur()')
         page.set_viewport_size({'width': width, 'height': 900})
         page.wait_for_timeout(400)
-        for index, name in enumerate(('connection', 'payment', 'statuses', 'fiscal', 'transactions')):
+        for index, name in enumerate(('connection', 'payment', 'statuses', 'fiscal', 'transactions', 'logs', 'guide')):
             tabs.nth(index).click()
             assert page.locator('.acq-pane:visible').count() == 1
             assert page.locator('#tab-' + name).is_visible()
             assert page.evaluate('document.body.scrollWidth') <= width, (width, name)
             page.evaluate('document.activeElement.blur()')
             page.mouse.move(2, 2)
-            if name != 'transactions':
+            if name not in ('transactions', 'logs', 'guide'):
                 save = page.locator('.acq-save button[value=save]').bounding_box()
                 hint = page.locator('.acq-save button[data-help-id=save]').bounding_box()
                 assert save['y'] <= hint['y'] <= save['y'] + save['height']
             if version == '3':
                 page.screenshot(path=str(out / f'{version}-{name}-{width}.png'), full_page=True)
         tabs.first.click()
+        page.evaluate('document.activeElement.blur()')
+        page.mouse.move(2, 2)
         if width > 1000:
             menu = page.locator('#column-left').first.bounding_box()
             title = page.locator('.acq-page h1').bounding_box()
@@ -95,6 +97,34 @@ def verify(browser, version, host, out):
         page.keyboard.press('Escape')
         page.locator('#acq-channel').select_option('card')
         assert page.locator('#acq-flow option[value=hold]').is_enabled()
+    tabs.nth(4).click()
+    assert page.locator('#acq-find').count() == 1
+    page.locator('button[form=acq-find]').click()
+    page.wait_for_load_state('domcontentloaded')
+    assert card.is_visible() and '42012' in card.inner_text()
+    bank_route = route.replace('tochka','tbank')
+    page.goto(base + '?route=' + bank_route + suffix, wait_until='domcontentloaded', timeout=40000)
+    bank_tabs = page.locator('.acq-tabs a')
+    assert bank_tabs.count() == 7
+    bank_tabs.first.press('ArrowRight')
+    assert page.locator('#tab-payment').is_visible()
+    bank_tabs.nth(1).press('Home')
+    assert page.locator('#tab-connection').is_visible()
+    assert page.locator('#acq-status').is_visible()
+    assert page.locator('[data-help-id=module_status]').count() == 1
+    status_help = page.locator('[data-help-id=module_status]')
+    status_help.focus()
+    status_help.press('Enter')
+    page.locator('#tbank-help-portal.is-open').wait_for()
+    page.keyboard.press('Escape')
+    assert status_help.evaluate('el => el === document.activeElement')
+    if version == '3':
+        page.mouse.move(2, 2)
+        page.evaluate('document.activeElement.blur()')
+        for width in (390,1366):
+            page.set_viewport_size({'width':width,'height':900})
+            page.wait_for_timeout(400)
+            page.locator('.acq-tabs').screenshot(path=str(out / f'{version}-tbank-{width}.png'))
     route = 'sale/order.info' if version == '4' else 'sale/order/info'
     page.goto(base + '?route=' + route + suffix, wait_until='domcontentloaded', timeout=40000)
     assert page.get_by_text('Открыть платёж', exact=True).count() == 1

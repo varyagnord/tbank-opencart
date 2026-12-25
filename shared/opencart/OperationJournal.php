@@ -163,6 +163,25 @@ final class OperationJournal
         return false;
     }
 
+    public function recentInStore($store)
+    {
+        $items = [];
+        $rows = $this->db->query("SELECT p.payload FROM ".$this->table." p INNER JOIN ".DB_PREFIX."order o ON o.order_id=p.order_id
+            WHERE o.store_id=".(int)$store." ORDER BY p.changed_at DESC,p.order_id DESC LIMIT 20")->rows;
+        foreach ($rows as $item) {
+            $row = json_decode($item['payload'],true);
+            if (isset($row['store'],$row['order'],$row['amount']) && (int)$row['store']===$store) $items[] = $row;
+        }
+        return $items;
+    }
+
+    public function storeEvents($store)
+    {
+        return $this->db->query("SELECT e.order_id,e.happened,e.event FROM ".$this->table."_events e
+            INNER JOIN ".DB_PREFIX."order o ON o.order_id=e.order_id WHERE o.store_id=".(int)$store."
+            ORDER BY e.event_id DESC LIMIT 50")->rows;
+    }
+
     public function recent($limit=10)
     {
         return $this->db->query("SELECT order_id FROM ".$this->table." ORDER BY changed_at DESC LIMIT ".(int)$limit)->rows;

@@ -8,6 +8,13 @@ final class Controls
         return htmlspecialchars((string)$text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
+    public static function panelStart($title)
+    {
+        return '<div class="panel panel-default card acq-settings"><div class="panel-heading card-header">'
+            .'<h3 class="panel-title"><i class="fa fa-credit-card" aria-hidden="true"></i> '.self::escape($title)
+            .'</h3></div><div class="panel-body card-body">';
+    }
+
     /** One ordered catalogue for both the legacy form and the shared settings panel. */
     public static function navigation(PaymentModule $module, $code, array $labels, array $visible, $active, $count = null)
     {
@@ -30,6 +37,24 @@ final class Controls
                 .$label.$badge.'</a></li>';
         }
         return $html.'</ul>';
+    }
+
+    public static function settingsRows(PaymentModule $module,$prefix,array $inputs)
+    {
+        $rows = [];
+        foreach ($module->fields() as $key=>$field) {
+            if (!isset($field['help_id'])) continue;
+            $rows[$key] = self::settingsRow($field['id'] ?? 'acq-'.$key,$field['label'],$inputs[$key],$field['help_id'],$prefix.$key);
+        }
+        return $rows;
+    }
+
+    public static function settingsRow($id,$title,$input,$help,$name,$attributes='')
+    {
+        $hint = '<span data-mark-help="'.self::escape($help).'" data-control="[name='.self::escape($name).']"></span>';
+        if (strpos($input,' id="')===false) $input = preg_replace('/<(input|select) /','<$1 id="'.self::escape($id).'" ',$input,1);
+        return '<div class="form-group acq-field"'.$attributes.'><div class="col-sm-3 control-label"><label for="'.self::escape($id).'">'
+            .self::escape($title).'</label> '.$hint.'</div><div class="col-sm-9">'.$input.'</div></div>';
     }
 
     public static function field(array $spec, $name, $value)

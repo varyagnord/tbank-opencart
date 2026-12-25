@@ -1,0 +1,7 @@
+.nav.acq-tabs{display:flex;flex-wrap:wrap;margin:20px 0 0;padding:0;list-style:none;border-bottom:1px solid #dfe6ee}
+.nav.acq-tabs li{margin:0;float:none}
+.nav.acq-tabs a{display:block;color:#4b5563;font-weight:600;padding:11px 15px;border:1px solid transparent;border-top-width:2px;border-radius:4px 4px 0 0;text-decoration:none;min-height:44px}
+.nav.acq-tabs .active a{color:#111317;border-color:#dfe6ee #dfe6ee white;border-top:2px solid #ffdd2d;background:white}
+.nav.acq-tabs i{margin-right:4px}
+@media(max-width:980px){.nav.acq-tabs a{padding:10px 8px;font-size:13px}.nav.acq-tabs i{display:none}}
+.acq-tabs a:focus-visible{outline:3px solid #4099ea;outline-offset:-3px}

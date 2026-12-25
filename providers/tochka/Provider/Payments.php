@@ -18,9 +18,9 @@ final class Payments
 
     public function check()
     {
-        $r = $this->bank->port('diagnose')->diagnose();
-        if (!in_array($this->app->value('channel'),$r['paymentModes'],true)) throw new \DomainException('Способ оплаты не подключён');
-        if (($this->app->value('fiscal')==='bank')!==!empty($r['cashbox'])) throw new \DomainException('Проверьте кассу торговой точки');
+        $options = Uapi::options($this->bank->port('diagnose')->diagnose());
+        $this->app->checkOptions($options);
+        return $options;
     }
 
     public function basket(array $order,$amount)

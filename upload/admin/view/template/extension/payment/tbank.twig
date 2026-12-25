@@ -6,19 +6,7 @@
   .tbank-closing-help { max-width: 38em; margin-top: 4px; white-space: normal; }
   .tbank-closing-help summary { color: #245580; cursor: pointer; }
 
-  .tbank-admin-nav > li > a {
-    font-weight: 600;
-    color: #4b5563;
-    padding: 11px 15px;
-    border-radius: 4px 4px 0 0;
-  }
-  .tbank-admin-nav > li.active > a,
-  .tbank-admin-nav > li.active > a:hover,
-  .tbank-admin-nav > li.active > a:focus {
-    color: #111317;
-    background: #ffffff;
-    border-top: 2px solid #FFDD2D;
-  }
+  {{ acquiring_nav_css|raw }}
   .tbank-admin-nav .tbank-tab-count {
     display: inline-block;
     margin-left: 4px;
@@ -481,12 +469,8 @@
     </div>
     {% endif %}
 
-    <div class="panel panel-default">
-      <div class="panel-heading">
-        <h3 class="panel-title"><i class="fa fa-credit-card"></i> {{ text_edit|default('Настройки платёжного модуля Т-Банк') }}</h3>
-      </div>
-      <div class="panel-body">
-        <form action="{{ action }}" method="post" enctype="multipart/form-data" id="form-payment-tbank" class="form-horizontal" novalidate="novalidate">
+    {{ acquiring_panel|raw }}
+        <form action="{{ action }}" method="post" enctype="multipart/form-data" id="form-payment-tbank"{% if error_warning or error_environment %} data-section-fixed="1"{% endif %} class="form-horizontal" novalidate="novalidate">
           <input type="hidden" name="apply" id="input-tbank-apply" value="0" />
           <input type="hidden" name="store_id" value="{{ store_id|default(0) }}" />
           {{ acquiring_navigation|raw }}
@@ -494,15 +478,7 @@
           <div class="tab-content" style="padding-top: 22px;">
             <!-- TAB 1: CONNECTION -->
             <div class="tab-pane active" id="tab-connection">
-              <div class="form-group">
-                <label class="col-sm-3 control-label">
-                  Статус модуля
-                  {{ ui.help_tip('module_status', 'Статус платёжного модуля', 'Включает или скрывает способ оплаты через Т-Банк на странице оформления заказа.', 'Удобно временно отключить приём новых оплат на время технических работ, не теряя историю и доступ к возвратам.', 'Совет', 'select[name="payment_tbank_status"]', 'Кликните ? · разбор вариантов') }}
-                </label>
-                <div class="col-sm-9">
-                  {{ acquiring_inputs.status|raw }}
-                </div>
-              </div>
+              {{ acquiring_rows.status|raw }}
 
               <div class="form-group required">
                 <label class="col-sm-3 control-label" for="input-tbank-terminal-key">
@@ -582,15 +558,7 @@
                 </div>
               </div>
 
-              <div class="form-group">
-                <label class="col-sm-3 control-label">
-                  Проверка TLS-сертификата
-                  {{ ui.help_tip('ssl_mode', 'Проверка TLS-сертификатов (Минцифры РФ)', 'Отвечает за доверенную цепочку SSL при подключении к доменам tbank.ru и tinkoff.ru, устраняя ошибку cURL 60.', '', '', '#input-tbank-ssl-mode', 'Кликните ? · варианты и кейсы') }}
-                </label>
-                <div class="col-sm-9">
-                  {{ acquiring_inputs.ssl_mode|raw }}
-                </div>
-              </div>
+              {{ acquiring_rows.ssl_mode|raw }}
 
               <div class="form-group" id="group-tbank-custom-pem" style="{% if payment_tbank_ssl_mode != 'custom_pem' %}display:none;{% endif %}">
                 <label class="col-sm-3 control-label">
@@ -734,15 +702,7 @@
 
             <!-- TAB 2: PAYMENT METHODS -->
             <div class="tab-pane" id="tab-payment">
-              <div class="form-group">
-                <label class="col-sm-3 control-label">
-                  Название на оформлении заказа
-                  {{ ui.help_tip('checkout_title', 'Название метода на оформлении заказа', 'Заголовок, который видит покупатель при выборе способа оплаты в корзине OpenCart.', '', '', '', 'Кликните ? · примеры использования') }}
-                </label>
-                <div class="col-sm-9">
-                  {{ acquiring_inputs.title|raw }}
-                </div>
-              </div>
+              {{ acquiring_rows.title|raw }}
 
               <div class="form-group">
                 <label class="col-sm-3 control-label">
@@ -804,15 +764,7 @@
                 </div>
               </div>
 
-              <div class="form-group">
-                <label class="col-sm-3 control-label" for="input-tbank-form-mode">
-                  Форма оплаты банковской картой
-                  {{ ui.help_tip('payment_form_mode', 'Форма оплаты банковской картой', 'Выбирает, открывается ли платёжная форма Т-Банка на отдельной странице банка или встраивается прямо на ваш сайт.', 'Настройка влияет только на оплату картой: СБП QR всегда открывается встроенным виджетом прямо на сайте.', 'Совет', '#input-tbank-form-mode', 'Кликните ? · разбор вариантов') }}
-                </label>
-                <div class="col-sm-9">
-                  {{ acquiring_inputs.form_mode|raw }}
-                </div>
-              </div>
+              {{ acquiring_rows.form_mode|raw }}
 
               <div class="form-group">
                 <label class="col-sm-3 control-label">
@@ -961,15 +913,7 @@
                 </div>
               </div>
 
-              <div class="form-group">
-                <label class="col-sm-3 control-label">
-                  Язык платёжной формы
-                  {{ ui.help_tip('language', 'Язык платёжной формы Т-Банка', 'Задаёт язык интерфейса защищённой платёжной страницы банка (параметр Language в /v2/Init).', '', '', 'select[name="payment_tbank_language"]', 'Кликните ? · разбор вариантов') }}
-                </label>
-                <div class="col-sm-9">
-                  {{ acquiring_inputs.language|raw }}
-                </div>
-              </div>
+              {{ acquiring_rows.language|raw }}
 
               <div class="form-group">
                 <label class="col-sm-3 control-label">
@@ -1962,32 +1906,7 @@
 
   // Persist active admin tab across Apply / Reload / Transactions actions
   (function initTabPersistenceAndHeaderActions() {
-    var TAB_KEY = 'tbank_admin_active_tab';
-    var $tabs = $('.tbank-admin-nav a[data-toggle="tab"]');
-    $tabs.on('shown.bs.tab', function(e) {
-      var target = String($(e.target).attr('href') || '');
-      if (target && target.charAt(0) === '#') {
-        try { sessionStorage.setItem(TAB_KEY, target); } catch (err) {}
-        if (window.history && window.history.replaceState) {
-          try { window.history.replaceState(null, '', target); } catch (err2) {}
-        }
-      }
-    });
-    var wanted = '';
-    if ($('#tbank-environment-error').length) {
-      wanted = '#tab-connection';
-    } else if (window.location.hash && $(window.location.hash).hasClass('tab-pane')) {
-      wanted = window.location.hash;
-    } else {
-      try {
-        var saved = sessionStorage.getItem(TAB_KEY);
-        if (saved && $(saved).hasClass('tab-pane')) wanted = saved;
-      } catch (err3) {}
-    }
-    if (wanted) {
-      $('.tbank-admin-nav a[href="' + wanted + '"]').tab('show');
-    }
-
+    {{ acquiring_nav_js|raw }}
     var $form = $('#form-payment-tbank');
     $('#input-tbank-closing-status-id, #input-tbank-auto-confirm-status-id').on('invalid', function() {
       var tab = $(this).closest('.tab-pane').attr('id');
@@ -2042,10 +1961,6 @@
       if (applying) {
         e.preventDefault();
         return;
-      }
-      var $active = $('.tbank-admin-nav li.active a[data-toggle="tab"]');
-      if ($active.length) {
-        try { sessionStorage.setItem(TAB_KEY, String($active.attr('href') || '')); } catch (err4) {}
       }
     });
     $('#input-tbank-store-switch').on('change', function() {

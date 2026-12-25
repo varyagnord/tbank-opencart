@@ -6,6 +6,21 @@ final class PaymentModule
 {
     private $profile;
     private $provider;
+    private $limits = [];
+
+    /** A verified connection can narrow existing options, never invent one. */
+    public function restricted(array $choices)
+    {
+        $copy = clone $this;
+        foreach ($choices as $key=>$values) {
+            if (!is_array($values)) throw new \LogicException('Invalid option scope');
+            foreach ($values as $value) {
+                if (!is_string($value) && !is_int($value)) throw new \LogicException('Invalid option value');
+            }
+            $copy->limits[$key] = isset($this->limits[$key]) ? array_intersect($this->limits[$key],$values) : $values;
+        }
+        return $copy;
+    }
 
     public function __construct(Provider $provider, array $profile)
     {
@@ -83,6 +98,9 @@ final class PaymentModule
             }
             if ($field['type']==='select' && !array_key_exists($field['default'], $fields[$key]['choices'])) {
                 throw new \LogicException('Unavailable default option for '.$key);
+            }
+            if ($field['type']==='select' && isset($this->limits[$key])) {
+                $fields[$key]['choices'] = array_intersect_key($fields[$key]['choices'],array_flip($this->limits[$key]));
             }
         }
         return $fields;
@@ -183,6 +201,8 @@ final class PaymentModule
     /** Resolve only explicit bindings. Do not construct PHP method names from the HTTP request. */
     public function allows($action)
     {
+        $section = $this->profile['command_sections'][$action] ?? null;
+        if ($section!==null && !isset($this->sections()[$section])) return false;
         $required = $this->profile['commands'][$action] ?? null;
         if ($required === null || !$this->supported(['requires'=>$required])) return false;
         // A shared command (e.g. Cancel) needs at least one backing port.
@@ -194,6 +214,19 @@ final class PaymentModule
             if ($this->provider->supports($port)) return true;
         }
         return !$mapped;
+    }
+
+    /** The form and the POST handler share the same deny-by-default permission map. */
+    public function adminCommands(array $context)
+    {
+        $allowed = [];
+        foreach (($this->profile['admin_requires'] ?? []) as $command=>$requirements) {
+            $allowed[$command] = $this->allows($command);
+            foreach ($requirements as $key) {
+                if (($context[$key] ?? false)!==true) $allowed[$command] = false;
+            }
+        }
+        return $allowed;
     }
 
     public function dispatch($action, array $handlers)

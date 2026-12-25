@@ -33,6 +33,29 @@ if (is_file($third.'Module.php')) {
         !$acq->provider->services()->supports('settlements') ||
         $acq->provider->decision('capture','held',true)!=='full_only') exit(7);
     if ($acq->provider->port('verify')->verify(['raw'=>'invalid'])) exit(8);
+    $main = OpenCarter\Tbank\Provider\Bank::module();
+    $scope = $acq->module->sections();
+    if (array_keys($scope)!==array_keys($main->sections())) exit(9);
+    $left = OpenCarter\Tbank\Core\Controls::navigation($main,'example',array(),$scope,'connection');
+    $right = OpenCarter\Tochka\Core\Controls::navigation($acq->module,'example',array(),$scope,'connection');
+    if ($left!==$right || substr_count($left,'role="tab"')!==7) exit(10);
+    foreach (array('navigation.js','navigation.css') as $asset) {
+        if (file_get_contents($bank.'Presentation/'.$asset)!==file_get_contents($third.'Presentation/'.$asset)) exit(11);
+    }
+    $profile = $acq->profile;
+    $profile['sections']['transactions'] = array('release');
+    $profile['sections']['fiscal'] = array('service.fiscalSubmit');
+    $limited = new OpenCarter\Tochka\Core\PaymentModule($acq->provider,$profile);
+    $visible = $limited->sections();
+    $fields = $limited->fields();
+    if (isset($visible['transactions']) || isset($visible['fiscal']) || isset($fields['fiscal'])) exit(12);
+    if ($limited->allows('close') || $limited->allows('release') || $limited->allows('sync')) exit(13);
+    if (array_filter($acq->module->adminCommands(array()))) exit(14);
+    $role = array('edit'=>true,'orders'=>true,'connected'=>true);
+    $allowed = $acq->module->adminCommands($role);
+    if (!$allowed['registry'] || $allowed['refund'] || $allowed['sync']) exit(15);
+    $allowed = $acq->module->adminCommands($role+array('modifyOrder'=>true,'refund'=>true));
+    if (!$allowed['refund'] || !$allowed['sync'] || $allowed['capture']) exit(16);
 }
 if ((new OpenCarter\Acqdemo\Core\Module($config))->method(10)) exit(2);
 $config->enabled = true;

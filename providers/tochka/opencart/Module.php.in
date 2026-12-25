@@ -8,6 +8,7 @@ require_once __DIR__.'/Presentation/Controls.php';
 require_once __DIR__.'/Presentation/OrderView.php';
 require_once __DIR__.'/Presentation/Panel.php';
 require_once __DIR__.'/Presentation/PaymentCard.php';
+require_once __DIR__.'/Presentation/Workspace.php';
 
 require_once __DIR__.'/Application/SubscriptionLedger.php';
 require_once __DIR__.'/Core/Allocation.php';
@@ -37,13 +38,21 @@ final class Module
         $this->values = Storefront::settings($this->module, $config, $this->prefix);
     }
 
+    public function checkOptions(array $options)
+    {
+        $fields = $this->module->restricted($options)->fields();
+        foreach (['channel','fiscal'] as $key) {
+            if (!isset($fields[$key]['choices'][$this->value($key)])) throw new \DomainException('Проверьте способ оплаты и кассу точки');
+        }
+    }
+
     public static function action($name)
     {
         $separator = version_compare(VERSION, '4', '<') ? '/' : (version_compare(VERSION, '4.0.2.0', '<') ? '|' : '.');
         return self::ROUTE.$separator.$name;
     }
 
-    public function available($amount)
+    public function available($amount,$verifyLive=false)
     {
         if (!$this->value('status') || !$this->value('checked') || !$this->value('paid') || !getenv('TOCHKA_TOKEN')
             || ($this->value('fiscal')!=='bank' && !$this->provider->services()->supports('fiscalSubmit'))
@@ -51,7 +60,11 @@ final class Module
         // An obsolete scenario or malformed option must never surface as a checkout exception.
         try {
             $this->module->normalize($this->values, $this->prefix);
-        } catch (\InvalidArgumentException $invalid) {
+            $scope = json_decode((string)$this->config->get($this->prefix.'verified_options'),true);
+            if (!$verifyLive && isset($scope['owner'],$scope['options']) && $scope['owner']===$this->identity()) {
+                $this->checkOptions($scope['options']);
+            }
+        } catch (\LogicException $invalid) {
             return false;
         }
         $channels = Storefront::channels($this->module, $this->prefix, function ($key,$fallback) {

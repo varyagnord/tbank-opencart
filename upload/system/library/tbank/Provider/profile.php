@@ -10,7 +10,7 @@ return [
             'O'=>'Одностадийная (O) — мгновенное списание',
             'T'=>'Двухстадийная (T) — холдирование с подтверждением из админки',
         ]],
-        'form_mode'=>['label'=>'Платёжная форма','type'=>'select','default'=>'redirect','id'=>'input-tbank-form-mode','choices'=>[
+        'form_mode'=>['help_id'=>'payment_form_mode','label'=>'Форма оплаты банковской картой','type'=>'select','default'=>'redirect','id'=>'input-tbank-form-mode','choices'=>[
             'redirect'=>'Переход на защищённую страницу Т-Банка (редирект · по умолчанию)',
             'iframe'=>'Встроенная платёжная форма на сайте (iFrame · без редиректа, PCI DSS)',
         ]],
@@ -18,7 +18,7 @@ return [
             'manual'=>'Только вручную (по кнопке «Списать» в карточке заказа)',
             'auto_on_status'=>'Автоматически при смене статуса заказа (и вручную)',
         ]],
-        'language'=>['label'=>'Язык платёжной формы','type'=>'select','default'=>'ru','choices'=>[
+        'language'=>['help_id'=>'language','label'=>'Язык платёжной формы','type'=>'select','default'=>'ru','choices'=>[
             'ru'=>'Русский (ru)',
             'en'=>'English (en)',
         ]],
@@ -36,12 +36,13 @@ return [
             '1'=>'Да, формировать и передавать чеки в облачную кассу',
             '0'=>'Нет, фискализация отключена',
         ]],
-        'ssl_mode'=>['label'=>'Сертификаты','type'=>'select','default'=>'mincifry_bundle','id'=>'input-tbank-ssl-mode','choices'=>[
+        'ssl_mode'=>['help_id'=>'ssl_mode','label'=>'Проверка TLS-сертификата','type'=>'select','default'=>'mincifry_bundle','id'=>'input-tbank-ssl-mode','choices'=>[
             'mincifry_bundle'=>'Минцифры РФ (автообновляемая связка · рекомендуется)',
             'system'=>'Системное хранилище CA хостинга',
             'custom_pem'=>'Собственный путь к .pem/.crt файлу',
         ]],
-        'status'=>['default'=>1],
+        'status'=>['default'=>1,'help_id'=>'module_status'],
+        'title'=>['help_id'=>'checkout_title'],
         'repeat_pay'=>['type'=>'checkbox','default'=>1,'label'=>'Кнопка оплаты неоплаченного заказа в личном кабинете покупателя'],
     ],
     'channels'=>[
