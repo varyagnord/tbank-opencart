@@ -1,0 +1,75 @@
+            <!-- TAB 7: SETUP GUIDE & T-BANK ONBOARDING -->
+            {% set tbank_partner_href = 'https://www.tbank-online.com/kassa/?utm_source=partners_sme&utm_medium=prt.utl&utm_campaign=business.int_acquiring.7-3KQ6ZJ4IA&partnerId=7-3KQ6ZJ4IA&agentId=5-8WRE96RR&agentSsoId=8ad9bff6-4286-4809-bd9e-529eb1c48401' %}
+            <div class="tab-pane" id="tab-guide">
+              <div class="tbank-guide-hero">
+                <div>
+                  <h3>Подключение интернет-эквайринга Т-Банк (Т-Касса)</h3>
+                  <p>Если у вашего магазина ещё нет активного терминала Т-Банк, оставьте заявку по партнёрской ссылке — менеджер Т-Бизнес поможет с подключением карт, СБП, T-Pay и онлайн-кассы 54-ФЗ.</p>
+                </div>
+                <div>
+                  <a href="{{ tbank_partner_href|e('html') }}" target="_blank" rel="noopener noreferrer" class="tbank-btn-yellow">
+                    <i class="fa fa-external-link"></i> Подключить эквайринг Т-Банк
+                  </a>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="col-md-6">
+                  <div class="tbank-guide-step">
+                    <h4>1. Куда подать заявку и кому написать</h4>
+                    <ul style="padding-left:18px;margin-bottom:0;">
+                      <li><strong>Заявка на подключение:</strong> перейдите по кнопке выше (<a href="{{ tbank_partner_href|e('html') }}" target="_blank" rel="noopener noreferrer">страница подключения Т-Кассы</a>) и заполните ИНН компании/ИП и контактный телефон.</li>
+                      <li><strong>Личный кабинет Т-Бизнес:</strong> <a href="https://business.tbank.ru/" target="_blank" rel="noopener noreferrer">business.tbank.ru</a> → раздел «Интернет-эквайринг» → встроенный чат с персональным менеджером (самый быстрый способ решения вопросов).</li>
+                      <li><strong>Горячая линия Т-Бизнес:</strong> <code>8 800 755-11-10</code> (бесплатно по РФ, круглосуточно).</li>
+                      <li><strong>Техническая поддержка эквайринга:</strong> <code>acquiring@tbank.ru</code> (укажите ваш ИНН и <code>TerminalKey</code> в письме).</li>
+                    </ul>
+                  </div>
+
+                  <div class="tbank-guide-step">
+                    <h4>2. Требования к сайту перед проверкой банком</h4>
+                    <ul style="padding-left:18px;margin-bottom:0;">
+                      <li>Сайт работает по <strong>HTTPS</strong> и открывается без ошибок сертификата.</li>
+                      <li>На странице «Контакты» или в подвале указаны полные реквизиты (наименование ООО/ИП, ИНН, ОГРН/ОГРНИП, телефон, email).</li>
+                      <li>Опубликованы публичная оферта / пользовательское соглашение, политика конфиденциальности, условия доставки и возврата товара/денег.</li>
+                      <li>В каталоге есть реальные товары с ценами в рублях и описанием.</li>
+                    </ul>
+                  </div>
+
+                  <div class="tbank-guide-step">
+                    <h4>3. Где получить TerminalKey и Пароль терминала</h4>
+                    <ol style="padding-left:18px;margin-bottom:0;">
+                      <li>Войдите в ЛК <a href="https://business.tbank.ru/" target="_blank" rel="noopener noreferrer">Т-Бизнес</a> → <strong>Интернет-эквайринг → Магазины</strong>.</li>
+                      <li>Выберите ваш магазин и перейдите на вкладку <strong>Терминалы</strong>.</li>
+                      <li>Для проверки введите на вкладке «Подключение» ключ с суффиксом <code>DEMO</code> и пароль этого терминала. Сохраните настройки и проведите тестовую оплату.</li>
+                      <li>Для приёма денег замените ключ и пароль на реквизиты рабочего терминала и сохраните настройки.</li>
+                    </ol>
+                  </div>
+                </div>
+
+                <div class="col-md-6">
+                  <div class="tbank-guide-step">
+                    <h4>4. Настройка уведомлений (Webhook) в ЛК Т-Банка</h4>
+                    <ol style="padding-left:18px;margin-bottom:0;">
+                      <li>Откройте настройки терминала в ЛК Т-Бизнес → <strong>Настройки → Уведомления</strong>.</li>
+                      <li>Выберите тип <strong>По протоколу HTTP</strong> и вставьте ваш Webhook URL:<br><code class="tbank-mono" style="word-break:break-all;">{{ webhook_url }}</code></li>
+                      <li>Для страниц возврата укажите:<br>
+                        Успех: <code class="tbank-mono" style="word-break:break-all;">{{ success_url }}</code><br>
+                        Ошибка: <code class="tbank-mono" style="word-break:break-all;">{{ fail_url }}</code>
+                      </li>
+                      <li>Сохраните настройки в ЛК Т-Бизнес — теперь статусы заказов будут обновляться мгновенно в реальном времени.</li>
+                    </ol>
+                  </div>
+
+                  <div class="tbank-guide-step">
+                    <h4>5. Сертификаты НУЦ Минцифры РФ (полностью автоматически)</h4>
+                    <p style="margin-bottom:8px;">Модуль сам скачивает и тихо обновляет сертификаты Минцифры РФ в фоне (включая автоматическое продление за 30 дней до окончания без Cron и без входа в админку).</p>
+                    <p style="margin-bottom:0;">Если хостинг блокирует доступ к <code>gu-st.ru</code>, на вкладке «Подключение» автоматически появится уведомление и поле для ручной загрузки файла, а подробная причина запишется в «Журнал отладки».</p>
+                  </div>
+
+                  <div class="tbank-guide-step">
+                    <h4>6. Подключение онлайн-кассы 54-ФЗ</h4>
+                    <p style="margin-bottom:0;">В ЛК Т-Бизнес откройте раздел <strong>Онлайн-касса</strong> и привяжите вашу облачную ККТ (АТОЛ Онлайн, CloudKassir, Orange Data, Бизнес.Ру и др.). Затем на вкладке <strong>54-ФЗ и Чеки</strong> выберите вашу версию ФФД (обычно <code>1.2</code>), систему налогообложения и ставки НДС.</p>
+                  </div>
+                </div>
+              </div>
+            </div>

@@ -3,7 +3,12 @@
 if (PHP_SAPI !== 'cli') exit(1);
 require getenv('TWIG_AUTOLOAD');
 $upload = dirname(__DIR__, 2) . '/upload/';
-$engine = new Twig\Environment(new Twig\Loader\FilesystemLoader($upload . 'admin/view/template/extension/payment'), ['autoescape' => false]);
+require dirname(__DIR__,2).'/scripts/compose-admin.php';
+$views = [];
+foreach (['tbank.twig','tbank_order_tab.twig'] as $name) {
+    $views[$name] = composeAdminTemplate(file_get_contents($upload.'admin/view/template/extension/payment/'.$name),'tbank','Tbank');
+}
+$engine = new Twig\Environment(new Twig\Loader\ArrayLoader($views), ['autoescape' => false]);
 $order = $argv[1] === 'order';
 echo '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/bootstrap.css"><script src="/jquery.js"></script><script src="/bootstrap.js"></script>';
 $settings = [];

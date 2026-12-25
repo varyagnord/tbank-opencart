@@ -1,0 +1,398 @@
+            <!-- TAB 4: 54-FZ FISCALIZATION -->
+            <div class="tab-pane" id="tab-fiscal">
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Передавать чеки 54-ФЗ
+                  {{ ui.help_tip('fiscal_enabled', 'Передавать чеки 54-ФЗ (объект Receipt)', 'Включает автоматическую отправку состава заказа в облачную кассу при оплате, списании холда, возврате и закрытии аванса.', 'Подключите облачную кассу (АТОЛ Онлайн, CloudKassir, Orange Data, Бизнес.Ру и др.) в ЛК Т-Бизнес → Онлайн-касса.', 'Что делать', '#input-tbank-fiscal-enabled', 'Кликните ? · разбор вариантов') }}
+                </label>
+                <div class="col-sm-9">
+                  {{ acquiring_inputs.fiscal_enabled|raw }}
+                  <div id="tbank-fiscal-disabled-note" class="alert alert-info" style="{% if payment_tbank_fiscal_enabled %}display:none;{% endif %}margin:10px 0 0; padding:9px 12px; font-size:12.5px;">
+                    <i class="fa fa-info-circle"></i>
+                    Фискализация 54-ФЗ отключена — оплата проводится без отправки объекта <code>Receipt</code>. Параметры ниже показаны для ознакомления и станут доступны сразу после включения передачи чеков.
+                  </div>
+                </div>
+              </div>
+
+              {% set is_prepay_method = payment_tbank_payment_method in ['full_prepayment', 'prepayment', 'advance'] %}
+              {% set prepay_vat_options = acquiring_vat.prepay %}
+              {% set direct_vat_options = acquiring_vat.direct %}
+              {% set active_vat_options = is_prepay_method ? prepay_vat_options : direct_vat_options %}
+              {% set payment_method_options = [
+                {'code': 'full_prepayment', 'label': 'Предоплата 100%'},
+                {'code': 'prepayment',      'label': 'Частичная предоплата'},
+                {'code': 'advance',         'label': 'Аванс'},
+                {'code': 'full_payment',    'label': 'Полный расчёт при передаче'},
+                {'code': 'partial_payment', 'label': 'Частичный расчёт и кредит'},
+                {'code': 'credit',          'label': 'Передача в кредит'},
+                {'code': 'credit_payment',  'label': 'Оплата кредита'}
+              ] %}
+              {% set payment_object_options = [
+                {'code': 'commodity', 'label': 'Товар'},
+                {'code': 'service',   'label': 'Услуга'},
+                {'code': 'job',       'label': 'Работа'},
+                {'code': 'excise',    'label': 'Подакцизный товар'},
+                {'code': 'payment',   'label': 'Платёж'},
+                {'code': 'composite', 'label': 'Составной предмет расчёта'},
+                {'code': 'another',   'label': 'Иной предмет расчёта'}
+              ] %}
+
+              <div id="tbank-fiscal-fields" class="{% if not payment_tbank_fiscal_enabled %}tbank-disabled-block{% endif %}" title="{% if not payment_tbank_fiscal_enabled %}Фискализация отключена — включите передачу чеков 54-ФЗ выше, чтобы изменять эти параметры{% endif %}">
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Версия ФФД
+                    {{ ui.help_tip('ffd_version', 'Версия ФФД (Формат фискальных документов)', 'Должна совпадать с версией ФФД, на которую зарегистрирован ваш фискальный накопитель (ФН) в ФНС.', 'Карточка регистрации ККТ в ЛК ОФД или в настройках вашей облачной кассы.', 'Где проверить', '#input-tbank-ffd-version', 'Кликните ? · разбор вариантов') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <select name="payment_tbank_ffd_version" id="input-tbank-ffd-version" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      <option value="1.2" {% if payment_tbank_ffd_version == '1.2' %}selected{% endif %}>ФФД 1.2 (рекомендуется)</option>
+                      <option value="1.05" {% if payment_tbank_ffd_version == '1.05' %}selected{% endif %}>ФФД 1.05</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Система налогообложения
+                    {{ ui.help_tip('taxation', 'Система налогообложения (СНО)', 'Система налогообложения вашей организации или ИП. При несовпадении с настройками ККТ касса отклонит чек.', 'Свидетельство о регистрации ККТ или настройки облачной кассы.', 'Где проверить', 'select[name="payment_tbank_taxation"]', 'Кликните ? · разбор вариантов') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <select name="payment_tbank_taxation" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      <option value="osn" {% if payment_tbank_taxation == 'osn' %}selected{% endif %}>ОСН — общая система налогообложения</option>
+                      <option value="usn_income" {% if payment_tbank_taxation == 'usn_income' %}selected{% endif %}>УСН «Доходы»</option>
+                      <option value="usn_income_outcome" {% if payment_tbank_taxation == 'usn_income_outcome' %}selected{% endif %}>УСН «Доходы минус расходы»</option>
+                      <option value="esn" {% if payment_tbank_taxation == 'esn' %}selected{% endif %}>ЕСХН — единый сельскохозяйственный налог</option>
+                      <option value="patent" {% if payment_tbank_taxation == 'patent' %}selected{% endif %}>Патентная система налогообложения (ПСН)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Способ и предмет расчёта
+                    {{ ui.help_tip('payment_method_and_object', 'Способ и предмет расчёта в чеке 54-ФЗ', 'Задаёт, пробивается ли чек как предоплата до доставки или как окончательный расчёт в момент передачи, а также тип продаваемых позиций.', 'От выбранного способа расчёта автоматически зависит список доступных ставок НДС (расчётные или прямые) и доступность закрывающего чека.', 'Важно', '#input-tbank-payment-method', 'Кликните ? · варианты и кейсы') }}
+                  </label>
+                  <div class="col-sm-4">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Способ расчёта</div>
+                    <select name="payment_tbank_payment_method" id="input-tbank-payment-method" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      {% for pm in payment_method_options %}
+                      <option value="{{ pm.code }}" {% if payment_tbank_payment_method == pm.code %}selected{% endif %}>{{ pm.label }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="col-sm-5">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Предмет расчёта</div>
+                    <select name="payment_tbank_payment_object" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      {% for po in payment_object_options %}
+                      <option value="{{ po.code }}" {% if payment_tbank_payment_object == po.code %}selected{% endif %}>{{ po.label }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Ставка НДС по умолчанию
+                    {{ ui.help_tip('default_vat_admin', 'Ставки НДС по умолчанию (товары и доставка)', 'Для предоплаты используйте расчётные ставки (например, 5/105 и 22/122), для полного расчёта — прямые (5% и 22%). С 2026 года сохранённые ставки 20% и 20/120 при новом расчёте переходят в 22% и 22/122.', 'Для доставки можно выбрать отдельную ставку, например 22% при ставке 10% на товары.', 'Важно', '', 'Кликните ? · примеры использования') }}
+                  </label>
+                  <div class="col-sm-4">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Для товаров</div>
+                    <select name="payment_tbank_default_vat" id="input-tbank-default-vat" data-current="{{ payment_tbank_default_vat }}" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      {% for vat in active_vat_options %}
+                      <option value="{{ vat.code }}" {% if payment_tbank_default_vat == vat.code %}selected{% endif %}>{{ vat.label }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="col-sm-5">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Для доставки</div>
+                    <select name="payment_tbank_shipping_vat" id="input-tbank-shipping-vat" data-current="{{ payment_tbank_shipping_vat }}" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      {% for vat in active_vat_options %}
+                      <option value="{{ vat.code }}" {% if payment_tbank_shipping_vat == vat.code %}selected{% endif %}>{{ vat.label }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="col-sm-9 col-sm-offset-3">
+                    <div id="tbank-vat-closing-hint" class="tbank-vat-hint"></div>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Применение НДС к товарам
+                    {{ ui.help_tip('vat_mode', 'Применение НДС к товарам', 'Выбирает, применяется ли одна ставка ко всему каталогу или у разных товаров в одном заказе могут быть разные ставки НДС.', 'В ocStore/OpenCart цены на витрине обычно уже включают НДС, поэтому в самом налоговом классе OpenCart ставьте 0%.', 'Совет', '#input-tbank-vat-mode', 'Кликните ? · варианты и кейсы') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <select name="payment_tbank_vat_mode" id="input-tbank-vat-mode" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      <option value="single" {% if payment_tbank_vat_mode != 'by_tax_class' %}selected{% endif %}>Единая ставка для товаров</option>
+                      <option value="by_tax_class" {% if payment_tbank_vat_mode == 'by_tax_class' %}selected{% endif %}>По налоговому классу товара</option>
+                    </select>
+
+                    <div id="tbank-tax-class-map-wrap" class="tbank-tax-map-box" style="{% if payment_tbank_vat_mode != 'by_tax_class' %}display:none;{% endif %}">
+                      {% if tax_classes %}
+                      <div style="font-size:12px; color:#475569; margin-bottom:10px;">
+                        Сопоставьте налоговые классы OpenCart с базовой ставкой НДС Т-Банка. Для чеков предоплаты модуль автоматически применит расчётную пару (например, <code>22% → 22/122</code>), а для полного/закрывающего чека — прямую. Если у товара класс не выбран, используется ставка по умолчанию.
+                      </div>
+                      <table class="table table-bordered table-condensed" style="margin-bottom:8px; background:#fff;">
+                        <thead>
+                          <tr>
+                            <th style="width:48%;">Налоговый класс OpenCart</th>
+                            <th>Ставка НДС в чеке Т-Банка</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {% for tc in tax_classes %}
+                          {% set mapped_vat = payment_tbank_tax_class_map[tc.tax_class_id] is defined ? payment_tbank_tax_class_map[tc.tax_class_id] : '' %}
+                          <tr>
+                            <td style="vertical-align:middle;"><strong>{{ tc.title }}</strong></td>
+                            <td>
+                              <select name="payment_tbank_tax_class_map[{{ tc.tax_class_id }}]" class="form-control input-sm" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                                <option value="">— Использовать ставку по умолчанию —</option>
+                                {% for dv in direct_vat_options %}
+                                <option value="{{ dv.code }}" {% if mapped_vat == dv.code %}selected{% endif %}>{{ dv.label }}</option>
+                                {% endfor %}
+                              </select>
+                            </td>
+                          </tr>
+                          {% endfor %}
+                        </tbody>
+                      </table>
+                      <div style="font-size:11.5px; color:#64748b;">
+                        Совет: в ocStore / LiveStore создавайте налоговые классы со ставкой <code>0%</code>, чтобы OpenCart не прибавлял НДС поверх витринной цены.
+                        {% if url_tax_classes %}<a href="{{ url_tax_classes }}">Настроить налоговые классы OpenCart →</a>{% endif %}
+                      </div>
+                      {% else %}
+                      <div style="font-size:12.5px; color:#475569;">
+                        В OpenCart пока не создано ни одного налогового класса (в ocStore / LiveStore по умолчанию они пустые, так как цены уже включают НДС). Чтобы задавать разный НДС разным товарам, создайте классы-метки (со ставкой <code>0%</code>) в
+                        {% if url_tax_classes %}<a href="{{ url_tax_classes }}"><strong>Система → Локализация → Налоги → Налоговые классы</strong></a>{% else %}<strong>Система → Локализация → Налоги → Налоговые классы</strong>{% endif %}
+                        и назначьте их нужным товарам.
+                      </div>
+                      {% endif %}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label" for="input-tbank-item-name-mode">
+                    Название позиций в чеке
+                    {{ ui.help_tip('receipt_item_name_mode', 'Название позиций в чеке (лимит 128 символов)', 'Определяет, добавлять ли к названию товара его опции (размер, цвет) и модель/артикул в фискальном чеке.', 'Если строка превышает 128 символов, модуль аккуратно сократит базовое название, сохранив опции. Опции типа «Файл» автоматически исключаются.', 'Важно', '#input-tbank-item-name-mode', 'Кликните ? · разбор вариантов') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <select id="input-tbank-item-name-mode" name="payment_tbank_receipt_item_name_mode" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      <option value="name_options" {% if payment_tbank_receipt_item_name_mode == 'name_options' or not payment_tbank_receipt_item_name_mode %}selected{% endif %}>Название и опции</option>
+                      <option value="name_model_options" {% if payment_tbank_receipt_item_name_mode == 'name_model_options' %}selected{% endif %}>Название, модель и опции</option>
+                      <option value="name_model" {% if payment_tbank_receipt_item_name_mode == 'name_model' %}selected{% endif %}>Название и модель</option>
+                      <option value="name" {% if payment_tbank_receipt_item_name_mode == 'name' %}selected{% endif %}>Только название</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Единица и контакты
+                    {{ ui.help_tip('unit_and_emails', 'Единица измерения и e-mail реквизиты чека', 'Для чека нужен email или телефон покупателя. Email компании указывают отдельно.', '', '', '', 'Кликните ? · разбор вариантов') }}
+                  </label>
+                  <div class="col-sm-2">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Ед. изм. (ФФД 1.2)</div>
+                    <input type="text" name="payment_tbank_measurement_unit" value="{{ payment_tbank_measurement_unit }}" class="form-control" placeholder="шт" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                  </div>
+                  <div class="col-sm-4">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Email компании</div>
+                    <input id="input-tbank-email-company" type="email" name="payment_tbank_email_company" value="{{ payment_tbank_email_company }}" class="form-control" placeholder="Email магазина" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                    {% if error_email_company %}<div class="text-danger" style="margin-top:4px; font-size:12px;">{{ error_email_company }}</div>{% endif %}
+                  </div>
+                  <div class="col-sm-3">
+                    <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Получатель чека</div>
+                    <div>Email или телефон покупателя из заказа</div>
+                  </div>
+                </div>
+
+                <div class="form-group" id="group-tbank-marking">
+                  <label class="col-sm-3 control-label">
+                    Маркировка «Честный Знак»
+                    {{ ui.help_tip('marking_enabled', 'Маркировка «Честный Знак» (ФФД 1.2)', 'Добавляет в окно закрывающего чека (в карточке заказа) поле для 2D-сканера кодов DataMatrix (MarkCode / MarkQuantity).', 'Работает только с ФФД 1.2 и способом расчёта «Предоплата / Аванс». Если маркировку выводит из оборота 1С, оставьте опцию выключенной.', 'Важно', '', 'Кликните ? · примеры использования') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <div class="checkbox" style="margin-bottom:2px;">
+                      <label>
+                        <input type="checkbox" id="input-tbank-marking-enabled" name="payment_tbank_marking_enabled" value="1" {% if payment_tbank_marking_enabled %}checked{% endif %} />
+                        Включить ввод кодов DataMatrix (<code>MarkCode</code> / <code>MarkQuantity</code>) в окне закрывающего чека
+                      </label>
+                    </div>
+                    <div id="tb-mark-config" style="display:none; margin-top:12px">
+                      <div id="tb-mark-readiness" class="alert alert-warning" role="status" {% if not mark_issues %}style="display:none"{% endif %}>
+                        <strong>Для запуска маркировки проверьте настройки</strong> <span data-mark-help="mark_readiness"></span>
+                        <ul>{% for issue in mark_issues %}<li>{{ issue|e('html') }}</li>{% endfor %}</ul>
+                      </div>
+                      <label for="tb-mark-mode">Когда проверять DataMatrix</label> <span data-mark-help="mark_mode" data-control="#tb-mark-mode"></span>
+                      <input type="hidden" name="mark_config[registration_binding]" value="{{ mark_registration_binding|e('html') }}">
+                      <select id="tb-mark-mode" name="mark_config[mode]" class="form-control" aria-describedby="tb-mark-mode-hint">
+                        <option value="scan">Проверять при сканировании в OpenCart</option>
+                        <option value="registration" {% if mark_cfg.mode == 'registration' %}selected{% endif %} {% if not mark_registration_name %}disabled{% endif %}>Проверяет касса при регистрации чека</option>
+                      </select>
+                      <p id="tb-mark-mode-hint" class="help-block"><span>{% if mark_registration_name %}Проверка при регистрации подтверждена для {{ mark_registration_name|e('html') }} на этом терминале.{% else %}Для этой витрины и терминала проверка при регистрации пока не подтверждена.{% endif %}</span>
+                        <a href="mailto:varyagnord@yandex.ru?subject=Проверка%20маркировки%20через%20Т-Банк" {% if mark_registration_name %}style="display:none"{% endif %}>Запросить проверку подключения</a>
+                      </p>
+                      <div id="tb-mark-scan-settings">
+                      <label for="tb-mark-provider">Касса для проверки марок</label> <span data-mark-help="mark_provider" data-control="#tb-mark-provider"></span>
+                      <select id="tb-mark-provider" name="mark_config[provider]" class="form-control">
+                        <option value="">Выберите кассу</option>
+                        {% for p in mark_providers %}<option value="{{ p.id }}" data-supported="{% if p.supported %}1{% else %}0{% endif %}" {% if mark_cfg.provider == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+                      </select>
+                      <p id="tb-mark-empty" class="help-block">Выберите кассу, чтобы проверить отсканированные марки перед отправкой чека.</p>
+                      <div id="tb-mark-contact" class="alert alert-info" style="margin:8px 0">
+                        Для вашей кассы требуется проверка интеграции. Напишите разработчику и укажите название кассы и версию OpenCart.
+                        <a href="mailto:varyagnord@yandex.ru">varyagnord@yandex.ru</a> · <a href="https://t.me/shadow_toiler" target="_blank" rel="noopener noreferrer">@shadow_toiler</a>
+                      </div>
+                      <p id="tb-mark-ferma-hint" class="help-block">Для проверки кодов подключите в OFD Ferma тариф «Ferma ПИоТ Ultra».</p>
+                      <p id="tb-mark-komtet-hint" class="help-block">Возьмите ID и секретный ключ магазина в личном кабинете КОМТЕТ. К магазину должна быть подключена касса с ТС ПИоТ.</p>
+                      <p id="tb-mark-business-hint" class="help-block">Возьмите доступы API v5 и идентификатор интеграции в Бизнес.Ру. Если у вас несколько касс, укажите ID кассы с ТС ПИоТ. При неполном ответе проверка остановится. <a href="mailto:varyagnord@yandex.ru">Помощь с подключением</a>.</p>
+                      <div id="tb-mark-credentials" class="row" style="margin-top:8px">
+                        <div class="col-sm-4"><label for="tb-mark-login"></label> <span data-mark-help="mark_login" data-control="#tb-mark-provider"></span><input id="tb-mark-login" class="form-control" name="mark_config[login]" value="{{ mark_cfg.login|e('html') }}" autocomplete="off"></div>
+                        <div class="col-sm-4"><label for="tb-mark-pw"></label> <span data-mark-help="mark_password" data-control="#tb-mark-provider"></span><input id="tb-mark-pw" class="form-control" type="password" name="mark_config[password]" autocomplete="new-password" placeholder="{% if mark_has_password %}Сохранён{% endif %}"></div>
+                        <div class="col-sm-4" id="tb-mark-inn"><label for="tb-mark-inn-input">ИНН владельца кассы</label> <span data-mark-help="mark_inn"></span><input class="form-control" id="tb-mark-inn-input" name="mark_config[inn]" value="{{ mark_cfg.inn|e('html') }}" inputmode="numeric"></div>
+                        <div class="col-sm-4" id="tb-mark-integration"><label for="tb-mark-integration-input">Идентификатор интеграции</label> <span data-mark-help="mark_integration"></span><input class="form-control" id="tb-mark-integration-input" name="mark_config[integration]" value="{{ mark_cfg.integration|e('html') }}" autocomplete="off"></div>
+                        <div class="col-sm-4" id="tb-mark-group"><label for="tb-mark-group-input">Код группы касс</label> <span data-mark-help="mark_group" data-control="#tb-mark-provider"></span><input class="form-control" id="tb-mark-group-input" name="mark_config[group]" value="{{ mark_cfg.group|e('html') }}"></div>
+                      </div>
+                      </div>
+                      <details class="tbank-mark-rules" style="margin-top:12px">
+                        <summary><strong>Каким товарам нужен DataMatrix</strong> <span data-mark-help="mark_rules"></span></summary>
+                        <label for="tb-mark-attr">Источник признака</label> <span data-mark-help="mark_source" data-control="#tb-mark-attr"></span>
+                        <select id="tb-mark-attr" class="form-control" name="mark_config[attribute]">
+                          <option value="0">Задать в модуле по категориям и товарам</option>
+                          {% for col in mark_columns %}<option value="{{ col }}" {% if col == mark_cfg.column %}selected{% endif %}>Поле товара · {{ col }}</option>{% endfor %}
+                          {% for a in mark_attributes %}<option value="{{ a.attribute_id }}" {% if a.attribute_id == mark_cfg.attribute %}selected{% endif %}>Атрибут · {{ a.name|e('html') }} (#{{ a.attribute_id }})</option>{% endfor %}
+                        </select>
+                        <div class="row" id="tb-mark-values">
+                          <div class="col-sm-4"><label for="tb-mark-yes">Код обязателен при значении</label> <span data-mark-help="mark_yes"></span><input id="tb-mark-yes" class="form-control" name="mark_config[yes]" value="{{ mark_cfg.yes|e('html') }}"></div>
+                          <div class="col-sm-4"><label for="tb-mark-no">Код не нужен при значении</label> <span data-mark-help="mark_no"></span><input id="tb-mark-no" class="form-control" name="mark_config[no]" value="{{ mark_cfg.no|e('html') }}"></div>
+                          <div class="col-sm-4"><label for="tb-mark-lang">Язык значения в каталоге</label> <span data-mark-help="mark_language"></span><select class="form-control" id="tb-mark-lang" name="mark_config[language]">{% for l in mark_languages %}<option value="{{ l.language_id }}" {% if l.language_id == mark_cfg.language %}selected{% endif %}>{{ l.name|e('html') }}</option>{% endfor %}</select></div>
+                        </div>
+                        <div style="margin-top:10px"><strong>Маркируемые категории</strong> <span data-mark-help="mark_categories"></span> <span class="help-block">Правило охватывает подкатегории и новые товары. Заполненный атрибут имеет приоритет.</span></div>
+                        <label for="tb-mark-category-filter">Поиск категории</label> <span data-mark-help="mark_category_search"></span>
+                        <input type="search" id="tb-mark-category-filter" class="form-control" aria-label="Поиск категории" placeholder="Найти категорию">
+                        <input type="hidden" name="mark_config[categories]" id="tb-mark-category-ids" value="{{ mark_cfg.category_ids|e('html') }}">
+                        <div id="tb-mark-categories" style="max-height:150px;overflow:auto;padding:5px">
+                          {% for c in mark_categories %}<label style="display:block;font-weight:normal"><input type="checkbox" value="{{ c.category_id }}" {% if c.selected %}checked{% endif %}> {{ c.name|e('html') }}</label>{% endfor %}
+                        </div>
+                        <label for="tb-mark-product-search">Поиск отдельных товаров</label> <span data-mark-help="mark_product_search"></span>
+                        <div class="help-block">Добавьте товар по названию или артикулу либо вставьте сразу список ID через запятую. Выбор отдельного товара имеет приоритет над атрибутом и категорией.</div>
+                        <input type="search" class="form-control" id="tb-mark-product-search" placeholder="Название, модель или артикул" aria-label="Найти товар">
+                        <div id="tb-mark-product-results" aria-live="polite"></div>
+                        <div class="row">
+                          <div class="col-sm-6"><label for="tb-mark-marked">Требуют код · ID товаров</label> <span data-mark-help="mark_marked"></span><textarea rows="2" class="form-control" id="tb-mark-marked" name="mark_config[marked]">{{ mark_cfg.marked|e('html') }}</textarea></div>
+                          <div class="col-sm-6"><label for="tb-mark-plain">Без маркировки · ID товаров</label> <span data-mark-help="mark_plain"></span><textarea rows="2" class="form-control" id="tb-mark-plain" name="mark_config[plain]">{{ mark_cfg.plain|e('html') }}</textarea></div>
+                        </div>
+                        <label style="margin-top:10px"><input type="checkbox" id="tb-mark-default-plain" name="mark_config[default_plain]" value="1" {% if mark_cfg.default_plain %}checked{% endif %}> Остальные товары считаются немаркированными</label> <span data-mark-help="mark_default_plain" data-control="#tb-mark-default-plain"></span>
+                        <div style="margin-top:10px">
+                          <label for="tb-gtin-required">Сверка GTIN товара</label> <span data-mark-help="mark_gtin_mode" data-control="#tb-gtin-required"></span>
+                          <select id="tb-gtin-required" class="form-control" name="mark_config[gtin_required]">
+                            <option value="0">Сверять, когда GTIN заполнен</option>
+                            <option value="1" {% if mark_cfg.gtin_required %}selected{% endif %}>Требовать GTIN для каждой сканируемой позиции</option>
+                          </select>
+                        </div>
+                        <p class="help-block">По умолчанию менеджер видит «Признак не определён». Для такой позиции чек ждёт уточнения. Незнакомое значение атрибута также требует уточнения.</p>
+                      </details>
+                    </div>
+                    <div id="tbank-marking-ffd-hint" class="tbank-disabled-reason" style="{% if not payment_tbank_fiscal_enabled or (payment_tbank_ffd_version == '1.2' and payment_tbank_send_basket_items) %}display:none;{% endif %}">
+                      <i class="fa fa-lock"></i> <span id="tbank-marking-ffd-hint-text">Маркировка «Честный Знак» поддерживается только в <strong>ФФД 1.2</strong> и при потоварной передаче корзины.</span>
+                    </div>
+                    <div id="tbank-marking-method-warn" class="alert alert-warning" style="display:none; margin:8px 0 0; padding:8px 10px; font-size:12px;">
+                      <i class="fa fa-exclamation-triangle"></i>
+                      <strong>Обратите внимание:</strong> при выбранном способе расчёта без предоплаты закрывающий чек не формируется (первый чек уходит в кассу сразу при оплате на сайте). Чтобы вводить коды маркировки DataMatrix в окне закрывающего чека перед отгрузкой, выберите способ расчёта <strong>Предоплата 100%</strong>.
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-group" id="group-tbank-closing-receipt">
+                  <label class="col-sm-3 control-label">
+                    Закрывающий чек
+                    {{ ui.help_tip('closing_receipt_mode', 'Закрывающий чек (SendClosingReceipt)', 'Второй фискальный чек с признаком «Полный расчёт», прямой ставкой НДС и зачётом аванса, который по 54-ФЗ пробивается при передаче товара покупателю.', 'Доступно только для предоплаты и аванса. Заказы с частичным возвратом, неизвестным составом частичного списания холда или частичной предоплатой (% / фиксированный аванс) пропускаются автоматикой — для них нужна ручная проверка по 54-ФЗ.', 'Важно', '#input-tbank-closing-mode', 'Кликните ? · варианты и кейсы') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <select id="input-tbank-closing-mode" name="payment_tbank_closing_receipt_mode" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                      <option value="disabled" {% if payment_tbank_closing_receipt_mode == 'disabled' %}selected{% endif %}>Вне модуля (1С, доставка, касса)</option>
+                      <option value="manual" {% if payment_tbank_closing_receipt_mode == 'manual' %}selected{% endif %}>Вручную из заказа</option>
+                      <option value="auto_on_status" {% if payment_tbank_closing_receipt_mode == 'auto_on_status' %}selected{% endif %}>По статусу заказа или вручную</option>
+                    </select>
+
+                    <div id="tbank-closing-status-wrap" style="{% if not payment_tbank_fiscal_enabled or payment_tbank_closing_receipt_mode != 'auto_on_status' %}display:none;{% endif %} margin-top:10px; border:1px solid #dfe5ec; border-radius:8px; padding:12px 14px; background:#f9fafb;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                        <label for="input-tbank-closing-status-id" style="font-size:12.5px; color:#111317; margin:0;">Статус заказа для автоотправки закрывающего чека</label>
+                        <a href="{{ url_order_statuses }}" target="_blank" style="font-size:12px;"><i class="fa fa-external-link"></i> Управление статусами</a>
+                      </div>
+                      <select id="input-tbank-closing-status-id" name="payment_tbank_closing_receipt_status_id" class="form-control" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                        <option value="" {% if not payment_tbank_closing_receipt_status_id %}selected{% endif %}>Выберите статус передачи товара</option>
+                        {% for status in order_statuses %}
+                        <option value="{{ status.order_status_id }}" {% if status.order_status_id == payment_tbank_closing_receipt_status_id %}selected{% endif %}>{{ status.name }}</option>
+                        {% endfor %}
+                      </select>
+                      <p class="help-block">Если магазин доставляет заказ в отделение или ПВЗ, выберите статус выдачи покупателю. «Отправлен» подходит, если сдача перевозчику по условиям продажи исполняет обязанность магазина передать товар.</p>
+                      <div id="tbank-closing-same-status-warn" class="alert alert-warning" style="display:none; margin-top:8px; margin-bottom:0; padding:8px 10px; font-size:12px;">
+                        <i class="fa fa-exclamation-triangle"></i> Выбран тот же статус, который модуль ставит сразу после оплаты (CONFIRMED). Для предоплаты обычно выбирают статус вручения (например, «Доставлен» или «Сделка завершена»), чтобы второй чек уходил именно при передаче товара.
+                      </div>
+                      <div id="tbank-marking-auto-closing-warn" class="alert alert-warning" style="display:none; margin-top:8px; margin-bottom:0; padding:8px 10px; font-size:12px;">
+                        <i class="fa fa-exclamation-triangle"></i> <strong>Конфликт с маркировкой «Честный Знак»:</strong> при включённой маркировке (ФФД 1.2) автоматическая отправка закрывающего чека при смене статуса <strong>будет пропущена</strong>, чтобы чек не ушёл в ФНС без кодов DataMatrix. Рекомендуется режим <strong>«Только вручную»</strong> и сканирование кодов во вкладке заказа «Т-Банк».
+                      </div>
+                      <p class="help-block" style="margin:8px 0 0; font-size:12px;">
+                        Работает через нативное событие OpenCart (<code>addOrderHistory/after</code>) — при переводе оплаченного заказа в статус вручения модуль отправит запрос на зачёт предоплаты. При потере ответа менеджер сверяет результат в кассе. Для маркировки нужен ручной ввод кодов. После возврата проверяйте чеки в кассе.
+                      </p>
+                    </div>
+
+                    <div id="tbank-closing-disabled-reason" class="tbank-disabled-reason" style="{% if not payment_tbank_fiscal_enabled or is_prepay_method %}display:none;{% endif %}">
+                      Для новых платежей с полным расчётом второй чек не требуется. Этот режим также применяется к ранее принятым предоплатам.
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Состав и формат чека
+                    {{ ui.help_tip('receipt_composition', 'Состав и формат чека 54-ФЗ', 'Управляет детализацией чека (по позициям или одной строкой), своим названием доставки и приведением телефона покупателя к формату +7.', '', '', '#input-tbank-send-basket-items', 'Кликните ? · варианты и кейсы') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <div class="checkbox" style="margin-bottom:6px;">
+                      <label>
+                        <input type="checkbox" name="payment_tbank_send_basket_items" id="input-tbank-send-basket-items" value="1" {% if payment_tbank_send_basket_items %}checked{% endif %} {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                        Передавать все товары и доставку отдельными строками (если снять — вся сумма одной строкой)
+                      </label>
+                    </div>
+                    <div id="wrap-tbank-summary-name" style="{% if payment_tbank_send_basket_items %}display:none;{% endif %}margin-bottom:8px;">
+                      <input type="text" name="payment_tbank_order_summary_name" value="{{ payment_tbank_order_summary_name|default('Оплата заказа №{order_id}') }}" class="form-control" placeholder="Оплата заказа №{order_id}" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                    </div>
+                    <div class="row" style="margin-top:6px;">
+                      <div class="col-sm-6">
+                        <div style="font-size:12px; color:#5b6472; margin-bottom:4px;">Своё название доставки в чеке (необязательно)</div>
+                        <input type="text" name="payment_tbank_shipping_receipt_name" value="{{ payment_tbank_shipping_receipt_name }}" class="form-control" placeholder="По умолчанию — из заказа OpenCart" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                      </div>
+                      <div class="col-sm-6">
+                        <div class="checkbox" style="margin-top:24px;">
+                          <label>
+                            <input type="checkbox" name="payment_tbank_normalize_phone_e164" value="1" {% if payment_tbank_normalize_phone_e164 %}checked{% endif %} {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                            Приводить российские номера к формату <code>+7XXXXXXXXXX</code>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="col-sm-3 control-label">
+                    Предпросмотр чека 54-ФЗ
+                    {{ ui.help_tip('receipt_preview', 'Предпросмотр чека 54-ФЗ', 'Показывает готовый JSON-объект Receipt и таблицу строк чека с текущими настройками НДС, скидок и округления без отправки данных в кассу.', '', '', '', 'Кликните ? · примеры использования') }}
+                  </label>
+                  <div class="col-sm-9">
+                    <div class="input-group" style="max-width:460px;">
+                      <input type="number" min="1" id="input-tbank-preview-order-id" class="form-control" aria-label="Номер заказа" placeholder="№ заказа" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %} />
+                      <span class="input-group-btn">
+                        <button type="button" id="btn-tbank-preview-receipt" class="btn btn-default" {% if not payment_tbank_fiscal_enabled %}disabled{% endif %}>
+                          <i class="fa fa-file-text-o"></i> Предпросмотр чека
+                        </button>
+                      </span>
+                    </div>
+                    <small class="help-block">Оставьте номер пустым для примера с тестовой корзиной.</small>
+                    <div id="tbank-receipt-preview-box" style="display:none; margin-top:10px; border:1px solid #dfe5ec; border-radius:6px; padding:12px; background:#f8fafc;"></div>
+                  </div>
+                </div>
+              </div>
+            </div>

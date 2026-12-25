@@ -125,6 +125,37 @@ def verify(browser, version, host, out):
             page.set_viewport_size({'width':width,'height':900})
             page.wait_for_timeout(400)
             page.locator('.acq-tabs').screenshot(path=str(out / f'{version}-tbank-{width}.png'))
+    assert page.locator('#tab-statuses select.js-tbank-order-status-select').count() == 6
+    # Stub only within the current page. Never POST even to the disposable shop.
+    assert page.evaluate("""async () => {
+        const $ = window.jQuery, original = $.ajax, calls = [];
+        const button = $('#btn-tbank-apply'), form = $('#form-payment-tbank');
+        const status = $('#tab-statuses select.js-tbank-order-status-select').first();
+        const value = status.find('option').last().val();
+        const pending = () => button.prop('disabled') && form.attr('aria-busy') === 'true';
+        $.ajax = options => {
+            const response = $.Deferred();
+            calls.push({options, response});
+            return response.promise();
+        };
+        try {
+            button.triggerHandler('click');
+            button.triggerHandler('click');
+            if (!pending() || calls.length !== 1) return false;
+            const apply = calls[0].options.data.filter(field => field.name === 'apply');
+            if (apply.length !== 1 || apply[0].value !== 'inline') return false;
+            calls[0].response.reject({}, 'timeout');
+            if (button.prop('disabled') || form.attr('aria-busy')) return false;
+            button.triggerHandler('click');
+            if (!pending() || calls.length !== 2) return false;
+            const settings = {};
+            settings[status.attr('name')] = value;
+            calls[1].response.resolve({success:true, settings});
+            return !button.prop('disabled') && !form.attr('aria-busy') && status.val() === value;
+        } finally {
+            $.ajax = original;
+        }
+    }""")
     route = 'sale/order.info' if version == '4' else 'sale/order/info'
     page.goto(base + '?route=' + route + suffix, wait_until='domcontentloaded', timeout=40000)
     assert page.get_by_text('Открыть платёж', exact=True).count() == 1

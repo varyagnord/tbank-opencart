@@ -1,0 +1,376 @@
+            <!-- TAB 2: PAYMENT METHODS -->
+            <div class="tab-pane" id="tab-payment">
+              {{ acquiring_rows.title|raw }}
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Схема проведения платежа (PayType)
+                  {{ ui.help_tip('pay_type', 'Схема проведения платежа (PayType)', 'Определяет, списываются ли деньги с карты клиента сразу или сначала замораживаются до проверки заказа.', 'По умолчанию на новом терминале включена схема O. Чтобы работать по схеме T, запросите включение двухстадийных платежей в чате ЛК Т-Бизнес.', 'Важно', '#input-tbank-pay-type', 'Кликните ? · варианты и кейсы') }}
+                </label>
+                <div class="col-sm-9">
+                  {{ acquiring_inputs.pay_type|raw }}
+                  <p class="help-block" id="tbank-hold-receipt-note"{% if payment_tbank_pay_type != 'T' %} style="display:none"{% endif %}>При холде на стоимость заказа проверьте в кассе чек предоплаты с датой и временем блокировки. Подтверждение платежа в банке само по себе не подтверждает выдачу чека.</p>
+                </div>
+              </div>
+
+              <div class="form-group" id="group-tbank-auto-confirm" style="{% if payment_tbank_pay_type != 'T' %}display:none;{% endif %}">
+                <label class="col-sm-3 control-label">
+                  Подтверждение списания холда (Confirm)
+                  {{ ui.help_tip('auto_confirm_mode', 'Подтверждение списания холда (Confirm)', 'Выбирает, как именно замороженные на карте средства (AUTHORIZED) будут переводиться в реальное списание (CONFIRMED).', 'Автоматика срабатывает только для целого нетронутого холда. Если часть суммы уже списана или отменена вручную, автосписание не вмешается.', 'Важно', '#input-tbank-auto-confirm-mode', 'Кликните ? · варианты и кейсы') }}
+                </label>
+                <div class="col-sm-9">
+                  {{ acquiring_inputs.auto_confirm_mode|raw }}
+
+                  <div id="tbank-auto-confirm-status-wrap" style="{% if payment_tbank_pay_type != 'T' or payment_tbank_auto_confirm_mode|default('manual') != 'auto_on_status' %}display:none;{% endif %}margin-top:10px; padding:12px 14px; border:1px solid #e2e6ec; border-radius:6px; background:#f8fafc;">
+                    <label for="input-tbank-auto-confirm-status-id" style="display:block; font-size:12.5px; font-weight:600; color:#111317; margin-bottom:6px;">
+                      При каком статусе заказа автоматически списывать холд (<code>/v2/Confirm</code>)
+                    </label>
+                    <select name="payment_tbank_auto_confirm_status_id" id="input-tbank-auto-confirm-status-id" class="form-control js-tbank-order-status-select">
+                      <option value="" {% if not payment_tbank_auto_confirm_status_id %}selected{% endif %}>Выберите статус списания холда</option>
+                      {% for os in order_statuses %}
+                      <option value="{{ os.order_status_id }}" {% if os.order_status_id == payment_tbank_auto_confirm_status_id %}selected{% endif %}>{{ os.name }}</option>
+                      {% endfor %}
+                    </select>
+                    <p class="help-block" style="margin:6px 0 0; font-size:12px;">
+                      Срабатывает через нативное событие OpenCart <code>addOrderHistory/after</code> для заказов со статусом холда <code>AUTHORIZED</code>. Если статус совпадает со статусом автоотправки закрывающего чека, модуль сначала выполнит <code>Confirm</code>, а затем отправит закрывающий чек.
+                      {% if url_order_statuses %} <a href="{{ url_order_statuses }}">Список статусов заказов</a>.{% endif %}
+                    </p>
+                    <div id="tbank-auto-confirm-same-status-warn" class="alert alert-warning" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
+                      <i class="fa fa-exclamation-triangle"></i>
+                      Выбранный статус совпадает со служебным статусом платежа (<strong>Ожидает оплаты / Холдирование / Отменён / Возврат</strong>). Это может привести к немедленному или ошибочному списанию холда. Выберите рабочий статус (например, «В обработке», «Собран» или «Отправлен»).
+                    </div>
+                    <div id="tbank-auto-confirm-same-closing-warn" class="alert alert-info" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
+                      <i class="fa fa-info-circle"></i>
+                      Модуль спишет холд и затем отправит закрывающий чек по одному статусу. Если вы списываете деньги при отправке, а товар передаёте покупателю при вручении, выберите статус вручения для второго чека во вкладке «54-ФЗ и Чеки».
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Способы оплаты на чекауте
+                  {{ ui.help_tip('payment_channels', 'Способы оплаты на чекауте и в ЛК', 'Управляет тем, какие кнопки оплаты отображаются покупателю на финальном шаге оформления заказа и в личном кабинете.', 'Чтобы СБП и T-Pay работали на боевом сайте, убедитесь, что эти способы активированы в настройках терминала в ЛК Т-Бизнес.', 'Что делать', '', 'Кликните ? · разбор вариантов') }}
+                </label>
+                <div class="col-sm-9">
+                  {{ acquiring_channels|raw }}
+                  {{ acquiring_inputs.repeat_pay|raw }}
+                  <div id="tbank-no-channels-warn" class="alert alert-danger" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
+                    <i class="fa fa-exclamation-circle"></i>
+                    <strong>Не выбран ни один канал оплаты!</strong> Отметьте хотя бы один способ (Карта, СБП или T-Pay), иначе покупатели не смогут оплатить заказ.
+                  </div>
+                </div>
+              </div>
+
+              {{ acquiring_rows.form_mode|raw }}
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Сохранённые карты (оплата в 1 клик)
+                  {{ ui.help_tip('enable_saved_cards', 'Сохранённые карты (оплата в 1 клик)', 'Позволяет авторизованным покупателям привязать карту при первом заказе (Recurrent) и оплачивать следующие покупки в 1 клик без повторного ввода реквизитов.', 'Запросите подключение рекуррентных платежей (Recurrent / Charge) в чате ЛК Т-Бизнес или у персонального менеджера.', 'Требование Т-Банка', '', 'Кликните ? · примеры использования') }}
+                </label>
+                <div class="col-sm-9">
+                  <div class="checkbox" style="margin-bottom:2px;">
+                    <label>
+                      <input type="checkbox" id="input-tbank-enable-saved-cards" name="payment_tbank_enable_saved_cards" value="1" {% if payment_tbank_enable_saved_cards %}checked{% endif %} />
+                      Разрешить авторизованным покупателям сохранять карты и оплачивать в 1 клик (<code>Recurrent</code>)
+                    </label>
+                  </div>
+                  <p class="help-block" style="margin:4px 0 0; font-size:12px;">
+                    Хранит только токен <code>RebillId</code> и маску номера карты (полные данные карты на сайте не сохраняются). Требует включённой опции рекуррентных платежей на терминале Т-Банка.
+                  </p>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Сценарий оплаты на чекауте
+                  {{ ui.help_tip('payment_flow_mode', 'Сценарий оплаты на чекауте', 'Определяет, когда клиент переходит к оплате: сразу при оформлении, после проверки менеджером или автоматически в зависимости от остатков на складе.', '', '', 'input[name="payment_tbank_flow_mode"]:checked', 'Кликните ? · варианты и кейсы') }}
+                </label>
+                <div class="col-sm-9">
+                  {% set cur_flow = payment_tbank_flow_mode|default('immediate') %}
+                  <div class="tbank-flow-grid">
+                    <label class="tbank-flow-card {% if cur_flow == 'immediate' %}is-active{% endif %}">
+                      <div class="tbank-flow-card-head">
+                        <input type="radio" name="payment_tbank_flow_mode" value="immediate" {% if cur_flow == 'immediate' %}checked{% endif %} style="margin:0;" />
+                        <span>Оплата сразу</span>
+                      </div>
+                      <div class="tbank-flow-card-desc">Стандартная моментальная оплата картой, СБП или T-Pay при оформлении.</div>
+                    </label>
+
+                    <label class="tbank-flow-card {% if cur_flow == 'deferred' %}is-active{% endif %}">
+                      <div class="tbank-flow-card-head">
+                        <input type="radio" name="payment_tbank_flow_mode" value="deferred" {% if cur_flow == 'deferred' %}checked{% endif %} style="margin:0;" />
+                        <span>Отложенная оплата</span>
+                      </div>
+                      <div class="tbank-flow-card-desc">Создать заказ без перехода в банк; оплата после проверки менеджером.</div>
+                    </label>
+
+                    <label class="tbank-flow-card {% if cur_flow == 'stock_check' %}is-active{% endif %}">
+                      <div class="tbank-flow-card-head">
+                        <input type="radio" name="payment_tbank_flow_mode" value="stock_check" {% if cur_flow == 'stock_check' %}checked{% endif %} style="margin:0;" />
+                        <span>Контроль наличия</span>
+                      </div>
+                      <div class="tbank-flow-card-desc">Всё в наличии — оплата сразу; есть дефицит — автоперевод в отложенную.</div>
+                    </label>
+                  </div>
+
+                  <div id="group-tbank-pay-later" class="checkbox" style="{% if cur_flow == 'deferred' %}display:none;{% endif %}margin-top:10px; margin-bottom:2px;">
+                    <label>
+                      <input type="checkbox" name="payment_tbank_allow_pay_later" value="1" {% if payment_tbank_allow_pay_later %}checked{% endif %} />
+                      Показывать клиенту дополнительную кнопку <strong>«Оплатить позже»</strong> при мгновенном чекауте
+                    </label>
+                  </div>
+
+                  <div id="group-tbank-deferred-status" style="{% if cur_flow == 'immediate' and not payment_tbank_allow_pay_later %}display:none;{% endif %}margin-top:10px; padding:12px 14px; border:1px solid #e2e6ec; border-radius:6px; background:#f8fafc;">
+                    <label for="input-tbank-deferred-status-id" style="display:block; font-size:12.5px; font-weight:600; color:#111317; margin-bottom:6px;">
+                      Статус заказа при отложенной оплате или нехватке товара на складе
+                    </label>
+                    <select name="payment_tbank_deferred_status_id" id="input-tbank-deferred-status-id" class="form-control js-tbank-order-status-select">
+                      {% for os in order_statuses %}
+                      <option value="{{ os.order_status_id }}" {% if os.order_status_id == payment_tbank_deferred_status_id %}selected{% endif %}>{{ os.name }}</option>
+                      {% endfor %}
+                    </select>
+                    <p class="help-block" style="margin:6px 0 0; font-size:12px;">
+                      Назначается при оформлении в режиме «Отложенная оплата», при выборе «Оплатить позже» или при обнаружении дефицита остатков в «Контроле наличия».
+                    </p>
+                    <div id="tbank-paylater-status-warn" class="alert alert-warning" style="display:none; margin:8px 0 0; padding:8px 10px; font-size:12px;">
+                      <i class="fa fa-exclamation-triangle"></i>
+                      <strong>Обратите внимание:</strong> выбранный статус сейчас не отмечен в списке «Разрешённые статусы для оплаты» ниже — клиент сможет оплатить заказ по кнопке «Оплатить позже» только после того, как менеджер вручную переведёт заказ в разрешённый статус.
+                    </div>
+                    <div id="tbank-deferred-confirmed-warn" class="alert alert-danger" style="display:none; margin:8px 0 0; padding:8px 10px; font-size:12px;">
+                      <i class="fa fa-exclamation-circle"></i>
+                      <strong>Конфликт статусов:</strong> статус отложенного (неоплаченного) заказа совпадает со статусом «Оплачен (CONFIRMED)»! Выберите отдельный статус ожидания/проверки.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Разрешённые статусы для оплаты (ЛК и ссылка)
+                  {{ ui.help_tip('allowed_pay_statuses', 'Разрешённые статусы для оплаты (ЛК и ссылка)', 'Единое правило допуска: определяет, в каких статусах заказа активны кнопка «Оплатить заказ» в ЛК и прямая ссылка /repay.', 'Если покупатель оплачивает сразу, оставьте отмеченным статус «Ожидает оплаты (NEW)», чтобы можно было повторить сорвавшийся платёж.', 'Совет', '', 'Кликните ? · примеры использования') }}
+                </label>
+                <div class="col-sm-9">
+                  <div id="tbank-allowed-pay-statuses-box" style="max-height:150px; overflow-y:auto; border:1px solid #dfe5ec; border-radius:6px; padding:8px 12px; background:#fff;">
+                    {% for os in order_statuses %}
+                    <div class="checkbox" style="margin:3px 0;">
+                      <label>
+                        <input type="checkbox" name="payment_tbank_allowed_pay_statuses[]" value="{{ os.order_status_id }}" {% if os.order_status_id in payment_tbank_allowed_pay_statuses %}checked{% endif %} />
+                        {{ os.name }}
+                      </label>
+                    </div>
+                    {% endfor %}
+                  </div>
+                  <p class="help-block" style="margin:6px 0 0; font-size:12px;">
+                    Отметьте статусы, в которых покупатель может оплатить заказ в личном кабинете и по прямой ссылке. Оплаченные заказы (<code>AUTHORIZED</code> / <code>CONFIRMED</code>) блокируются от повторной оплаты автоматически.
+                  </p>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label" for="input-tbank-auto-email-pay-link">
+                  Письмо со ссылкой на оплату
+                  {{ ui.help_tip('auto_email_pay_link', 'Письмо со ссылкой на оплату', 'Управляет отправкой клиенту письма с прямой защищённой ссылкой на оплату заказа и кнопкой «Перейти к оплате».', 'Встроена защита от повторной отправки: одно и то же письмо не уйдёт клиенту дважды для одного заказа.', 'Важно', '#input-tbank-auto-email-pay-link', 'Кликните ? · варианты и кейсы') }}
+                </label>
+                <div class="col-sm-9">
+                  {{ acquiring_inputs.auto_email_pay_link|raw }}
+
+                  <div style="margin-top:8px;">
+                    <button type="button" id="btn-tbank-toggle-email-tpl" class="btn btn-default btn-xs">
+                      <i class="fa fa-envelope-o"></i> Настроить шаблон письма со ссылкой на оплату
+                    </button>
+                  </div>
+
+                  <div id="tbank-email-tpl-wrap" style="display:none; margin-top:10px; padding:12px 14px; border:1px solid #e2e6ec; border-radius:6px; background:#f8fafc;">
+                    <div style="margin-bottom:8px;">
+                      <label for="input-tbank-pay-link-subject" style="font-size:12px; font-weight:600; color:#111317;">Тема письма</label>
+                      <input type="text" id="input-tbank-pay-link-subject" name="payment_tbank_pay_link_subject" value="{{ payment_tbank_pay_link_subject }}" class="form-control" />
+                    </div>
+                    <div style="margin-bottom:8px;">
+                      <label for="input-tbank-pay-link-body" style="font-size:12px; font-weight:600; color:#111317;">Текст письма (в HTML-версии ниже автоматически добавляется кнопка «Перейти к оплате»)</label>
+                      <textarea id="input-tbank-pay-link-body" name="payment_tbank_pay_link_body" rows="5" class="form-control">{{ payment_tbank_pay_link_body }}</textarea>
+                    </div>
+                    <div style="font-size:12px; color:#5b6472;">
+                      Нажмите на тег, чтобы вставить в текст:
+                      {% for tag in ['{order_id}', '{customer_name}', '{total}', '{pay_url}', '{store_name}'] %}
+                      <button type="button" class="btn btn-default btn-xs js-tbank-tpl-tag" data-tag="{{ tag }}" style="margin:2px 2px 0 0; font-family:monospace;">{{ tag }}</button>
+                      {% endfor %}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Время жизни платёжной ссылки (мин.)
+                  {{ ui.help_tip('link_ttl', 'Срок жизни платёжной ссылки (RedirectDueDate)', 'Сколько минут платёжная сессия в Т-Банке остаётся активной после создания. По истечении срока банк переводит её в статус DEADLINE_EXPIRED.', '', '', '', 'Кликните ? · примеры использования') }}
+                </label>
+                <div class="col-sm-9">
+                  <input type="number" name="payment_tbank_link_ttl" value="{{ payment_tbank_link_ttl }}" min="5" max="43200" class="form-control" />
+                </div>
+              </div>
+
+              {{ acquiring_rows.language|raw }}
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Минимальная / максимальная сумма (₽)
+                  {{ ui.help_tip('min_max_total', 'Минимальная и максимальная сумма заказа (₽)', 'Скрывает способ оплаты на чекауте, если сумма корзины меньше минимума или превышает указанный максимум.', 'Укажите 0 в максимальной сумме, чтобы убрать верхний предел.', 'Совет', '', 'Кликните ? · примеры использования') }}
+                </label>
+                <div class="col-sm-4">
+                  <input type="number" step="0.01" min="0" name="payment_tbank_min_total" id="input-tbank-min-total" value="{{ payment_tbank_min_total }}" class="form-control" placeholder="Минимум (например, 1)" />
+                </div>
+                <div class="col-sm-5">
+                  <input type="number" step="0.01" min="0" name="payment_tbank_max_total" id="input-tbank-max-total" value="{{ payment_tbank_max_total }}" class="form-control" placeholder="Максимум (0 = без лимита)" />
+                </div>
+                <div class="col-sm-9 col-sm-offset-3">
+                  <div id="tbank-min-max-warn" class="alert alert-danger" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
+                    <i class="fa fa-exclamation-circle"></i>
+                    <strong>Некорректный диапазон сумм:</strong> минимальная сумма превышает максимальную — способ оплаты никогда не отобразится на чекауте.
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Географическая зона / Порядок сортировки
+                  {{ ui.help_tip('geo_zone_and_sort', 'Географическая зона и порядок сортировки', 'Геозона ограничивает показ оплаты по региону покупателя, а сортировка задаёт позицию Т-Банка в списке способов оплаты (меньше число — выше в списке).', 'Географические зоны создаются в OpenCart → Система → Локализация → Географические зоны.', 'Где настроить', '', '') }}
+                </label>
+                <div class="col-sm-5">
+                  <select name="payment_tbank_geo_zone_id" class="form-control">
+                    <option value="0">{{ text_all_zones|default('Все регионы') }}</option>
+                    {% for geo_zone in geo_zones %}
+                    <option value="{{ geo_zone.geo_zone_id }}" {% if geo_zone.geo_zone_id == payment_tbank_geo_zone_id %}selected{% endif %}>{{ geo_zone.name }}</option>
+                    {% endfor %}
+                  </select>
+                  {% if not geo_zones %}
+                  <p class="help-block" style="margin-bottom:0;">
+                    В магазине пока не созданы геозоны — оплата доступна для всех регионов. При необходимости добавьте их в
+                    {% if url_geo_zones %}<a href="{{ url_geo_zones }}">Система → Локализация → Географические зоны</a>{% else %}Система → Локализация → Географические зоны{% endif %}.
+                  </p>
+                  {% endif %}
+                </div>
+                <div class="col-sm-4">
+                  {{ acquiring_inputs.sort_order|raw }}
+                </div>
+              </div>
+
+              <!-- Collapsible Group 1: Prepayment, Fees & SBP Discount -->
+              <div class="tbank-collapse-panel">
+                <a class="tbank-collapse-head collapsed" data-toggle="collapse" href="#tbank-panel-pricing">
+                  <span><i class="fa fa-percent"></i> <strong>Предоплата, комиссия и скидка СБП</strong></span>
+                  <span class="tbank-collapse-summary" id="tbank-pricing-summary"><span id="tbank-pricing-summary-text">Настройка суммы к оплате и предоплаты</span> <i class="fa fa-chevron-down" style="margin-left:6px;"></i></span>
+                </a>
+                <div id="tbank-panel-pricing" class="collapse">
+                  <div class="tbank-collapse-body">
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label" for="input-tbank-amount-mode">
+                        Сумма к оплате
+                        {{ ui.help_tip('amount_mode', 'Сумма к оплате онлайн', 'Позволяет принимать не только полную оплату, но и частичную предоплату, фиксированный аванс или оплату товаров без стоимости доставки.', 'При частичной оплате модуль автоматически пропорционально масштабирует суммы строк в чеке 54-ФЗ с точным выравниванием до копейки.', 'Важно', '#input-tbank-amount-mode', 'Кликните ? · варианты и кейсы') }}
+                      </label>
+                      <div class="col-sm-5">
+                        {{ acquiring_inputs.amount_mode|raw }}
+                      </div>
+                      <div class="col-sm-4" id="wrap-tbank-prepay-percent" style="{% if payment_tbank_amount_mode != 'percent' %}display:none;{% endif %}">
+                        <input type="number" step="0.1" min="1" max="100" name="payment_tbank_prepayment_percent" id="input-tbank-prepay-percent" value="{{ payment_tbank_prepayment_percent|default(30) }}" class="form-control" placeholder="% предоплаты" />
+                      </div>
+                      <div class="col-sm-4" id="wrap-tbank-prepay-fixed" style="{% if payment_tbank_amount_mode != 'fixed' %}display:none;{% endif %}">
+                        <input type="number" step="1" min="1" name="payment_tbank_prepayment_fixed" id="input-tbank-prepay-fixed" value="{{ payment_tbank_prepayment_fixed|default(1000) }}" class="form-control" placeholder="Сумма предоплаты (₽)" />
+                      </div>
+                    </div>
+
+                    <p class="help-block">Сумма к оплате одинакова для карты, СБП и T‑Pay.</p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Collapsible Group 2: Visibility Rules & Storefront Outcome Texts -->
+              <div class="tbank-collapse-panel">
+                <a class="tbank-collapse-head collapsed" data-toggle="collapse" href="#tbank-panel-visibility">
+                  <span><i class="fa fa-eye-slash"></i> <strong>Ограничения показа и тексты на витрине / Итог-страницы</strong></span>
+                  <span class="tbank-collapse-summary" id="tbank-visibility-summary">Доступ по группам, доставкам и тексты страниц <i class="fa fa-chevron-down" style="margin-left:6px;"></i></span>
+                </a>
+                <div id="tbank-panel-visibility" class="collapse">
+                  <div class="tbank-collapse-body">
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label">
+                        Режим «Только для менеджера»
+                        {{ ui.help_tip('admin_only', 'Режим «Только для менеджера»', 'Полностью скрывает Т-Банк на публичном чекауте, но оставляет рабочими персональные ссылки /repay и создание оплат менеджером.', '', '', '', 'Кликните ? · примеры использования') }}
+                      </label>
+                      <div class="col-sm-9">
+                        <div class="checkbox">
+                          <label>
+                            <input type="checkbox" name="payment_tbank_admin_only" id="input-tbank-admin-only" value="1" {% if payment_tbank_admin_only %}checked{% endif %} />
+                            Скрыть способ оплаты на публичной витрине (остаются только ссылки от менеджера <code>/repay</code> и заказы через админку)
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    {% if customer_groups %}
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label">
+                        Разрешённые группы покупателей
+                        {{ ui.help_tip('customer_groups', 'Разрешённые группы покупателей', 'Ограничивает доступность оплаты через Т-Банк только выбранными группами покупателей OpenCart. Если ничего не указано — доступно всем.', 'Группы покупателей: OpenCart → Покупатели → Группы покупателей.', 'Где настроить', '', 'Кликните ? · примеры использования') }}
+                      </label>
+                      <div class="col-sm-9">
+                        <div style="max-height:110px; overflow-y:auto; border:1px solid #dfe5ec; border-radius:6px; padding:6px 10px; background:#fff;">
+                          {% for cg in customer_groups %}
+                          <div class="checkbox" style="margin:2px 0;">
+                            <label>
+                              <input type="checkbox" name="payment_tbank_customer_groups[]" value="{{ cg.customer_group_id }}" {% if cg.customer_group_id in payment_tbank_customer_groups %}checked{% endif %} />
+                              {{ cg.name }}
+                            </label>
+                          </div>
+                          {% endfor %}
+                        </div>
+                        <p class="help-block" style="margin:4px 0 0; font-size:12px;">Если ни одна группа не отмечена — метод доступен всем покупателям.</p>
+                      </div>
+                    </div>
+                    {% endif %}
+
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label" for="input-tbank-shipping-codes">
+                        Коды способов доставки
+                        {{ ui.help_tip('shipping_codes', 'Разрешённые коды способов доставки', 'Фильтр по коду выбранной доставки на чекауте (через запятую, поддерживается маска *). Пустое поле разрешает любые способы доставки.', 'Код доставки можно посмотреть в колонке shipping_code таблицы oc_order или в адресе настройки модуля доставки.', 'Где проверить', '', 'Кликните ? · примеры использования') }}
+                      </label>
+                      <div class="col-sm-9">
+                        <input type="text" name="payment_tbank_shipping_codes" id="input-tbank-shipping-codes" value="{{ payment_tbank_shipping_codes }}" class="form-control tbank-mono" placeholder="Например: flat.flat, pickup, cdek.*" />
+                        <p class="help-block" style="margin:4px 0 0; font-size:12px;">Через запятую (оставьте пустым, чтобы разрешить все способы доставки).</p>
+                      </div>
+                    </div>
+
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label" for="input-tbank-checkout-instruction">
+                        Инструкция над кнопкой оплаты
+                        {{ ui.help_tip('checkout_instruction', 'Инструкция над кнопкой оплаты', 'Необязательный короткий текст, который показывается покупателю прямо над кнопками оплаты на финальном шаге чекаута.', '{order_id}, {total}, {customer_name}, {store_name}.', 'Доступные теги', '', 'Кликните ? · примеры использования') }}
+                      </label>
+                      <div class="col-sm-9">
+                        <textarea name="payment_tbank_checkout_instruction" id="input-tbank-checkout-instruction" rows="2" class="form-control" placeholder="Например: После оплаты чек придёт на указанный e-mail...">{{ payment_tbank_checkout_instruction }}</textarea>
+                      </div>
+                    </div>
+
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label" for="input-tbank-success-text">
+                        Текст своей страницы успеха
+                        {{ ui.help_tip('success_page_text', 'Текст своей страницы успеха (/success)', 'Если заполнить поле, после успешной оплаты покупатель увидит вашу фирменную страницу с этим текстом. Если оставить пустым — сработает стандартный checkout/success OpenCart.', '{order_id}, {total}, {customer_name}, {store_name}.', 'Доступные теги', '', 'Кликните ? · примеры использования') }}
+                      </label>
+                      <div class="col-sm-9">
+                        <textarea name="payment_tbank_success_text" id="input-tbank-success-text" rows="2" class="form-control" placeholder="Пусто = стандартный редирект checkout/success. Теги: {order_id}, {total}, {customer_name}, {store_name}">{{ payment_tbank_success_text }}</textarea>
+                      </div>
+                    </div>
+
+                    <div class="form-group">
+                      <label class="col-sm-3 control-label" for="input-tbank-fail-text">
+                        Текст своей страницы ошибки
+                        {{ ui.help_tip('fail_page_text', 'Текст своей страницы ошибки (/fail)', 'Показывается покупателю, если банк отклонил платёж или клиент нажал «Отмена». Если оставить пустым — вернёт на стандартную страницу оформления заказа.', '{order_id}, {total}, {pay_url}, {customer_name}, {store_name}.', 'Доступные теги', '', 'Кликните ? · примеры использования') }}
+                      </label>
+                      <div class="col-sm-9">
+                        <textarea name="payment_tbank_fail_text" id="input-tbank-fail-text" rows="2" class="form-control" placeholder="Пусто = стандартный возврат на checkout/checkout. Теги: {order_id}, {total}, {pay_url}, {customer_name}">{{ payment_tbank_fail_text }}</textarea>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>

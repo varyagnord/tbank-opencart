@@ -46,8 +46,11 @@ final class Bank implements Core\ProviderFactory
         $nav = Core\Controls::navigation($module,'tbank',$data,$module->sections(),'connection',
             $data['tx_total'] ?? count($data['transactions'] ?? []));
         $rows = Core\Controls::settingsRows($module,$prefix,$inputs);
-        return ['acquiring_panel'=>Core\Controls::panelStart($data['text_edit'] ?? 'Настройки платёжного модуля Т-Банк'),
+        return ['acquiring_sections'=>$module->sections(),
+            'status_fields'=>Core\Controls::statusFields($module,$prefix,$data,'tbank'),
+            'acquiring_panel'=>Core\Controls::panelStart($data['text_edit'] ?? 'Настройки платёжного модуля Т-Банк'),
             'acquiring_navigation'=>$nav,'acquiring_rows'=>$rows,
+            'acquiring_settings_js'=>file_get_contents(dirname(__DIR__).'/Presentation/settings.js'),
             'acquiring_nav_js'=>file_get_contents(dirname(__DIR__).'/Presentation/navigation.js'),
             'acquiring_nav_css'=>file_get_contents(dirname(__DIR__).'/Presentation/navigation.css'),
             'acquiring_vat'=>$rates, 'acquiring_vat_json'=>json_encode($rates, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG),

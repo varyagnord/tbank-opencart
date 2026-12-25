@@ -14,11 +14,9 @@ class @class@ extends @base@
     public function index()
     {
         $app = new Module($this->config);
-        $statuses = [0=>'Выберите статус'];
         $language = (int)$this->config->get('config_language_id');
-        foreach ($this->db->query("SELECT order_status_id,name FROM ".DB_PREFIX."order_status WHERE language_id=".$language." ORDER BY name")->rows as $item) {
-            $statuses[(int)$item['order_status_id']] = $item['name'];
-        }
+        $rows = $this->db->query("SELECT order_status_id,name FROM ".DB_PREFIX."order_status WHERE language_id=".$language." ORDER BY name")->rows;
+        $statuses = \OpenCarter\Acquiring\Core\Controls::statusChoices($rows,'Выберите статус');
         $app->profile['fields']['paid'] = array_replace($app->profile['fields']['paid'],
             ['type'=>'select','label'=>'Статус после оплаты','choices'=>$statuses]);
         $classes = $this->db->query("SELECT tax_class_id,title FROM ".DB_PREFIX."tax_class ORDER BY title")->rows;

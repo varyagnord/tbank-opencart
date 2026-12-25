@@ -43,6 +43,8 @@ def validate_layout(port, stage):
 
 
 def prepare(port, stage, upload, code, product):
+    subprocess.run(['php', str(TOOLS / 'compose-admin.php'), str(upload/'admin/view/template/extension/payment'),
+                    code, product['namespace']], check=True)
     library = upload / product['library']
     shutil.copyfile(ROOT / 'shared/ui/checkout.css', library / 'checkout/checkout.css')
     for unused in ('panel.css', 'preview.js', 'Panel.php'):

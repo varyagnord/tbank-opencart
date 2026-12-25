@@ -23,12 +23,12 @@ for key, topic in topics.items():
         check_text(option, ("value", "label", "description"), key)
 
 used = set()
-for base, pattern in ((root / "upload/admin", "*.twig"), (root / "ports", "*.twig"),
+for base, pattern in ((root / "providers/tbank/admin", "*.twig"), (root / "providers/tbank/admin", "*.js"), (root / "shared/admin", "*.js"), (root / "upload/admin", "*.twig"), (root / "ports", "*.twig"),
                       (root / "upload/system/library/tbank", "*.js")):
     for path in base.rglob(pattern):
         source = path.read_text()
         references = re.findall(r"""data-mark-help=["']([^"']+)["']""", source)
-        for call in re.findall(r"TbankHelp\.button\(([^)]*)\)", source):
+        for call in re.findall(r"(?:TbankHelp|dialog\.help\(\))\.button\(([^)]*)\)", source):
             references.extend(re.findall(r"""["'](mark_\w+)["']""", call))
         for key in references:
             if key not in topics:

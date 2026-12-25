@@ -51,6 +51,8 @@ final class Panel
         $json = json_encode($help, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
         $assets = file_get_contents($library.'/Presentation/navigation.css').file_get_contents($library.'/Presentation/panel.css').file_get_contents($library.'/admin-help.css');
         $script = str_replace(strtoupper($profile['code']).'_HELP_DATA', $json, file_get_contents($library.'/admin-help.js'));
+        $script .= ';(function () {'.file_get_contents($library.'/Presentation/settings.js')
+            .'bindAcquiringSettings(window.jQuery, document.getElementById("form-payment-'.$profile['code'].'"), {});})();';
         $script .= file_get_contents($library.'/Presentation/navigation.js').file_get_contents($library.'/Presentation/operations.js');
         $disabled = $editable ? '' : ' disabled';
         $test = '';

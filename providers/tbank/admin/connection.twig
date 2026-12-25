@@ -1,0 +1,223 @@
+            <!-- TAB 1: CONNECTION -->
+            <div class="tab-pane active" id="tab-connection">
+              {{ acquiring_rows.status|raw }}
+
+              <div class="form-group required">
+                <label class="col-sm-3 control-label" for="input-tbank-terminal-key">
+                  TerminalKey
+                  {{ ui.help_tip('terminal_key', 'TerminalKey (ключ терминала)', 'Публичный идентификатор вашего магазина в Т-Банк Кассе. Передаётся в каждом запросе к API и проверяется во входящих Webhook-уведомлениях.', 'Личный кабинет Т-Бизнес → Интернет-эквайринг → Магазины → выберите магазин → вкладка «Терминалы». У тестового терминала на конце обычно указано DEMO.', 'Где получить', '', '') }}
+                </label>
+                <div class="col-sm-9">
+                  <input type="text" name="payment_tbank_terminal_key" id="input-tbank-terminal-key" value="{{ payment_tbank_terminal_key }}" class="form-control tbank-mono" placeholder="1700000000000" />
+                  <p class="help-block" id="tbank-activation-label" aria-live="polite">{{ activation_label }}</p>
+                  {% if error_terminal_key %}<div class="text-danger" style="margin-top:4px;">{{ error_terminal_key }}</div>{% endif %}
+                  <p id="tbank-demo-notice" class="alert alert-warning" style="display:none; margin:8px 0 0;" role="status"><strong>Терминал DEMO.</strong> Заказ может получить статус «Оплачен» без поступления денег. На время проверки в поле «Разрешённые группы покупателей» оставьте только закрытую тестовую группу.</p>
+                </div>
+              </div>
+
+              <div class="form-group required">
+                <label class="col-sm-3 control-label">
+                  Пароль терминала (Secret)
+                  {{ ui.help_tip('secret_key', 'Пароль терминала (Secret)', 'Секретный ключ для расчёта криптографической подписи SHA-256 (Token) всех запросов к банку и проверки подлинности входящих Webhook.', 'ЛК Т-Бизнес → Интернет-эквайринг → Магазины → Терминалы → кнопка «Показать пароль».', 'Где получить', '', '') }}
+                </label>
+                <div class="col-sm-9">
+                  <input type="password" name="payment_tbank_secret_key" value="" class="form-control tbank-mono" autocomplete="new-password" placeholder="{% if has_secret_saved %}•••••••• (сохранён, оставьте пустым чтобы не менять){% else %}Введите пароль терминала{% endif %}" />
+                  {% if error_secret_key %}<div class="text-danger" style="margin-top:4px;">{{ error_secret_key }}</div>{% endif %}
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label" for="btn-tbank-test-api">Подключение к Т-Банку</label>
+                <div class="col-sm-9">
+                  <div class="tbank-gateway-controls">
+                    {% if saved_gateway == 'test' or saved_gateway == 'custom' %}
+                    <label class="sr-only" for="input-tbank-environment">Адрес подключения</label>
+                    <select name="payment_tbank_environment" id="input-tbank-environment" class="form-control"{% if error_environment %} aria-invalid="true" aria-describedby="tbank-environment-error"{% endif %}>
+                      <option value="{{ saved_gateway }}"{% if payment_tbank_environment == saved_gateway %} selected{% endif %}>{% if saved_gateway == 'test' %}Сохранённый отдельный стенд{% else %}Сохранённый адрес интеграции{% endif %}</option>
+                      <option value="production_tinkoff"{% if payment_tbank_environment == 'production_tinkoff' %} selected{% endif %}>Перейти на стандартный адрес Т-Банка</option>
+                    </select>
+                    {% endif %}
+                    <button type="button" id="btn-tbank-test-api" class="btn btn-default">
+                      <i class="fa fa-plug"></i> Проверить подключение
+                    </button>
+                  </div>
+                  {% if error_environment %}<div class="text-danger" id="tbank-environment-error" style="margin-top:4px;" role="alert">{{ error_environment }}</div>{% endif %}
+                  <div id="tbank-diag-output" style="margin-top: 8px;" role="status"></div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Валюта расчётов
+                  <span data-mark-help="mark_bank_rub"></span>
+                </label>
+                <div class="col-sm-9"><p class="form-control-static">Рубли (RUB)</p></div>
+              </div>
+
+              <div class="form-group">
+                <div class="col-sm-offset-3 col-sm-9">
+                  <details>
+                    <summary>Прежний терминал</summary>
+                    <p class="help-block">Модуль сохраняет доступы при смене ключа терминала. Заполните эти поля, если терминал сменили до обновления. Перед отключением прежнего терминала проверьте оставшиеся холды, возвраты и закрывающие чеки в Т‑Бизнесе.</p>
+                    <div class="row">
+                      <div class="col-sm-4">
+                        <label for="tb-previous-terminal">Ключ терминала</label> <span data-mark-help="mark_previous_terminal"></span>
+                        <input id="tb-previous-terminal" name="tbank_previous_terminal" class="form-control" maxlength="64" autocomplete="off">
+                      </div>
+                      <div class="col-sm-4">
+                        <label for="tb-previous-secret">Пароль терминала</label> <span data-mark-help="mark_previous_secret"></span>
+                        <input id="tb-previous-secret" type="password" name="tbank_previous_secret" class="form-control" autocomplete="new-password">
+                      </div>
+                      <div class="col-sm-4">
+                        <label for="tb-previous-environment">Шлюз</label> <span data-mark-help="mark_previous_environment"></span>
+                        <select id="tb-previous-environment" name="tbank_previous_environment" class="form-control">
+                          <option value="production_tinkoff">Боевой</option>
+                          <option value="test">Тестовый</option>
+                        </select>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              {{ acquiring_rows.ssl_mode|raw }}
+
+              <div class="form-group" id="group-tbank-custom-pem" style="{% if payment_tbank_ssl_mode != 'custom_pem' %}display:none;{% endif %}">
+                <label class="col-sm-3 control-label">
+                  Путь к .pem/.crt файлу
+                  {{ ui.help_tip('custom_pem_path', 'Путь к .pem/.crt файлу сертификатов', 'Относительный или абсолютный путь к вашему файлу X.509 цепочки сертификатов на сервере.', 'Пример пути: system/library/tbank/certs/russian_trusted_bundle.pem.', 'Совет', '', '') }}
+                </label>
+                <div class="col-sm-9">
+                  <input type="text" name="payment_tbank_custom_pem_path" value="{{ payment_tbank_custom_pem_path }}" class="form-control tbank-mono" placeholder="system/library/tbank/certs/russian_trusted_bundle.pem" />
+                  {% if error_custom_pem %}<div class="text-danger" style="margin-top:4px;">{{ error_custom_pem }}</div>{% endif %}
+                </div>
+              </div>
+
+              {% set cert_has_problem = (tbank_view_version|default(0) == required_view_version) and (payment_tbank_ssl_mode|default('mincifry_bundle') == 'mincifry_bundle') and (cert_info.expired or (not cert_info.valid and cert_info.last_error)) %}
+              <div class="form-group" id="tbank-cert-fallback-panel" style="{% if not cert_has_problem %}display:none;{% endif %}">
+                <label class="col-sm-3 control-label">
+                  Сертификаты Минцифры РФ
+                  {{ ui.help_tip('mincifry_fallback_certs', 'Аварийная загрузка сертификатов Минцифры РФ', 'Появляется только тогда, когда хостинг не смог сам скачать связку Russian Trusted CA с gu-st.ru.', 'Скачайте официальные файлы Root CA и Sub CA по ссылкам в блоке и загрузите их через форму. Причина сбоя записана на вкладке «Журнал отладки».', 'Что делать', '', '') }}
+                </label>
+                <div class="col-sm-9">
+                  <div class="tbank-cert-card" style="margin-top:0; border-color:#f5c2c7; background:#fffafa;">
+                    <div class="alert alert-danger" style="margin-bottom:12px;">
+                      <i class="fa fa-exclamation-triangle"></i>
+                      <strong>Требуется ручная загрузка сертификатов Минцифры:</strong>
+                      <span id="tbank-cert-error-text" style="word-break:break-word;">{{ cert_info.last_error|default('Срок действия связки истёк или автоматическая загрузка с gu-st.ru недоступна.') }}</span>
+                      <div class="small" style="margin-top:6px;">
+                        Подробности записаны в <strong>Журнал отладки</strong>. Скачайте официальные файлы на компьютер и загрузите их ниже:
+                        <a href="https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt" target="_blank" rel="noopener noreferrer">Russian Trusted Root CA (.crt)</a> ·
+                        <a href="https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt" target="_blank" rel="noopener noreferrer">Russian Trusted Sub CA (.crt)</a>
+                      </div>
+                    </div>
+
+                    <div class="row">
+                      <div class="col-sm-7">
+                        <input type="file" id="input-tbank-cert-upload" accept=".pem,.crt,.cer" multiple class="form-control input-sm" />
+                      </div>
+                      <div class="col-sm-5">
+                        <div class="btn-group btn-group-justified">
+                          <div class="btn-group">
+                            <button type="button" id="btn-tbank-upload-cert" class="btn btn-primary btn-sm">
+                              <i class="fa fa-upload"></i> Загрузить файл
+                            </button>
+                          </div>
+                          <div class="btn-group">
+                            <button type="button" id="btn-tbank-update-certs" class="btn btn-default btn-sm">
+                              <i class="fa fa-refresh"></i> Повторить
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Адреса для терминала Т-Банк
+                  {{ ui.help_tip('terminal_urls', 'Адреса Webhook и страниц возврата (ЛК Т-Бизнес)', 'Модуль автоматически передаёт эти ссылки в каждом платеже, но их дублирование в ЛК Т-Бизнес гарантирует доставку системных вебхуков по чекам, СБП и ручным ссылкам.', 'Откройте ЛК Т-Бизнес → Магазины → Настройки терминала → Уведомления → выберите «По протоколу HTTP» и вставьте Webhook URL. Для страниц успеха/ошибки выберите «Собственная».', 'Что делать', '', 'Кликните ? · примеры использования') }}
+                </label>
+                <div class="col-sm-9">
+                  <div style="margin-bottom: 12px;">
+                    <div style="font-size:12px; font-weight:600; color:#111317; margin-bottom:4px;">
+                      Webhook URL (NotificationURL) <span class="label label-warning" style="font-weight:500; color:#111317; background:#FFDD2D;">Обязательно в ЛК</span>
+                    </div>
+                    <div class="input-group">
+                      <input type="text" id="input-tbank-webhook-url" readonly value="{{ webhook_url }}" class="form-control tbank-mono" onclick="this.select();" />
+                      <span class="input-group-btn">
+                        <button type="button" class="btn btn-default js-tbank-copy" data-target="#input-tbank-webhook-url"><i class="fa fa-copy"></i> Копировать</button>
+                      </span>
+                    </div>
+                    <p class="help-block" style="margin-bottom:0;">ЛК Т-Бизнес → Настройки терминала → Уведомления → <strong>По протоколу HTTP</strong>.</p>
+                  </div>
+
+                  <div style="margin-bottom: 12px;">
+                    <div style="font-size:12px; font-weight:600; color:#111317; margin-bottom:4px;">
+                      Страница успеха (SuccessURL)
+                    </div>
+                    <div class="input-group">
+                      <input type="text" id="input-tbank-success-url" readonly value="{{ success_url }}" class="form-control tbank-mono" onclick="this.select();" />
+                      <span class="input-group-btn">
+                        <button type="button" class="btn btn-default js-tbank-copy" data-target="#input-tbank-success-url"><i class="fa fa-copy"></i> Копировать</button>
+                      </span>
+                    </div>
+                    <p class="help-block" style="margin-bottom:0;">ЛК Т-Бизнес → Страница успеха → <strong>Собственная</strong>.</p>
+                  </div>
+
+                  <div>
+                    <div style="font-size:12px; font-weight:600; color:#111317; margin-bottom:4px;">
+                      Страница ошибки (FailURL)
+                    </div>
+                    <div class="input-group">
+                      <input type="text" id="input-tbank-fail-url" readonly value="{{ fail_url }}" class="form-control tbank-mono" onclick="this.select();" />
+                      <span class="input-group-btn">
+                        <button type="button" class="btn btn-default js-tbank-copy" data-target="#input-tbank-fail-url"><i class="fa fa-copy"></i> Копировать</button>
+                      </span>
+                    </div>
+                    <p class="help-block" style="margin-bottom:0;">ЛК Т-Бизнес → Страница ошибки → <strong>Собственная</strong>.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Резервная сверка GetState (Cron)
+                  {{ ui.help_tip('cron_getstate', 'Резервная сверка GetState по расписанию (Cron)', 'Подстраховка на случай, если хостинг был недоступен или WAF/Cloudflare заблокировал входящий Webhook от Т-Банка.', 'Настройте один запуск каждые 10 минут для каждой витрины. Выберите HTTPS. Если защита сайта блокирует запрос планировщика, используйте PHP CLI.', 'Что делать', '', 'Кликните ? · варианты и кейсы') }}
+                </label>
+                <div class="col-sm-9">
+                  <div style="margin-bottom: 12px;">
+                    <div style="font-size:12px; font-weight:600; color:#111317; margin-bottom:4px;">
+                      HTTPS-запрос по расписанию <span class="label label-success" style="font-weight:500;">Рекомендуется</span>
+                    </div>
+                    <div class="input-group">
+                      <input type="text" id="input-tbank-cron-url" readonly value="{{ cron_url }}" class="form-control tbank-mono" onclick="this.select();" />
+                      <span class="input-group-btn">
+                        <button type="button" class="btn btn-default js-tbank-copy" data-target="#input-tbank-cron-url"><i class="fa fa-copy"></i> Копировать</button>
+                      </span>
+                    </div>
+                    <input type="hidden" name="payment_tbank_cron_token" value="{{ payment_tbank_cron_token }}" />
+                    <p class="help-block" style="margin-bottom:0;">
+                      Запускает обработку заказа через OpenCart, включая события и настроенные уведомления. Пример для Crontab: <code id="tbank-cron-example">*/10 * * * * curl -fsS "{{ cron_url }}" &gt; /dev/null 2&gt;&amp;1</code>
+                    </p>
+                  </div>
+
+                  <div>
+                    <div style="font-size:12px; font-weight:600; color:#5b6472; margin-bottom:4px;">
+                      PHP CLI · если планировщик не может вызвать HTTPS
+                    </div>
+                    <div class="input-group">
+                      <input type="text" id="input-tbank-cron-cli" readonly value="{{ cron_cli_command }}" class="form-control tbank-mono" onclick="this.select();" />
+                      <span class="input-group-btn">
+                        <button type="button" class="btn btn-default js-tbank-copy" data-target="#input-tbank-cron-cli"><i class="fa fa-copy"></i> Копировать</button>
+                      </span>
+                    </div>
+                    <p class="help-block" style="margin-bottom:0;">
+                      Автономная сверка напрямую с БД и API (восстанавливает остатки при возврате/отмене, очищает старые логи, без отправки клиентских писем). Пример для Crontab: <code>{{ cron_cli_crontab }}</code>
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>

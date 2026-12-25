@@ -1,0 +1,123 @@
+            <!-- TAB 5: TRANSACTIONS -->
+            <div class="tab-pane" id="tab-transactions">
+              <div class="tbank-tx-toolbar">
+                <div class="tbank-tx-filter-bar" role="group" aria-label="Фильтр транзакций">
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter active" data-filter="all">Все</button>
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter" data-filter="hold">Холд (ждут списания)</button>
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter" data-filter="need_closing">Отправить из OpenCart</button>
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter" data-filter="fiscal_review">Сверить чек с кассой</button>
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter" data-filter="external_fiscal">Оформить в кассе</button>
+                  <span data-mark-help="mark_fiscal_queue"></span>
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter" data-filter="reconcile">Требуют сверки</button>
+                  <button type="button" class="btn btn-default btn-sm js-tbank-tx-filter" data-filter="errors">Ошибки / Отмены</button>
+                </div>
+                <div class="tbank-tx-search-wrap">
+                  {% if stores is defined and stores|length > 1 %}
+                  <select id="input-tbank-tx-store-scope" class="form-control input-sm" style="width:auto;" aria-label="Фильтр магазина">
+                    <option value="current" {% if tx_store_scope|default('current') != 'all' %}selected{% endif %}>Текущий магазин</option>
+                    <option value="all" {% if tx_store_scope|default('current') == 'all' %}selected{% endif %}>Все магазины</option>
+                  </select>
+                  {% endif %}
+                  <input type="text" id="input-tbank-tx-search" class="form-control input-sm" style="width:240px;" placeholder="Поиск по #заказа, PaymentId, карте..." />
+                  <span id="tbank-tx-visible-count" class="text-muted" style="font-size:12px;">Показано: {{ transactions|length }} из {{ tx_total|default(transactions|length) }}</span>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-bordered table-hover tbank-transaction-table" id="tbank-tx-table">
+                  <thead>
+                    <tr>
+                      <th>Заказ</th>
+                      <th>PaymentId</th>
+                      <th>Схема и канал</th>
+                      <th class="text-right">Сумма</th>
+                      <th class="text-right">Списано / Возврат</th>
+                      <th>Статус</th>
+                      <th>Обновлено</th>
+                      <th>Действия</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbank-tx-tbody">
+                    {% if transactions %}
+                      {% for tx in transactions %}
+                      <tr class="js-tbank-tx-row tbank-payment-row--{{ tx.payment_tone }}"
+                          data-status="{{ tx.status }}"
+                          data-order="{{ tx.order_id }}"
+                          data-payment-id="{{ tx.payment_id }}"
+                          data-pan="{{ tx.pan|default('') }}"
+                          data-hold="{{ (tx.hold_info is defined and tx.hold_info.is_hold_active) ? '1' : '0' }}"
+                          data-need-closing="{{ tx.needs_closing ? '1' : '0' }}"
+                          data-error="{{ tx.is_error_canceled ? '1' : '0' }}">
+                        <td data-label="Заказ">{% if tx.order_url %}<a href="{{ tx.order_url }}" target="_blank" rel="noopener noreferrer" title="Открыть заказ #{{ tx.order_id }}"><strong>#{{ tx.order_id }}</strong></a>{% else %}<strong>#{{ tx.order_id }}</strong>{% endif %}</td>
+                        <td data-label="Платёж"><span class="tbank-payment-id">{{ tx.payment_id|e('html') }}</span></td>
+                        <td data-label="Способ">{{ tx.pay_type == 'T' ? 'Hold (T)' : '1-stage (O)' }} · {{ tx.payment_channel }}</td>
+                        <td data-label="Сумма" class="text-right tbank-mono">{{ (tx.amount / 100)|number_format(2, '.', ' ') }}</td>
+                        <td data-label="Списано / возвращено" class="text-right tbank-mono">{{ (tx.confirmed_amount / 100)|number_format(2, '.', ' ') }} / {{ (tx.refunded_amount / 100)|number_format(2, '.', ' ') }}{% if tx.released_amount|default(0) > 0 %}<div class="text-muted">Снято с холда {{ (tx.released_amount / 100)|number_format(2, '.', ' ') }}</div>{% endif %}</td>
+                        <td class="tbank-transaction-status">
+                          <strong title="Статус Т-Банка: {{ tx.status|e('html') }}">{{ tx.payment_label|e('html') }}</strong>
+                          {% if tx.hold_info is defined and tx.hold_info.is_hold_active and tx.hold_info.label %}
+                          <div class="tbank-tx-sub {% if tx.hold_info.is_expired or tx.hold_info.is_expiring_soon %}text-danger{% else %}text-warning{% endif %}" style="font-weight:600;">
+                            <i class="fa fa-clock-o"></i> {{ tx.hold_info.label }}
+                          </div>
+                          {% endif %}
+                          {% if tx.fiscal_summary %}
+                          <div class="tbank-tx-sub text-muted">{{ tx.fiscal_summary|e('html') }}</div>
+                          {% endif %}
+                          {% if tx.fiscal_evidence_label %}
+                          <div class="tbank-tx-sub text-muted">{{ tx.fiscal_evidence_label|e('html') }}</div>
+                          {% endif %}
+                          {% if tx.closing_help %}
+                          <details class="tbank-closing-help">
+                            <summary>Как оформить зачёт предоплаты</summary>
+                            <div>{{ tx.closing_help|e('html') }}</div>
+                            <a href="https://developer.tbank.ru/eacq/scenarios/fiscalization/" target="_blank" rel="noopener noreferrer">Условия Т-Банка</a>
+                          </details>
+                          {% endif %}
+                        {% if tx.closing_review %}
+                          <details class="tbank-fiscal-actions">
+                            <summary>Сверить чек в кассе</summary>
+                          <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_review_key }}" data-outcome="found">Чек найден в кассе</button>
+                          <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="resolve_closing_receipt" data-payment-id="{{ tx.payment_id }}" data-attempt="{{ tx.closing_review_key }}" data-outcome="absent">Касса подтвердила отсутствие</button>
+                          <span data-mark-help="mark_fiscal_review"></span>
+                          </details>
+                          {% elseif tx.needs_closing %}
+                          <button type="button" class="btn btn-xs btn-info js-tbank-action" data-action="closing_receipt" data-payment-id="{{ tx.payment_id }}">Отправить закрывающий чек</button>
+                          <span data-mark-help="mark_fiscal_send"></span>
+                          {% endif %}
+                          </td>
+                        <td data-label="Обновлён" class="tbank-mono" style="white-space:nowrap;">{{ tx.date_modified }}</td>
+                        <td class="tbank-transaction-actions">
+                          <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="sync" data-payment-id="{{ tx.payment_id }}">Сверить</button>
+                          {% if tx.can_reconcile_order %}
+                          <button type="button" class="btn btn-xs btn-warning js-tbank-action" data-action="reconcile_order" data-payment-id="{{ tx.payment_id }}" title="Подтвердить фактические остатки и завершить синхронизацию заказа"><i class="fa fa-wrench"></i> Завершить сверку</button>
+                          {% endif %}
+                          {% if tx.can_capture %}
+                          <button type="button" class="btn btn-xs btn-success js-tbank-action" data-action="confirm" data-payment-id="{{ tx.payment_id }}">Списать</button>
+                          {% endif %}
+                          {% if tx.can_release %}
+                          <button type="button" class="btn btn-xs btn-danger js-tbank-action" data-action="cancel" data-payment-id="{{ tx.payment_id }}" title="Снять резерв с карты покупателя">Отменить холд</button>
+                          {% elseif tx.can_refund %}
+                          <button type="button" class="btn btn-xs btn-danger js-tbank-action" data-action="cancel" data-payment-id="{{ tx.payment_id }}">Возврат</button>
+                          {% endif %}
+                          {% if tx.closing_receipt_sent %}
+                          <span class="label label-success" title="Закрывающий чек (полный расчёт) уже отправлен">{% if tx.closing_receipt_state == "verified" %}Подтверждён в кассе{% else %}Чек закрытия отправлен{% endif %}</span>
+                          {% if tx.marking_codes_count is defined and tx.marking_codes_count > 0 %}
+                          <button type="button" class="btn btn-xs btn-default js-tbank-action" data-action="view_marking" data-payment-id="{{ tx.payment_id }}" title="Посмотреть коды DataMatrix («Честный Знак»), переданные в закрывающем чеке"><i class="fa fa-qrcode"></i> ЧЗ: {{ tx.marking_codes_count }}</button>
+                          {% endif %}
+                          {% endif %}
+                        </td>
+                      </tr>
+                      {% endfor %}
+                    {% else %}
+                      <tr><td colspan="8" class="text-center text-muted" style="padding:24px;">Транзакций пока нет. После первого заказа здесь появятся платежи и кнопки управления.</td></tr>
+                    {% endif %}
+                  </tbody>
+                </table>
+              </div>
+              <div id="tbank-tx-pagination" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;">
+                <span class="text-muted small" id="tbank-tx-page-info">Страница {{ tx_page|default(1) }} из {{ tx_total_pages|default(1) }}</span>
+                <div class="btn-group btn-group-sm" id="tbank-tx-pager-btns">
+                  <button type="button" class="btn btn-default js-tbank-tx-page" data-page="{{ (tx_page|default(1) > 1) ? (tx_page - 1) : 1 }}" {% if tx_page|default(1) <= 1 %}disabled{% endif %}>&laquo; Назад</button>
+                  <button type="button" class="btn btn-default js-tbank-tx-page" data-page="{{ (tx_page|default(1) < tx_total_pages|default(1)) ? (tx_page + 1) : tx_total_pages|default(1) }}" {% if tx_page|default(1) >= tx_total_pages|default(1) %}disabled{% endif %}>Вперёд &raquo;</button>
+                </div>
+              </div>
+            </div>

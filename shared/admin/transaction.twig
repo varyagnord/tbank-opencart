@@ -1,0 +1,99 @@
+<div class="modal fade @code@-txm" id="{{ acquiring_dialog_id }}" tabindex="-1" role="dialog" aria-labelledby="{{ acquiring_dialog_id }}-title">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <button type="button" class="close" data-dismiss="modal" aria-label="Закрыть"><span aria-hidden="true">&times;</span></button>
+        <h4 class="@code@-txm-title" id="{{ acquiring_dialog_id }}-title">Операция по платежу {{ acquiring_dialog_name|e("html") }}</h4>
+        <div class="@code@-txm-subtitle" id="{{ acquiring_dialog_id }}-subtitle"></div>
+      </div>
+      <div class="modal-body">
+        <div class="@code@-txm-callout @code@-txm-receipt-result" tabindex="-1" role="status" style="display:none;"></div>
+        <div class="js-@code@-closing-rows help-block" aria-live="polite"></div>
+        <div class="@code@-txm-loading" id="{{ acquiring_dialog_id }}-loading">
+          <i class="fa fa-spinner fa-spin"></i> Загрузка состава заказа и параметров чека...
+        </div>
+        <div id="{{ acquiring_dialog_id }}-content" style="display:none;">
+          <div class="@code@-txm-callout" id="{{ acquiring_dialog_id }}-callout"></div>
+
+          <div class="@code@-txm-modes" id="{{ acquiring_dialog_id }}-modes" style="display:none;">
+            <button type="button" class="@code@-txm-mode-btn is-active" data-mode="full" id="{{ acquiring_dialog_id }}-mode-full">Вся сумма</button>
+            <button type="button" class="@code@-txm-mode-btn" data-mode="items" id="{{ acquiring_dialog_id }}-mode-items">Частично по позициям</button>
+          </div>
+
+          <div id="{{ acquiring_dialog_id }}-pane-full">
+            <div class="@code@-txm-full-card">
+              <div>
+                <div class="@code@-txm-full-label" id="{{ acquiring_dialog_id }}-full-label">Полная сумма операции</div>
+                <div class="@code@-txm-full-meta" id="{{ acquiring_dialog_id }}-full-meta"></div>
+              </div>
+              <div class="@code@-txm-full-sum" id="{{ acquiring_dialog_id }}-full-sum">0,00 ₽</div>
+            </div>
+            <button type="button" class="@code@-txm-custom-toggle" id="{{ acquiring_dialog_id }}-btn-to-custom-from-full" style="display:none;">Указать сумму возврата</button>
+          </div>
+
+          <div id="{{ acquiring_dialog_id }}-pane-items" style="display:none;">
+            <div class="@code@-txm-table-wrap">
+              <table class="@code@-txm-table @code@-txm-items">
+                <thead>
+                  <tr>
+                    <th style="width:32px; text-align:center;"><input type="checkbox" id="{{ acquiring_dialog_id }}-check-all" title="Выбрать / снять все позиции" /></th>
+                    <th>Позиция заказа</th>
+                    <th style="width:108px; text-align:center;">Кол-во</th>
+                    <th style="width:105px; text-align:right;">Сумма</th>
+                  </tr>
+                </thead>
+                <tbody id="{{ acquiring_dialog_id }}-items-body"></tbody>
+              </table>
+            </div>
+            <div id="{{ acquiring_dialog_id }}-discount-note" style="display:none; font-size:11.5px; color:#64748b; margin-bottom:6px;"></div>
+            <div class="@code@-txm-mark-warn-box" id="{{ acquiring_dialog_id }}-mark-partial-box" style="display:none;">
+              <label style="display:flex;align-items:flex-start;gap:7px;margin:0;cursor:pointer;font-weight:500;">
+                <input type="checkbox" id="{{ acquiring_dialog_id }}-mark-partial-confirm" style="margin-top:2px;flex-shrink:0;" />
+                <span id="{{ acquiring_dialog_id }}-mark-partial-text"></span>
+              </label>
+            </div>
+            <div class="@code@-txm-mark-warn-box" id="{{ acquiring_dialog_id }}-verify-basket-box" style="display:none;">
+              <label style="display:flex;align-items:flex-start;gap:7px;margin:0;cursor:pointer;font-weight:500;">
+                <input type="checkbox" id="{{ acquiring_dialog_id }}-verify-basket" style="margin-top:2px;flex-shrink:0;" />
+                <span>Я сверил выбранные позиции и их цены с заказом после отмены.</span>
+              </label>
+            </div>
+            <button type="button" class="@code@-txm-custom-toggle" id="{{ acquiring_dialog_id }}-btn-to-custom">Указать произвольную сумму (компенсация / скидка без возврата товара)</button>
+          </div>
+
+          <div id="{{ acquiring_dialog_id }}-pane-custom" style="display:none;">
+            <div class="@code@-txm-custom-box">
+              <label for="{{ acquiring_dialog_id }}-custom-rub">Сумма операции</label>
+              <div class="input-group" style="max-width:240px;">
+                <input type="text" class="form-control" id="{{ acquiring_dialog_id }}-custom-rub" placeholder="Например: 500.00" autocomplete="off" />
+                <span class="input-group-addon" id="{{ acquiring_dialog_id }}-custom-curr">₽</span>
+              </div>
+              <div style="font-size:11.5px; color:#64748b; margin-top:6px;">
+                Используйте только для скидки или компенсации без возврата конкретных позиций (сумма распределится по строкам чека пропорционально).
+              </div>
+            </div>
+            <button type="button" class="@code@-txm-custom-toggle" id="{{ acquiring_dialog_id }}-btn-to-items">&larr; Вернуться к выбору позиций заказа</button>
+          </div>
+
+          <div id="{{ acquiring_dialog_id }}-pane-marking-view" style="display:none;"></div>
+
+          <div id="{{ acquiring_dialog_id }}-pane-reconcile" style="display:none;"></div>
+
+          <div class="@code@-txm-summary" id="{{ acquiring_dialog_id }}-summary">
+            <div class="@code@-txm-summary-main" id="{{ acquiring_dialog_id }}-summary-main">Итого: 0,00 ₽</div>
+            <div class="@code@-txm-summary-sub" id="{{ acquiring_dialog_id }}-summary-sub"></div>
+          </div>
+
+          <div class="@code@-txm-alert" role="alert" tabindex="-1" id="{{ acquiring_dialog_id }}-error" style="display:none;"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="@code@-txm-footer-note" id="{{ acquiring_dialog_id }}-footer-note"></div>
+        <div class="@code@-txm-footer-actions">
+          <button type="button" class="btn btn-default @code@-txm-dismiss" data-dismiss="modal">Отмена</button>
+          <button type="button" class="btn btn-primary @code@-txm-submit" id="{{ acquiring_dialog_id }}-submit">Подтвердить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

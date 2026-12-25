@@ -34,6 +34,18 @@ if (is_file($third.'Module.php')) {
         $acq->provider->decision('capture','held',true)!=='full_only') exit(7);
     if ($acq->provider->port('verify')->verify(['raw'=>'invalid'])) exit(8);
     $main = OpenCarter\Tbank\Provider\Bank::module();
+    $form = OpenCarter\Tbank\Provider\Bank::form('sample_',array(
+        'order_statuses'=>array(array('order_status_id'=>17,'name'=>'A <script> & B')),
+        'sample_order_status_new'=>17
+    ));
+    if ($form['acquiring_sections']!==$main->sections() || count($form['status_fields'])!==6) exit(41);
+    foreach ($form['status_fields'] as $status) {
+        $html = $status['input'];
+        if (strpos($html,'name="sample_'.$status['key'].'"')===false ||
+            strpos($html,'js-tbank-order-status-select')===false ||
+            strpos($html,'A &lt;script&gt; &amp; B')===false ||
+            ($status['key']==='order_status_new')!==(strpos($html,'value="17" selected')!==false)) exit(42);
+    }
     $scope = $acq->module->sections();
     if (array_keys($scope)!==array_keys($main->sections())) exit(9);
     $left = OpenCarter\Tbank\Core\Controls::navigation($main,'example',array(),$scope,'connection');

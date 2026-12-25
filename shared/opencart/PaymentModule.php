@@ -51,6 +51,15 @@ final class PaymentModule
         return $sections;
     }
 
+    public function statusFields()
+    {
+        $fields = [];
+        foreach (($this->profile['status_fields'] ?? []) as $key=>$field) {
+            if ($this->supported($field)) $fields[$key] = $field;
+        }
+        return $fields;
+    }
+
     public function channels()
     {
         return array_filter($this->profile['channels'], function ($channel) {

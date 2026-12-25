@@ -39,6 +39,31 @@ final class Controls
         return $html.'</ul>';
     }
 
+    public static function statusChoices(array $rows,$placeholder=null)
+    {
+        $choices = $placeholder===null ? [] : [0=>$placeholder];
+        foreach ($rows as $item) {
+            $id = (int)$item['order_status_id'];
+            if ($id>0) $choices[$id] = $item['name'];
+        }
+        return $choices;
+    }
+
+    public static function statusFields(PaymentModule $module,$prefix,array $data,$code)
+    {
+        $result = [];
+        foreach ($module->statusFields() as $key=>$item) {
+            $placeholder = !empty($item['allow_none']) ? '— Не менять статус заказа (только запись в историю) —' : null;
+            $choices = self::statusChoices($data['order_statuses'] ?? [],$placeholder);
+            $spec = ['type'=>'select','choices'=>$choices,'id'=>'acq-'.$key,'class'=>'js-'.$code.'-order-status-select'];
+            $item['key'] = $key;
+            $item['name'] = $prefix.$key;
+            $item['input'] = self::field($spec,$item['name'],$data[$item['name']] ?? 0);
+            $result[] = $item;
+        }
+        return $result;
+    }
+
     public static function settingsRows(PaymentModule $module,$prefix,array $inputs)
     {
         $rows = [];
@@ -63,7 +88,8 @@ final class Controls
         $type = $spec['type'];
         if ($type === 'select') {
             $id = isset($spec['id']) ? ' id="'.self::escape($spec['id']).'"' : '';
-            $html = '<select name="'.$name.'"'.$id.' class="form-control">';
+            $extra = isset($spec['class']) ? ' '.self::escape($spec['class']) : '';
+            $html = '<select name="'.$name.'"'.$id.' class="form-control'.$extra.'">';
             foreach ($spec['choices'] as $key=>$label) {
                 $html .= '<option value="'.self::escape($key).'"'.((string)$key===(string)$value ? ' selected' : '').'>'.self::escape($label).'</option>';
             }

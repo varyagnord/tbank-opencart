@@ -1,0 +1,44 @@
+            <!-- TAB 3: ORDER STATUSES -->
+            <div class="tab-pane" id="tab-statuses">
+              <div class="tbank-section-box">
+                <strong>Автоматическая смена статусов заказа и уведомления покупателя:</strong> укажите статус OpenCart для каждого события оплаты (или выберите «Не менять статус заказа», если статусами управляет CRM/1С — событие всё равно запишется в историю заказа с номером <code>PaymentId</code>). Для <code>AUTHORIZED</code> и <code>CONFIRMED</code> можно отдельно управлять отправкой e-mail уведомления покупателю (<code>notify</code>).
+                {% if url_order_statuses %} <a href="{{ url_order_statuses }}">Редактировать список статусов</a>.{% endif %}
+              </div>
+              {% for sf in status_fields %}
+              <div class="form-group">
+                <label class="col-sm-4 control-label">
+                  {{ sf.label }}
+                  {{ ui.help_tip(sf.id, sf.label, sf.tip, 'Система → Локализация → Статусы заказов.', 'Где настроить', '', sf.cue) }}
+                </label>
+                <div class="col-sm-8">
+                  {{ sf.input|raw }}
+                  {% if sf.key == 'order_status_authorized' %}
+                  <div class="checkbox" style="margin-top:6px; margin-bottom:2px;">
+                    <label>
+                      <input type="checkbox" id="input-tbank-notify-authorized" name="payment_tbank_notify_authorized" value="1" {% if payment_tbank_notify_authorized %}checked{% endif %} />
+                      Уведомлять покупателя по e-mail (<code>notify</code>) при заморозке средств (холд)
+                    </label>
+                  </div>
+                  <div id="tbank-create-hold-status-wrap" style="{% if hold_status_exists %}display:none;{% endif %}margin-top:8px;">
+                    <button type="button" id="btn-tbank-create-hold-status" class="btn btn-default btn-sm">
+                      <i class="fa fa-plus-circle"></i> Создать статус «Оплата заморожена на карте»
+                    </button>
+                    <span class="help-inline text-muted" style="font-size:12px; margin-left:8px;">Добавит отдельный статус в OpenCart и сразу выберет его выше.</span>
+                  </div>
+                  <div id="tbank-auth-same-status-warn" class="alert alert-warning" style="display:none; margin:8px 0 0; padding:8px 11px; font-size:12px;">
+                    <i class="fa fa-exclamation-triangle"></i>
+                    В двухстадийной схеме (T) статус <strong>Холдирование (AUTHORIZED)</strong> совпадает со статусом <strong>Оплачен (CONFIRMED)</strong> или <strong>Ожидает оплаты (NEW)</strong>. Менеджерам будет сложно отличить замороженный холд от уже списанной оплаты — рекомендуем выбрать отдельный статус «Оплата заморожена на карте».
+                  </div>
+                  {% endif %}
+                  {% if sf.key == 'order_status_confirmed' %}
+                  <div class="checkbox" style="margin-top:6px; margin-bottom:0;">
+                    <label>
+                      <input type="checkbox" id="input-tbank-notify-confirmed" name="payment_tbank_notify_confirmed" value="1" {% if payment_tbank_notify_confirmed %}checked{% endif %} />
+                      Уведомлять покупателя по e-mail (<code>notify</code>) при подтверждённой оплате (отключите, если письма шлёт CRM / 1С)
+                    </label>
+                  </div>
+                  {% endif %}
+                </div>
+              </div>
+              {% endfor %}
+            </div>

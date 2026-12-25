@@ -1,0 +1,33 @@
+            <!-- TAB 6: LOGS -->
+            <div class="tab-pane" id="tab-logs">
+              <div class="form-group">
+                <label class="col-sm-3 control-label">
+                  Логирование и маскирование
+                  {{ ui.help_tip('logging_and_masking', 'Журнал отладки и маскирование секретов', 'Фиксирует запросы Init/Confirm/Cancel/GetState и входящие Webhook в базе данных и в файле лога OpenCart для быстрой диагностики.', '', '', '', 'Кликните ? · разбор вариантов') }}
+                </label>
+                <div class="col-sm-9">
+                  <label class="checkbox-inline"><input type="checkbox" name="payment_tbank_logging_enabled" value="1" {% if payment_tbank_logging_enabled %}checked{% endif %} /> Включить журнал API и Webhook</label>
+                  <label class="checkbox-inline"><input type="checkbox" name="payment_tbank_mask_sensitive" value="1" {% if payment_tbank_mask_sensitive %}checked{% endif %} /> Маскировать Password, Token, PAN</label>
+                  <button type="button" id="btn-tbank-clear-logs" class="btn btn-danger btn-xs pull-right"><i class="fa fa-trash"></i> Очистить журнал</button>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-striped table-condensed">
+                  <thead><tr><th>Время</th><th>Уровень</th><th>Метод</th><th>Данные</th></tr></thead>
+                  <tbody id="tbank-log-rows">
+                    {% if recent_logs %}
+                      {% for log in recent_logs %}
+                      <tr>
+                        <td class="tbank-mono" style="white-space:nowrap;">{{ log.date_added }}</td>
+                        <td><strong>{{ log.level }}</strong></td>
+                        <td><code class="tbank-mono">{{ log.method }}</code></td>
+                        <td><pre style="max-height:110px;overflow:auto;margin:0;font-size:11px;">{{ log.payload }}</pre></td>
+                      </tr>
+                      {% endfor %}
+                    {% else %}
+                      <tr><td colspan="4" class="text-center text-muted" style="padding:20px;">Журнал отладки пуст.</td></tr>
+                    {% endif %}
+                  </tbody>
+                </table>
+              </div>
+            </div>
