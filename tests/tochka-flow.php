@@ -21,11 +21,16 @@ function blocked410($call)
 class Fixture410
 {
     public $sql;
+    public $rules = [];
+    public $failAudit = false;
     public function __construct($database) { $this->sql = new mysqli('qadb','root','',$database); }
     public function countAffected() { return $this->sql->affected_rows; }
     public function escape($s) { return $this->sql->real_escape_string($s); }
     public function query($s)
     {
+        if ($this->failAudit && strpos($s,'INSERT INTO test_acquiring_tochka_operations_events')===0) {
+            throw new DomainException('audit unavailable');
+        }
         $r = $this->sql->query($s);
         if (!$r) throw new Exception($this->sql->error);
         if ($r===true) return;
@@ -37,6 +42,7 @@ class Fixture410
     {
         $values = ['client_code'=>'1234567ab','retailer'=>'200000000001097','status'=>1,'checked'=>1,'paid'=>2,'fiscal'=>'advance'];
         $key = preg_replace('/^(payment_)?tochka_/','',$key);
+        if (isset($this->rules[$key])) return $this->rules[$key];
         return isset($values[$key]) ? $values[$key] : null;
     }
 }
@@ -45,11 +51,16 @@ $app = new C\Module($db);
 $journal = new C\OperationJournal($db,'tochka');
 $journal->install();
 $journal->install();
-$db->query('DELETE FROM test_acquiring_tochka_operations');
-$db->query('CREATE TEMPORARY TABLE test_acquiring_order_product AS SELECT 1 order_id, 2 order_product_id, 2 quantity, 1220 total, 0 tax, "QA" name');
-$db->query('CREATE TEMPORARY TABLE test_acquiring_order_total AS SELECT 1 order_id,"total" code,1220 value');
+foreach (['operations','operations_movements','operations_events','operations_inbox'] as $table) $db->query('DELETE FROM test_acquiring_tochka_'.$table);
+$db->query('DELETE FROM test_acquiring_acquiring_owner');
+$db->query('CREATE TEMPORARY TABLE test_acquiring_order AS SELECT 1 order_id,0 store_id,"RUB" currency_code,"tochka" payment_code,1220 total,1 currency_value');
+$db->query('INSERT INTO test_acquiring_order VALUES(2,0,"RUB","tochka",1220,1)');
+$db->query('CREATE TEMPORARY TABLE test_acquiring_order_option (order_id INT,order_option_id INT)');
+$db->query('CREATE TEMPORARY TABLE test_acquiring_order_product AS SELECT 1 order_id, 2 order_product_id, 1 product_id, 2 quantity, 1220 total, 0 tax, "QA" name');
+$db->query('CREATE TEMPORARY TABLE test_acquiring_product AS SELECT 1 product_id,1 tax_class_id');
+$db->query('CREATE TEMPORARY TABLE test_acquiring_order_total AS SELECT 1 order_id,1 order_total_id,"total" code,1220 value');
 $payment = ['customerCode'=>'1234567ab','merchantId'=>'200000000001097','operationId'=>'op1','amount'=>1220,'paymentType'=>'card',
-    'status'=>'APPROVED','Order'=>[],'paymentLink'=>'https://example.org/pay'];
+    'status'=>'APPROVED','paidAt'=>'2026-01-01T22:30:00+03:00','Order'=>[],'paymentLink'=>'https://example.org/pay'];
 $posts = [];
 $requests = [];
 $docs = [];
@@ -76,6 +87,7 @@ $http = function ($method,$url,$auth,$body) use (&$payment,&$posts,&$requests,&$
     return [200,['Data'=>$data]];
 };
 $api = new C\Uapi($http,'1234567ab','200000000001097','fake');
+check410(count($api->retailers())===1,'retailer discovery');
 $dk = new C\DigitalKassa($http,'qa','fixture','fake');
 $app->provider = new C\Provider($api,$api,['diagnose'=>$api,'lookup'=>$api,'refund'=>$api,'capture'=>$api],
     ['refund'=>['phases'=>['paid'],'partial'=>true],'capture'=>['phases'=>['held'],'partial'=>false]],new C\CommerceServices($api,$api,$dk,$dk));
@@ -85,6 +97,14 @@ $url = $service->start($order,122000,'https://shop.example.org','https://shop.ex
 check410($url===$payment['paymentLink'],'redirect');
 blocked410(function () use ($service,$order) { $service->start($order,122000,'https://shop.example.org','https://shop.example.org/return'); });
 $lost = $journal->get(1);
+check410($journal->hasOpenProfile($app->identity()),'guard profile switch');
+$journal->wake($lost,'test');
+$journal->wake($lost,'test');
+check410($db->query('SELECT * FROM test_acquiring_tochka_operations_inbox')->num_rows===1,'duplicate webhook');
+$db->query('UPDATE test_acquiring_order_product SET name="QB"');
+blocked410(function () use ($service) { $service->sync(1); });
+check410(!$docs,'changed basket must not issue receipt');
+$db->query('UPDATE test_acquiring_order_product SET name="QA"');
 unset($lost['id']);
 $lost['busy'] = 'create';
 $journal->save($lost);
@@ -94,7 +114,13 @@ $paid = $service->sync(1);
 check410($paid['docs']['advance']['state']==='registered' && count($docs)===1,'GET after timeout');
 $history = 0;
 $effect = function () use (&$history) { $history++; };
-$service->apply($paid,$effect);
+blocked410(function () use ($service,$paid,$effect) {
+    $service->apply($paid,function ($row) use ($effect) { $effect(); throw new DomainException('process stopped'); });
+});
+$interrupted = $journal->get(1);
+blocked410(function () use ($service,$interrupted,$effect) { $service->apply($interrupted,$effect,function () { return false; }); });
+$service->apply($interrupted,$effect,function () { return true; });
+check410($journal->get(1)['applied']==='done','recover history marker');
 blocked410(function () use ($service,$paid,$effect) { $service->apply($paid,$effect); });
 check410($history===1,'duplicate history');
 $service->sync(1,'close',[0=>1]);
@@ -114,6 +140,7 @@ blocked410(function () use ($service) { $service->sync(1); });
 $payment['merchantId'] = 'invalid';
 blocked410(function () use ($service) { $service->sync(1); });
 check410(count(array_keys($posts,'refund'))===1,'single refund');
+check410($journal->expected($app->identity(),'2026-01-01')===['op1'=>122000],'independent settlement snapshot');
 $rows = $api->settlements('2026-01-01');
 check410(C\Reconciliation::compare(['op1'=>122000],$rows)===['op1'=>'matched'],'report');
 check410(C\Reconciliation::compare([],array_merge($rows,$rows))===['op1'=>'duplicate'],'duplicate report');
@@ -134,7 +161,9 @@ $db->query('UPDATE test_acquiring_tochka_operations SET due_at=UTC_TIMESTAMP()')
 check410($journal->claimDue()===1 && !$journal->claimDue(),'exclusive worker');
 $ledger = $app->billing($db);
 $ledger->install();
+$db->query('DELETE FROM test_acquiring_tochka_billing_proofs');
 $db->query('DELETE FROM test_acquiring_tochka_billing_operations');
+$db->query('DELETE FROM test_acquiring_tochka_billing_operations_events');
 $subscription['ref'] = 'submerchant';
 $ledger->enroll(10,$subscription,'v1',time()+120);
 blocked410(function () use ($ledger) { $ledger->run(10,1); });
@@ -165,6 +194,8 @@ $payment['paymentLinkId'] = 'second';
 $second = ['order'=>2,'owner'=>$app->identity(),'ref'=>'second','id'=>'op2','phase'=>'pending','busy'=>'',
     'amount'=>122000,'hold'=>true,'mode'=>'card','returned'=>0,'group'=>'qa','route'=>'advance',
     'email'=>'buyer@example.org','site'=>'https://shop.example.org','items'=>$row['items'],'tax'=>'osn'];
+$second['fingerprint'] = $service->fingerprint(2,0,122000);
+$second['store'] = 0;
 $journal->save($second);
 $service->sync(2,'capture');
 blocked410(function () use ($service) { $service->sync(2,'capture'); });
@@ -179,4 +210,57 @@ check410($part['refund']['kind']==='returnAdvance','return unused');
 blocked410(function () use ($service) { $service->sync(2,'close',[0=>2]); });
 $part = $service->sync(2,'close',[0=>1]);
 check410($part['deliveries']['close0']['amount']===61000,'offset remaining');
+$events = $journal->timeline(1);
+check410(count($events)>5 && strpos(json_encode($events),'example.org')===false,'redacted audit');
+$split = ['route'=>'advance','delivered'=>[0=>1],'items'=>[['quantity'=>2]]];
+check410(C\Fulfilment::refundKind($split,[0=>1],'waiting')==='returnAdvance','return waiting');
+check410(C\Fulfilment::refundKind($split,[0=>1],'delivered')==='return','return delivered');
+blocked410(function () use ($split) { C\Fulfilment::refundKind($split,[0=>1],'auto'); });
+blocked410(function () use ($split) { C\Fulfilment::refundKind($split,[0=>2],'delivered'); });
+$journal->postpone(1,1);
+check410($journal->get(1)['rev']===(int)$events[0]['rev'],'stale lease');
+$old = $journal->get(1);
+$old['settled'] = false;
+$journal->save($old,'recovery');
+for ($i=0;$i<10;$i++) $journal->postpone(1,$journal->get(1)['rev']);
+check410($db->query('SELECT due_at FROM test_acquiring_tochka_operations WHERE order_id=1')->row['due_at']===null,'manual review after repeated failures');
+$db->query('INSERT INTO test_acquiring_order VALUES(3,0,"RUB","tochka",1220,1)');
+$db->query('INSERT INTO test_acquiring_order_product VALUES(3,3,1,2,1220,0,"QA")');
+$order['order_id'] = 3;
+$payment['status'] = 'CREATED';
+$payment['Order'] = [];
+$payment['operationId'] = 'expired3';
+$service->start($order,122000,'https://shop.example.org','https://shop.example.org/return');
+$first = $journal->get(3);
+blocked410(function () use ($service,$order) { $service->start($order,122000,'https://shop.example.org','https://shop.example.org/return'); });
+$payment['status'] = 'EXPIRED';
+$service->sync(3);
+$payment['status'] = 'CREATED';
+$payment['operationId'] = 'new3';
+$service->start($order,122000,'https://shop.example.org','https://shop.example.org/return');
+check410($journal->get(3)['ref']!==$first['ref'] && count($journal->timeline(3))===5,'new attempt only after expiration');
+blocked410(function () use ($journal,$first) { $journal->save($first); });
+$current = $journal->get(3);
+$db->failAudit = true;
+blocked410(function () use ($journal,$current) { $journal->save($current,'rollback'); });
+$db->failAudit = false;
+check410($journal->get(3)===$current && count($journal->timeline(3))===5,'atomic journal rollback');
+$db->query('INSERT INTO test_acquiring_product VALUES(2,2)');
+$db->query('INSERT INTO test_acquiring_order_product VALUES(3,4,2,1,100,0,"QC")');
+$db->rules = ['class_2_vat'=>'vat22','class_2_object'=>'service'];
+$basket = $service->basket($order,132000);
+check410($basket[0]['vat']==='none' && $basket[1]['vat']==='vat22' && $basket[1]['type']==='service','mixed rates');
+$body = C\DigitalKassa::document(['email'=>'qa@example.org','site'=>'https://shop.example.org','items'=>$basket,
+    'amount'=>132000,'tax'=>'osn'],'advance');
+check410($body['items'][0]['vat']===6 && $body['items'][1]['vat']===12,'mixed advance VAT');
+$docs[] = $body;
+$db->rules['class_2_object']='blocked';
+blocked410(function () use ($service,$order) { $service->basket($order,132000); });
+$expected = $reported = [];
+for ($i=0;$i<10000;$i++) {
+    $expected['movement'.$i] = $i+1;
+    $reported[] = ['id'=>'movement'.$i,'amount'=>$i+1];
+}
+$counts = array_count_values(C\Reconciliation::compare($expected,$reported));
+check410($counts===['matched'=>10000],'large report');
 echo json_encode(['requests'=>$requests,'receipts'=>$docs]),"\n";

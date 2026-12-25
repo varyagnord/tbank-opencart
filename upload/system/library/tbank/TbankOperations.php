@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/Core/Checkout.php';
+require_once __DIR__.'/Application/OrderOwner.php';
 
 /** Durable state shared by checkout, the order event and both reconciliation workers. */
 final class TbankOperations implements \OpenCarter\Acquiring\Core\AttemptRepository, \OpenCarter\Acquiring\Core\ClosingQueue
@@ -13,6 +14,7 @@ final class TbankOperations implements \OpenCarter\Acquiring\Core\AttemptReposit
 
     public static function install($db): void
     {
+        \OpenCarter\Acquiring\Core\OrderOwner::install($db);
         $db->query("CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "tbank_init` (
             `order_id` INT NOT NULL, `store_id` INT NOT NULL, `reference` VARCHAR(50) NOT NULL,
             `snapshot` MEDIUMTEXT NOT NULL, `created_at` BIGINT NOT NULL, `check_after` BIGINT NOT NULL,
@@ -36,6 +38,10 @@ final class TbankOperations implements \OpenCarter\Acquiring\Core\AttemptReposit
 
     public function reserveInit(int $orderId, int $storeId, array $transaction): bool
     {
+        if (!$this->db->query("SHOW TABLES LIKE '".DB_PREFIX."acquiring_owner'")->num_rows) {
+            \OpenCarter\Acquiring\Core\OrderOwner::install($this->db);
+        }
+        if (!\OpenCarter\Acquiring\Core\OrderOwner::acquire($this->db,$storeId,$orderId,'tbank')) return false;
         $reference = $this->db->escape($transaction['tbank_order_id']);
         $snapshot = json_encode($transaction, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($snapshot === false) {

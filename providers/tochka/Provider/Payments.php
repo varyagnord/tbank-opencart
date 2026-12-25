@@ -28,10 +28,12 @@ final class Payments
         $id = (int)$order['order_id'];
         $rate = (float)$order['currency_value'];
         $rows = [];
-        foreach ($this->db->query("SELECT * FROM ".DB_PREFIX."order_product WHERE order_id=".$id." ORDER BY order_product_id")->rows as $item) {
+        foreach ($this->db->query("SELECT op.*,p.tax_class_id FROM ".DB_PREFIX."order_product op LEFT JOIN ".DB_PREFIX."product p ON p.product_id=op.product_id WHERE op.order_id=".$id." ORDER BY op.order_product_id")->rows as $item) {
             $qty = (int)$item['quantity'];
             if ($qty<1 || $qty!=(float)$item['quantity']) throw new \DomainException('Количество товара');
-            $rows[] = ['name'=>$item['name'],'quantity'=>$qty,'type'=>$this->app->value('object'),
+            if (!isset($item['tax_class_id'])) throw new \DomainException('Не найден налоговый класс товара');
+            $rule = $this->app->productRule((int)$item['tax_class_id']);
+            $rows[] = ['name'=>$item['name'],'quantity'=>$qty,'type'=>$rule['object'],'vat'=>$rule['vat'],
                 'weight'=>(int)round(100*$rate*($item['total']+$qty*$item['tax']))];
         }
         foreach ($this->db->query("SELECT * FROM ".DB_PREFIX."order_total WHERE order_id=".$id)->rows as $row) {
@@ -50,11 +52,41 @@ final class Payments
             $extra = $costs[$i]%$qty;
             $price = (int)floor($costs[$i]/$qty);
             foreach ([$qty-$extra,$extra] as $inc=>$count) if ($count) {
-                $items[] = ['name'=>$row['name'],'quantity'=>$count,'price'=>$price+$inc,'vat'=>$this->app->value('vat'),'type'=>$row['type']];
+                $items[] = ['name'=>$row['name'],'quantity'=>$count,'price'=>$price+$inc,'vat'=>$row['vat'] ?? $this->app->value('vat'),'type'=>$row['type']];
             }
         }
         if (ReceiptPlan::total($items)!==$amount) throw new \DomainException('Проверьте сумму');
         return $items;
+    }
+
+    public function fingerprint($id,$store,$amount)
+    {
+        $id = (int)$id;
+        $order = $this->db->query("SELECT * FROM `".DB_PREFIX."order` WHERE order_id=".$id)->row;
+        $method = $order['payment_code'] ?? '';
+        if (!$method && !empty($order['payment_method'])) {
+            $payment = json_decode($order['payment_method'],true);
+            $method = $payment['code'] ?? '';
+        }
+        if (!$order || (int)$order['store_id']!==$store || $order['currency_code']!=='RUB'
+            || !in_array($method,[Module::CODE,Module::CODE.'.'.Module::CODE],true)
+            || (int)round(100*(float)$order['total']*(float)$order['currency_value'])!==$amount) {
+            throw new \DomainException('Изменились параметры заказа. Нужна сверка.');
+        }
+        $parts = [array_intersect_key($order,array_flip(['store_id','customer_id','email','total','currency_code','currency_value']))];
+        foreach (['order_product','order_option','order_total'] as $name) {
+            $parts[] = $this->db->query("SELECT * FROM ".DB_PREFIX.$name." WHERE order_id=".$id." ORDER BY ".$name."_id")->rows;
+        }
+        $json = json_encode($parts);
+        if (!$json) throw new \DomainException('Не удалось проверить состав заказа');
+        return hash('sha256',$json);
+    }
+
+    private function unchanged(array $row)
+    {
+        if (empty($row['fingerprint']) || $row['fingerprint']!==$this->fingerprint($row['order'],$row['store'],$row['amount'])) {
+            throw new \DomainException('Изменились позиции заказа. Проверьте исходную оплату.');
+        }
     }
 
     public function start(array $order,$amount,$site,$return)
@@ -73,20 +105,26 @@ final class Payments
                 throw new \DomainException('Уже есть попытка оплаты другим способом');
             }
         }
-        if (!$app->available($amount) || $this->journal->get($id)) throw new \DomainException('Проверьте существующий платёж');
+        $previous = $this->journal->get($id);
+        if (!$app->available($amount) || ($previous && ($previous['phase']!=='expired' || $previous['owner']!==$app->identity()
+            || !empty($previous['busy']) || !empty($previous['docs']) || !empty($previous['applied'])))) throw new \DomainException('Проверьте существующий платёж');
+        $fingerprint = $this->fingerprint($id,(int)$order['store_id'],$amount);
         $this->check();
-        $row = ['order'=>$id,'store'=>(int)$order['store_id'],'amount'=>$amount,'owner'=>$app->identity(),
+        $row = ['fingerprint'=>$fingerprint,'order'=>$id,'store'=>(int)$order['store_id'],'amount'=>$amount,'owner'=>$app->identity(),
             'route'=>$app->value('fiscal'),'mode'=>$app->value('channel'),'hold'=>$app->value('flow')==='hold',
             'ref'=>bin2hex(random_bytes(16)),'phase'=>'pending','busy'=>'create','returned'=>0,
             'tax'=>$app->value('tax'),'timezone'=>(int)$app->value('timezone'),'email'=>$order['email'],'site'=>$site,'paid'=>(int)$app->value('paid'),
             'group'=>$app->value('fiscal')==='bank' ? '' : getenv('DK_GROUP'),'items'=>$this->basket($order,$amount)];
         if (!filter_var($order['email'],FILTER_VALIDATE_EMAIL) || strpos($return,'https://')!==0) throw new \DomainException('Проверьте email и HTTPS');
         if ($row['route']!=='bank') DigitalKassa::document($row,$row['route']);
-        $this->journal->save($row);
+        $this->unchanged($row);
+        if (!OrderOwner::acquire($this->db,$row['store'],$id,Module::CODE)) throw new \DomainException('Платёж уже начат через другой банк');
+        if ($previous) $row['rev'] = $previous['rev'];
+        $this->journal->save($row,'init');
         $created = $this->bank->port('create')->create($row+['return'=>$return]);
         $row['id'] = $created['id'];
         $row['busy'] = '';
-        $this->journal->save($row);
+        $this->journal->save($row,'linked');
         return $created['url'];
     }
 
@@ -98,23 +136,27 @@ final class Payments
         if (($old['state'] ?? '')==='registered') return;
         $key = $row['ref'].$slot;
         if (!$old) {
+            $this->unchanged($row);
             $body = DigitalKassa::document($sale,$kind);
             $row['settled'] = false;
             $row['docs'][$slot] = ['state'=>'pending'];
-            $this->journal->save($row);
+            $this->journal->save($row,'receipt_queued');
             $proof = $this->bank->services()->port('fiscalSubmit')->submit($key,$body);
         } else {
             $proof = $this->bank->services()->port('fiscalStatus')->status($key);
         }
         $row['docs'][$slot] = $proof;
-        $this->journal->save($row);
+        $this->journal->save($row,'receipt_'.$proof['state']);
         if ($proof['state']!=='registered') throw new \DomainException('Ожидаем подтверждение кассы');
     }
 
-    public function sync($order,$action='sync',$selection=[])
+    public function sync($order,$action='sync',$selection=[],$expected=null,$scope='auto')
     {
         $row = $this->journal->get($order);
         if (!$row || $row['owner']!==$this->app->identity()) throw new \DomainException('Заказ не найден для этой точки');
+        if (!OrderOwner::acquire($this->db,$row['store'],$row['order'],Module::CODE)) throw new \DomainException('Проверьте принадлежность заказа');
+        if ($expected!==null && $expected!==$row['rev']) throw new \DomainException('Обновите данные платежа');
+        $this->unchanged($row);
         $id = $row['id'] ?? $this->bank->port('lookup')->lookup($row['ref']);
         $obs = $this->bank->read($id);
         $ev = $obs->evidence();
@@ -128,15 +170,22 @@ final class Payments
             || !in_array($phase,$allowed[$row['phase']],true) || ($phase==='held' && (!$row['hold'] || $row['mode']!=='card'))) {
             throw new \DomainException('Несовпадение данных платежа');
         }
+        if ($row['phase']!==$phase || $row['returned']!==$ev['returned']) unset($row['failure']);
         $row['id'] = $id;
         $row['settled'] = $phase==='expired';
+        $row['verifiedMode'] = $ev['type'];
+        if (!empty($ev['paidAt'])) $row['paidAt'] = $ev['paidAt'];
         $row['phase'] = $phase;
         $row['returned'] = $ev['returned'];
         if ($row['busy']==='create' || ($row['busy']==='capture' && $phase==='paid') ||
             ($row['busy']==='refund' && in_array($phase,['part_refunded','refunded'],true)
             && $row['refund']['amount']===$row['returned'])) $row['busy'] = '';
-        $this->journal->save($row);
+        $this->journal->save($row,'bank_'.$phase);
         if ($row['busy']!=='') throw new \DomainException('Ожидаем подтверждение банка. Не повторяйте операцию.');
+        if ($action!=='sync') {
+            $available = Fulfilment::actions($this->bank,$row,['close'=>true,'capture'=>true,'refund'=>true]);
+            if (empty($available[$action])) throw new \DomainException('Действие недоступно. Обновите статус.');
+        }
         if ($row['route']!=='bank') {
             if ($phase==='paid') $this->fiscal($row,$row['route'],$row);
             foreach (($row['deliveries'] ?? []) as $slot=>$delivery) {
@@ -168,22 +217,17 @@ final class Payments
                 $items = ReceiptPlan::select($row['items'],[],$selection);
                 $amount = ReceiptPlan::total($items);
                 if ($row['route']==='bank' && $amount!==$row['amount']) throw new \DomainException('Нужна сверка состава чека с банком');
-                $kind = 'return';
-                if ($row['route']==='advance') {
-                    $kinds = [];
-                    foreach ($selection as $key=>$qty) {
-                        $sent = $row['delivered'][$key] ?? 0;
-                        if ($sent && $sent!==$row['items'][$key]['quantity']) throw new \DomainException('Сверьте частичную передачу позиции');
-                        $kinds[$sent ? 'return' : 'returnAdvance'] = true;
-                    }
-                    if (count($kinds)!==1) throw new \DomainException('Разные способы расчёта в возврате');
-                    $kind = key($kinds);
-                }
+                $kind = Fulfilment::refundKind($row,$selection,$scope);
                 $row['refund'] = ['items'=>$items,'amount'=>$amount,'kind'=>$kind];
             }
+            $this->unchanged($row);
             $row['busy'] = $action;
-            $this->journal->save($row);
+            $this->journal->save($row,$action.'_queued');
             $this->bank->adjust($action,new Adjustment($id,$amount));
+        }
+        if ($action==='sync' && !empty($row['failure'])) {
+            unset($row['failure']);
+            $this->journal->save($row,'recovered');
         }
         if (!$row['busy'] && (($phase==='paid' && ($row['applied'] ?? '')==='done') ||
             in_array($phase,['part_refunded','refunded'],true))) {
@@ -193,14 +237,20 @@ final class Payments
         return $row;
     }
 
-    public function apply(array $row,callable $history)
+    public function apply(array $row,callable $history,?callable $recorded=null)
     {
-        if ($row['phase']!=='paid' || !empty($row['busy']) || isset($row['applied'])) return;
-        $row['applied'] = 'started';
-        $this->journal->save($row);
-        $history($row);
+        if ($row['phase']!=='paid' || !empty($row['busy']) || ($row['applied'] ?? '')==='done') return;
+        $this->unchanged($row);
+        if (($row['applied'] ?? '')==='started') {
+            if (!$recorded || !$recorded($row)) throw new \DomainException('Проверьте историю заказа перед продолжением');
+        } else {
+            $row['applied'] = 'started';
+            $this->journal->save($row,'history_started');
+            $history($row);
+            if ($recorded && !$recorded($row)) throw new \DomainException('История заказа не подтверждена');
+        }
         $row['applied'] = 'done';
         $row['settled'] = true;
-        $this->journal->save($row);
+        $this->journal->save($row,'history_done');
     }
 }

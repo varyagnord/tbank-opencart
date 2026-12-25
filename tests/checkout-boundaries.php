@@ -68,6 +68,7 @@ final class CheckoutFixture
     public function link($route, $args, $secure) { return 'https://shop.invalid/?route=' . urlencode($route) . '&' . $args; }
     public function escape($value) { return addslashes($value); }
     public function query($sql) {
+        if (strpos($sql, 'qa_acquiring_owner') !== false) return (object)['row'=>['store_id'=>0,'provider'=>'tbank'],'num_rows'=>1];
         if (strpos($sql, 'qa_tbank_init') !== false) {
             if (strpos($sql, 'INSERT') === 0) {
                 $this->affected = $this->pending ? 0 : 1;

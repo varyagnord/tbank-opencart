@@ -55,6 +55,19 @@
     return vals;
   }
 
+  function fitHelpCard(wrap) {
+    var card = wrap.querySelector('[role=tooltip]');
+    if (!card || !card.offsetWidth) return;
+    card.style.transform = '';
+    var rect = card.getBoundingClientRect();
+    var offset = Math.max(8 - rect.left, Math.min(0, document.documentElement.clientWidth - 8 - rect.right));
+    if (offset) card.style.transform = 'translateX(' + offset + 'px)';
+  }
+  $(document).on('mouseenter focusin', '.tbank-help-wrap', function() { fitHelpCard(this); });
+  $(window).on('resize', function() {
+    $('.tbank-help-card:visible').each(function() { fitHelpCard(this.parentNode); });
+  });
+
   function positionHelpPortal() {
     if (!activeHelpBtn || !$helpPortal.hasClass('is-open')) return;
     var rect = activeHelpBtn.getBoundingClientRect();

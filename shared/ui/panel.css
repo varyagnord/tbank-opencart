@@ -29,3 +29,12 @@
 .acq-page hr{border:0;border-top:1px solid #dfe6ee;margin:22px 0}
 .acq-page summary{cursor:pointer;padding:14px 0;font-weight:600}
 .acq-page fieldset{padding:0;border:0}
+.acq-page .acq-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;min-width:0}
+.acq-page .acq-check,.acq-page .acq-amounts>div{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.acq-page .acq-amounts dd,.acq-page .acq-check strong{font-weight:600;margin:0;color:#26588b;font-variant-numeric:tabular-nums}
+.acq-page .acq-field[hidden]{display:none}
+.acq-page .acq-selection label,.acq-page .acq-selection small{display:block;margin-bottom:10px}
+.acq-page .acq-tools h3{margin:20px 0 16px;font-weight:650;font-size:16px}
+.acq-page .acq-tools p{overflow-wrap:anywhere}
+.acq-page #acq-order{scroll-margin-top:72px}
+.acq-page .acq-tools .acq-btn,.acq-page fieldset .acq-btn{max-width:calc(100% - 35px)}

@@ -7,6 +7,8 @@ require_once dirname(__DIR__).'/Core/Commerce.php';
 final class SubscriptionLedger
 {
     private $bank;
+    private $db;
+    private $proofs;
     private $journal;
     private $owner;
 
@@ -15,9 +17,18 @@ final class SubscriptionLedger
         $this->bank = $bank;
         $this->journal = new OperationJournal($db,$product.'_billing');
         $this->owner = $owner;
+        $this->db = $db;
+        $this->proofs = DB_PREFIX.$product.'_billing_proofs';
     }
 
-    public function install() { $this->journal->install(); }
+    public function install()
+    {
+        $this->journal->install();
+        $this->db->query("CREATE TABLE IF NOT EXISTS ".$this->proofs." (
+            local_id INT UNSIGNED NOT NULL, period_no INT UNSIGNED NOT NULL,
+            payment CHAR(64) NOT NULL UNIQUE, receipt CHAR(64) NOT NULL UNIQUE,
+            PRIMARY KEY(local_id,period_no)) ENGINE=InnoDB");
+    }
 
     public function enroll($local,array $request,$termsVersion,$firstDue)
     {
@@ -98,6 +109,15 @@ final class SubscriptionLedger
             if (($entry['movement'] ?? null)===$movement || ($entry['document'] ?? null)===$document) {
                 throw new \DomainException('Повторное подтверждение периода');
             }
+        }
+        // A crash after reservation can only resume with exactly the same evidence.
+        $payment = hash('sha256',$this->owner.'|'.$movement);
+        $receipt = hash('sha256',$this->owner.'|'.$document);
+        $identity = 'local_id='.(int)$local.',period_no='.(int)$cycle;
+        $this->db->query("INSERT IGNORE INTO ".$this->proofs." SET ".$identity.",payment='".$payment."',receipt='".$receipt."'");
+        $found = $this->db->query("SELECT * FROM ".$this->proofs." WHERE local_id=".(int)$local." AND period_no=".(int)$cycle)->row;
+        if (!$found || $found['payment']!==$payment || $found['receipt']!==$receipt) {
+            throw new \DomainException('Подтверждение уже связано с другим периодом');
         }
         $plan['cycles'][$cycle] = ['state'=>'paid','movement'=>$movement,'document'=>$document]+$plan['cycles'][$cycle];
         $plan['next']++;

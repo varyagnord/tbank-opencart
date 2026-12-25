@@ -109,7 +109,9 @@ with sync_playwright() as pw:
     for view in ('order','list'):
         for requirement in ('plain','required','unknown'):
             page, errors, checks, sends = open_view(browser,view,'registration',390,qty=0.5,requirement=requirement)
+            page.evaluate("$(document).on('shown.bs.modal', '.tbank-txm', function() { this.dataset.ready = 'true'; })")
             page.locator('button[data-action="closing_receipt"]').first.click()
+            expect(page.locator('.tbank-txm[data-ready=true]')).to_be_visible()
             dialog = page.locator('.modal:visible').last
             submit = dialog.locator('[id$="-submit"]')
             expect(dialog.locator('.tbank-txm-mark-input')).to_have_count(1)

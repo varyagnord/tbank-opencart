@@ -36,6 +36,9 @@ try {
     $operations->finishInit($operations->pendingInit(42));
     assertOperations($parallel->pendingInit(42) === null, 'Completed Init persists as pending');
 
+    assertOperations(!\OpenCarter\Acquiring\Core\OrderOwner::acquire($other,4,42,'another'),'Second bank accepted');
+    assertOperations(\OpenCarter\Acquiring\Core\OrderOwner::acquire($other,4,43,'another')
+        && !$operations->reserveInit(43,4,$data),'Other bank reservation ignored');
     $links = new TbankPayLinks($db);
     $linksFromCron = new TbankPayLinks($other);
     $order = ['order_id' => 42, 'email' => 'buyer@example.invalid'];
@@ -127,7 +130,7 @@ try {
     }
     echo "Durable Init, scoped payment links, busy closing queue, marking and one-time uncertain delivery verified.\n";
 } finally {
-    foreach (['tbank_init','tbank_closing_job','tbank_link_key'] as $table) {
+    foreach (['tbank_init','tbank_closing_job','tbank_link_key','acquiring_owner'] as $table) {
         $db->query("DROP TABLE `" . DB_PREFIX . $table . "`");
     }
 }

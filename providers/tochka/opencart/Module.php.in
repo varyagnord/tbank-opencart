@@ -7,6 +7,7 @@ require_once __DIR__.'/Application/Storefront.php';
 require_once __DIR__.'/Presentation/Controls.php';
 require_once __DIR__.'/Presentation/OrderView.php';
 require_once __DIR__.'/Presentation/Panel.php';
+require_once __DIR__.'/Presentation/PaymentCard.php';
 
 require_once __DIR__.'/Application/SubscriptionLedger.php';
 require_once __DIR__.'/Core/Allocation.php';
@@ -16,6 +17,7 @@ final class Module
 {
     const CODE = '@code@';
     const ROUTE = '@route@';
+    private $config;
     public $profile;
     public $provider;
     public $module;
@@ -24,6 +26,7 @@ final class Module
 
     public function __construct($config)
     {
+        $this->config = $config;
         static $factory;
         if (!$factory) $factory = require __DIR__.'/Provider/Bank.php';
         $this->profile = require __DIR__.'/Provider/profile.php';
@@ -65,6 +68,38 @@ final class Module
     }
 
     public function value($key) { return $this->values[$this->prefix.$key]; }
+    public function productRule($taxClass)
+    {
+        $base = ['vat'=>$this->value('vat'),'object'=>$this->value('object')];
+        foreach ($base as $key=>$fallback) {
+            $saved = $this->config->get($this->prefix.'class_'.$taxClass.'_'.$key);
+            if ($saved===null || $saved==='inherit') continue;
+            if ($saved==='blocked' || !isset($this->profile['fields'][$key]['choices'][$saved])) {
+                throw new \DomainException('Для налогового класса нужен отдельный маршрут фискализации');
+            }
+            $base[$key] = $saved;
+        }
+        return $base;
+    }
+
+    public function taxClasses(array $classes)
+    {
+        foreach ($classes as $row) {
+            foreach (['vat','object'] as $key) {
+                $name = 'class_'.(int)$row['tax_class_id'].'_'.$key;
+                $spec = $this->profile['fields'][$key];
+                $spec['default'] = 'inherit';
+                $spec['choices'] = ['inherit'=>'Как в общих настройках','blocked'=>'Не принимать оплату']+$spec['choices'];
+                $spec['label'] = $row['title'].' · '.$spec['label'];
+                $spec['help'] = 'Правило налогового класса сохраняется в составе платежа.';
+                $spec['example'] = 'Выберите «Не принимать оплату» для класса маркированной продукции.';
+                $this->profile['fields'][$name] = $spec;
+                $saved = $this->config->get($this->prefix.$name);
+                $this->values[$this->prefix.$name] = $saved ?? 'inherit';
+            }
+        }
+    }
+
     public function billing($db)
     {
         return new SubscriptionLedger($this->provider->services()->port('subscriptions'),$db,self::CODE,$this->identity());

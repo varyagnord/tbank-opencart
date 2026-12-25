@@ -42,7 +42,7 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
     private function call($path,$method='GET',$data=null)
     {
         if (!$this->token || !preg_match('/^[a-zA-Z0-9]{9}$/D',(string)$this->client)
-            || !preg_match('/^\d{15}$/D',(string)$this->merchant)) throw new \DomainException('Проверьте реквизиты подключения');
+            || ($path!=='retailers?customerCode='.$this->client && !preg_match('/^\d{15}$/D',(string)$this->merchant))) throw new \DomainException('Проверьте реквизиты подключения');
         list($status,$body) = call_user_func($this->http,$method,'https://enter.tochka.com/uapi/acquiring/v1.0/'.$path,
             'Bearer '.$this->token,$data===null ? null : ['Data'=>$data]);
         if ($status!==200 || !is_array($body['Data'] ?? null)) throw new \DomainException('Нужна сверка с банком');
@@ -53,6 +53,23 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
     {
         if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]{1,80}$/D',$id)) throw new \DomainException('Номер операции');
         return $id;
+    }
+
+    public function retailers()
+    {
+        $data = $this->call('retailers?customerCode='.$this->client);
+        $list = [];
+        foreach (($data['Retailer'] ?? []) as $r) {
+            $id = $r['merchantId'] ?? '';
+            if (!is_string($id) || !preg_match('/^\d{15}$/D',$id) || ($r['status'] ?? '')!=='REG' ||
+                ($r['isActive'] ?? false)!==true || !is_array($r['paymentModes'] ?? null)) continue;
+            $modes = array_intersect($this->modes,$r['paymentModes']);
+            if (!$modes) continue;
+            if (isset($list[$id])) throw new \DomainException('Повтор идентификатора точки');
+            $list[$id] = ($r['name'] ?? 'Точка').' · '.$id.' · '.implode(', ',$modes);
+        }
+        if (!$list) throw new \DomainException('Активные точки не найдены');
+        return $list;
     }
 
     public function diagnose()
@@ -153,7 +170,7 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
             || ($phase==='part_refunded' && (!$total || $total===$amount))
             || ($total && !in_array($phase,['part_refunded','refunded','refunding'],true))) throw new \DomainException('Сверьте возвраты');
         return new Observation($phase,$amount,['id'=>$id,'ref'=>$row['paymentLinkId'] ?? '',
-            'type'=>$row['paymentType'] ?? '', 'returned'=>$total,'url'=>$row['paymentLink'] ?? '']);
+            'type'=>$row['paymentType'] ?? '', 'paidAt'=>$row['paidAt'] ?? '', 'returned'=>$total,'url'=>$row['paymentLink'] ?? '']);
     }
 
     public function capture(Adjustment $command)

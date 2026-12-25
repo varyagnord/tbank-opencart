@@ -1,0 +1,93 @@
+"""Read-only browser checks on disposable QA stores with a synthetic paid order."""
+import ipaddress
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urljoin, urlparse, parse_qs
+
+from playwright.sync_api import sync_playwright
+
+
+def verify(browser, version, host, out):
+    ip = ipaddress.IPv4Address(host)
+    if not ip.is_private or ip.is_link_local:
+        raise ValueError('Use the isolated QA network')
+    admin = 'ad3min' if version == '4' else 'admin'
+    base = f'http://{ip}/{admin}/index.php'
+    context = browser.new_context(viewport={'width': 1366, 'height': 900})
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(type(error).__name__))
+    page.route('**/*', lambda route: route.continue_() if urlparse(route.request.url).hostname == host else route.abort())
+    login = base + '?route=common/login'
+    if version == '4':
+        page.goto(login, wait_until='domcontentloaded')
+        login = urljoin(login, page.locator('form[action]').first.get_attribute('action'))
+    assert login.startswith(base)
+    result = context.request.post(login, form={'username': os.environ['QA_USER'], 'password': os.environ['QA_PASSWORD']},
+                                  max_redirects=0)
+    key = 'user_token' if version in ('3', '4') else 'token'
+    dest = result.json()['redirect'] if version == '4' else result.headers['location']
+    token = parse_qs(urlparse(dest).query)[key][0]
+    route = {'21': 'payment/tochka', '4': 'extension/tochka/payment/tochka'}.get(version, 'extension/payment/tochka')
+    suffix = f'&{key}={token}&order_id=42012'
+    page.goto(base + '?route=' + route + suffix, wait_until='domcontentloaded', timeout=40000)
+    card = page.locator('#acq-order')
+    assert card.locator('[data-price]').count() == 0
+    assert card.locator('button[value=refund]').count() == 1
+    assert 'полный возврат' in card.inner_text()
+    assert os.environ['QA_TOKEN_MARKER'] not in page.content()
+    page.locator('#acq-fiscal').select_option('advance')
+    assert page.locator('#acq-timezone').is_visible()
+    page.locator('#acq-fiscal').select_option('bank')
+    assert not page.locator('#acq-timezone').is_visible()
+    assert not re.search(r'(?:Warning|Notice|Deprecated|Fatal error):', page.locator('body').inner_text())
+    card.screenshot(path=str(out / f'{version}-card.png'))
+    for width in (1366, 390):
+        page.mouse.move(2, 2)
+        page.evaluate('document.activeElement.blur()')
+        page.set_viewport_size({'width': width, 'height': 900})
+        page.wait_for_timeout(400)
+        if width > 1000:
+            menu = page.locator('#column-left').first.bounding_box()
+            title = page.locator('.acq-page h1').bounding_box()
+            assert not menu or menu['x'] + menu['width'] <= title['x']
+        assert page.evaluate('document.body.scrollWidth') <= width
+        assert page.get_by_role('heading', name='Фискализация', exact=True).count() == 1
+        page.screenshot(path=str(out / f'{version}-tochka-{width}.png'), full_page=True)
+        help_button = page.locator('.tochka-help-btn[data-help-id=channel]')
+        help_button.focus()
+        tip = help_button.locator('..').locator('[role=tooltip]').bounding_box()
+        assert tip and tip['x'] >= 0 and tip['x'] + tip['width'] <= width, tip
+        help_button.press('Enter')
+        page.locator('#tochka-help-portal.is-open').wait_for()
+        page.get_by_role('tab', name=re.compile('ример|ейс')).first.click()
+        page.keyboard.press('Escape')
+        page.locator('#acq-channel').select_option('sbp')
+        help_button.click()
+        page.locator('#tochka-help-portal.is-open').wait_for()
+        assert 'СБП' in page.locator('#tochka-help-portal').inner_text()
+        page.keyboard.press('Escape')
+        page.locator('#acq-channel').select_option('card')
+    route = 'sale/order.info' if version == '4' else 'sale/order/info'
+    page.goto(base + '?route=' + route + suffix, wait_until='domcontentloaded', timeout=40000)
+    assert page.get_by_text('Открыть платёж', exact=True).count() == 1
+    assert not errors, errors
+    context.close()
+    print(version, 'desktop, mobile, mode, permissions, card, order, help OK', flush=True)
+
+
+if __name__ == '__main__':
+    if os.environ.get('TOCHKA_DISPOSABLE') != 'yes' or len(sys.argv) < 3:
+        sys.exit('Expected disposable QA environment, screenshot directory and version=address')
+    target = Path(sys.argv[1])
+    target.mkdir(exist_ok=True, parents=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ['CHROMIUM_PATH'])
+        for argument in sys.argv[2:]:
+            label, address = argument.split('=')
+            assert label in ('21', '56', '74', '3', '4')
+            verify(browser, label, address, target)
+        browser.close()

@@ -1,6 +1,8 @@
 <?php
 @namespace@
 use OpenCarter\Acquiring\Core\Module;
+use OpenCarter\Acquiring\Core\PaymentCard;
+use OpenCarter\Acquiring\Core\Fulfilment;
 use OpenCarter\Acquiring\Core\OperationJournal;
 use OpenCarter\Acquiring\Core\Payments;
 use OpenCarter\Acquiring\Core\Panel;
@@ -20,6 +22,8 @@ class @class@ extends @base@
         }
         $app->profile['fields']['paid'] = array_replace($app->profile['fields']['paid'],
             ['type'=>'select','label'=>'Статус после оплаты','choices'=>$statuses]);
+        $classes = $this->db->query("SELECT tax_class_id,title FROM ".DB_PREFIX."tax_class ORDER BY title")->rows;
+        $app->taxClasses($classes);
         $app->module = new \OpenCarter\Acquiring\Core\PaymentModule($app->provider,$app->profile);
         $this->document->setTitle($app->profile['name']);
         $editable = $this->user->hasPermission('modify',Module::ROUTE);
@@ -28,7 +32,8 @@ class @class@ extends @base@
         $message = $editable ? '' : 'Только просмотр';
         $journal = new OperationJournal($this->db,Module::CODE);
         $service = new Payments($app,$this->db);
-        $id = 0;
+        $id = (int)($this->request->get['order_id'] ?? 0);
+        $grants = $this->grants();
         $output = '';
         if ($this->request->server['REQUEST_METHOD']==='POST') {
             if (!$editable || empty($this->session->data[$token]) ||
@@ -41,7 +46,11 @@ class @class@ extends @base@
             $command = $post['command'] ?? '';
             try {
                 if ($command==='save') {
+                    $original = $app->identity();
                     $app->values = $app->module->normalize($post,$app->prefix);
+                    if ($original!==$app->identity() && $journal->hasOpenProfile($original)) {
+                        throw new \DomainException('Сначала завершите операции прежней точки или отключите приём платежей без смены реквизитов');
+                    }
                     if (!preg_match('/^[A-Za-z0-9]{9}$/D',$app->value('client_code')) ||
                         !preg_match('/^\d{15}$/D',$app->value('retailer'))) throw new \DomainException('Проверьте код клиента и ID точки');
                     if ($app->value('status')) {
@@ -59,28 +68,36 @@ class @class@ extends @base@
                     $old = $this->model_setting_setting->getSetting($code);
                     $this->model_setting_setting->editSetting($code,$app->values+$old);
                     $message = 'Настройки сохранены';
+                } elseif ($command==='discover') {
+                    $client = $post[$app->prefix.'client_code'] ?? '';
+                    if (!is_string($client)) throw new \DomainException('Код клиента');
+                    $api = new \OpenCarter\Acquiring\Core\Uapi(new \OpenCarter\Acquiring\Core\SecureJson(),trim($client),'',getenv('TOCHKA_TOKEN'));
+                    $options = $api->retailers();
+                    $app->profile['fields']['retailer'] = array_replace($app->profile['fields']['retailer'],
+                        ['type'=>'select','choices'=>[''=>'Выберите торговую точку']+$options]);
+                    $app->module = new \OpenCarter\Acquiring\Core\PaymentModule($app->provider,$app->profile);
+                    foreach ($app->module->fields() as $key=>$field) {
+                        $name = $app->prefix.$key;
+                        if ($field['type']==='checkbox') $app->values[$name] = 0;
+                        if (isset($post[$name]) && is_scalar($post[$name])) $app->values[$name] = $post[$name];
+                    }
+                    $message = 'Выберите точку и способ оплаты. Для проверки связи сначала сохраните настройки.';
                 } elseif ($command==='diagnose') {
                     $service->check();
                     $message = 'Точка активна. Способ оплаты подключён.';
                 } elseif ($command==='registry') {
                     $rows = $app->provider->services()->port('settlements')->settlements((string)($post['day'] ?? ''));
-                    $expected = [];
-                    foreach ($rows as $line) {
-                        $found = $this->db->query("SELECT order_id FROM ".DB_PREFIX."tochka_operations WHERE external_id='".$this->db->escape($line['id'])."'")->row;
-                        if ($found) {
-                            $stored = $journal->get($found['order_id']);
-                            if ($stored['owner']===$app->identity()) $expected[$line['id']] = $stored['amount'];
-                        }
-                    }
+                    $expected = $journal->expected($app->identity(),$post['day']);
                     $match = Reconciliation::compare($expected,$rows);
-                    $names = ['matched'=>'Сумма совпала','foreign'=>'Нет в магазине','duplicate'=>'Повтор','mismatch'=>'Расхождение'];
+                    $names = ['matched'=>'Сумма совпала','missing'=>'Нет в реестре','foreign'=>'Нет за эту дату в магазине','duplicate'=>'Повтор','mismatch'=>'Расхождение'];
                     $output = '<p>Предварительная сверка сумм по строкам банка. Строк — '.count($rows).'</p>';
                     foreach ($rows as $line) $output .= '<p style="overflow-wrap:anywhere">'.Controls::escape($line['id']).' · '.$names[$match[$line['id']]]
-                        .' · '.number_format($line['amount']/100,2,',',' ').' ₽ · комиссия '.number_format($line['fee']/100,2,',',' ').' ₽</p>';
+                        .' · '.number_format($line['amount']/100,2,',',' ').' ₽ · комиссия '.number_format($line['fee']/100,2,',',' ').' ₽ · к зачислению '.number_format($line['net']/100,2,',',' ').' ₽</p>';
+                    foreach ($match as $code=>$state) if ($state==='missing') $output .= '<p>'.Controls::escape($code).' · Нет в реестре</p>';
                 } elseif (in_array($command,['sync','capture','close','refund'],true)) {
                     $id = (int)($post['order_id'] ?? 0);
                     $row = $journal->get($id);
-                    if ($command!=='sync' && (!$row || ($post['claim'] ?? '')!==$id.'-'.$row['rev'] || empty($post['confirmed']))) {
+                    if ($command!=='sync' && (empty($grants[$command]) || !$row || ($post['claim'] ?? '')!==$id.'-'.$row['rev'] || empty($post['confirmed']))) {
                         throw new \DomainException('Сначала проверьте заказ и подтвердите действие');
                     }
                     $selection = [];
@@ -88,7 +105,7 @@ class @class@ extends @base@
                         if (!is_string($qty) || !ctype_digit($qty)) throw new \DomainException('Количество');
                         if ((int)$qty) $selection[$key] = (int)$qty;
                     }
-                    $row = $service->sync($id,$command,$selection);
+                    $row = $service->sync($id,$command,$selection,$row['rev'] ?? null,$post['scope'] ?? 'auto');
                     $message = $row['busy'] ? 'Запрос отправлен. Обновите статус.' : 'Сверка завершена';
                 } else throw new \DomainException('Недоступное действие');
             } catch (\InvalidArgumentException $e) {
@@ -99,47 +116,122 @@ class @class@ extends @base@
                 $message = 'Не удалось выполнить операцию. Проверьте подключение и журнал.';
             }
         }
-        $tools = '<section><h2>Подключение</h2><p>'.(getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан').'</p>';
-        if ($editable) {
-            $tools .= '<button class="acq-btn" name="command" value="diagnose">Проверить связь</button><hr>'
-                .'<h2>Платёж</h2><label>Номер заказа<input class="form-control" type="number" min="1" name="order_id" value="'.($id ?: '').'"></label> '
-                .'<button class="acq-btn" name="command" value="sync">Обновить статус</button>';
-            if ($id && ($row = $journal->get($id)) && $row['owner']===$app->identity()) $tools .= $this->actions($row);
-            $tools .= '<hr><h2>Реестр Точки</h2><label>Дата<input class="form-control" type="date" name="day" value="'.date('Y-m-d',strtotime('-1 day')).'"></label> '
-                .'<button class="acq-btn" name="command" value="registry">Сверить суммы</button>'.$output;
+        $profile = $app->profile;
+        $profile['help'] = [
+            'discover'=>['Поиск точек','Запрашивает активные торговые точки указанной компании.','Введите код клиента, найдите точку и выберите её из списка. Настройки не сохраняются автоматически.'],
+            'diagnose'=>['Связь с банком','Проверяет сохранённую точку, способ оплаты и кассу.','Сначала сохраните реквизиты с выключенным статусом, затем проверьте связь.'],
+            'sync'=>['Сверка заказа','Запрашивает актуальный статус банка и продолжает обработку документов.','После таймаута обновите статус без повторного списания.'],
+            'registry'=>['Сверка за день','Сравнивает реестр банка с известными датами оплат. Заказы не меняются.','Проверьте вчерашний день. Для платежа без даты нужна отдельная сверка.'],
+            'capture'=>['Подтверждение холда','Списывает полную заблокированную сумму.','Проверьте наличие всего заказа до подтверждения.'],
+            'close'=>['Передача товара','Зачитывает предоплату за переданные позиции без нового списания.','Передали одну из двух единиц — укажите 1.'],
+            'refund'=>['Возврат','Проверьте сумму и какие единицы возвращаете.','Для частичной отгрузки выберите источник возврата. Повторный частичный возврат недоступен.'],
+            'save'=>['Сохранить настройки','Настройки применяются к новым оплатам.','Не меняйте действующую точку до завершения всех открытых заказов.']
+        ];
+        $tools = '<aside class="acq-tools"><section><h2>Подключение</h2>';
+        foreach (['Код и точка'=>(bool)($app->value('client_code') && $app->value('retailer')),
+            'Ключ планировщика'=>strlen((string)getenv('TOCHKA_SYNC_KEY'))>=32,
+            'Статус заказа'=>(int)$app->value('paid')>0] as $name=>$ok) {
+            $tools .= '<div class="acq-check"><span>'.$name.'</span><strong>'.($ok ? 'Задано' : 'Не задано').'</strong></div>';
         }
-        $tools .= '</section>';
-        $html = Panel::render(@library@,$app->profile,$app->module,$app->prefix,$app->values,$url,$message,'',$editable,$tools);
+        $tools .= '<p>'.(getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан').'</p>';
+        if ($editable && getenv('TOCHKA_TOKEN')) {
+            $tools .= '<button class="acq-btn" name="command" value="discover">Найти точки</button><span data-mark-help="discover"></span>';
+        }
+        if ($editable) {
+            $tools .= '<button class="acq-btn" name="command" value="diagnose">Проверить связь</button><span data-mark-help="diagnose"></span></section>'
+                .'<section id="acq-order"><h2>Платёж</h2><label>Номер заказа<input class="form-control" type="number" min="1" name="order_id" value="'.($id ?: '').'"></label>'
+                .'<button class="acq-btn" name="command" value="sync">Обновить статус</button><span data-mark-help="sync"></span>';
+            if ($id && ($row = $journal->get($id)) && $row['owner']===$app->identity()) {
+                if ($row['route']!=='bank' && (!$app->provider->services()->supports('fiscalSubmit') || $row['group']!==getenv('DK_GROUP'))) {
+                    $grants = [];
+                    $tools .= '<p>Проверьте подключение исходной кассы.</p>';
+                }
+                $tools .= PaymentCard::overview($row).PaymentCard::controls($row,Fulfilment::actions($app->provider,$row,$grants))
+                    .PaymentCard::history($journal->timeline($id));
+            }
+            $tools .= '</section><section><h2>Реестр Точки</h2><label>Дата<input class="form-control" type="date" name="day" value="'.date('Y-m-d',strtotime('-1 day')).'"></label>'
+                .'<button class="acq-btn" name="command" value="registry">Сверить суммы</button><span data-mark-help="registry"></span>'.$output;
+            $recent = $journal->recent();
+            if ($recent) {
+                $tools .= '</section><section><h2>Последние операции</h2>';
+                foreach ($recent as $item) {
+                    $record = $journal->get($item['order_id']);
+                    if ($record['owner']!==$app->identity()) continue;
+                    $label = !empty($record['failure']) ? ' · нужна сверка' : '';
+                    $tools .= '<p><a href="'.Controls::escape($url.'&order_id='.$record['order'].'#acq-order').'">№ '.(int)$record['order'].' · '.PaymentCard::money($record['amount']).$label.'</a></p>';
+                }
+            }
+        }
+        $tools .= '</section></aside>';
+        $html = Panel::render(@library@,$profile,$app->module,$app->prefix,$app->values,$url,$message,'',$editable,$tools);
         $this->response->setOutput($this->load->controller('common/header').$this->load->controller('common/column_left')
             .$html.$this->load->controller('common/footer'));
     }
 
-    private function actions(array $row)
+    private function grants()
     {
-        $names = ['pending'=>'Ожидает оплаты','paid'=>'Оплачен','held'=>'Сумма заблокирована','expired'=>'Истёк',
-            'refunding'=>'Возврат в обработке','refunded'=>'Возвращён','part_refunded'=>'Частичный возврат'];
-        $html = '<p>№ '.$row['order'].' · '.$names[$row['phase']].' · '.number_format($row['amount']/100,2,',',' ').' ₽</p>';
-        $labels = ['sale'=>'Расчёт','advance'=>'Предоплата','close'=>'Зачёт','return'=>'Возврат','returnAdvance'=>'Возврат предоплаты'];
-        foreach (($row['docs'] ?? []) as $kind=>$doc) {
-            $html .= '<p>'.$labels[strpos($kind,'close')===0 ? 'close' : $kind].' · '.($doc['state']==='registered' ? 'ФД '.Controls::escape($doc['number']) : 'Ожидаем кассу').'</p>';
+        $allowed = (bool)getenv('TOCHKA_TOKEN') && $this->user->hasPermission('modify',Module::ROUTE) && $this->user->hasPermission('modify','sale/order');
+        $grants = [];
+        foreach (['capture','refund','close'] as $action) {
+            $ids = getenv('TOCHKA_'.strtoupper($action).'_USERS');
+            $grants[$action] = $allowed && ($ids===false || in_array((string)$this->user->getId(),array_map('trim',explode(',',$ids)),true));
         }
-        if ($row['busy'] || !in_array($row['phase'],['held','paid','part_refunded'],true)) return $html;
-        $html .= '<input type="hidden" name="claim" value="'.$row['order'].'-'.$row['rev'].'">'
-            .'<label><input type="checkbox" name="confirmed" value="1"> Подтверждаю действие с заказом № '.$row['order'].'</label>';
-        if ($row['phase']==='held') return $html.'<button class="acq-btn" name="command" value="capture">Списать всю сумму</button>';
-        $html .= '<p>Укажите количество для передачи или возврата.</p>';
-        foreach ($row['items'] as $i=>$item) {
-            $html .= '<label>'.Controls::escape($item['name']).' × '.$item['quantity'].' · передано '.($row['delivered'][$i] ?? 0).'<input class="form-control" type="number" min="0" max="'.$item['quantity'].'" name="qty['.$i.']" value="0"></label>';
+        return $grants;
+    }
+
+    public function order()
+    {
+        if (version_compare(VERSION,'2.3','>=')) return '';
+        return $this->cardHtml();
+    }
+
+    public function orderCard(&$route=null,&$data=null,&$output=null)
+    {
+        if (!is_string($output)) return;
+        $pos = strpos($output,'<div id="content">');
+        if ($pos!==false) $output = substr_replace($output,$this->cardHtml(),$pos+strlen('<div id="content">'),0);
+    }
+
+    private function cardHtml()
+    {
+        if (!$this->user->hasPermission('access',Module::ROUTE) || !$this->user->hasPermission('access','sale/order')) return '';
+        $id = (int)($this->request->get['order_id'] ?? 0);
+        if (!$id) return '';
+        try {
+            $app = new Module($this->config);
+            $row = (new OperationJournal($this->db,Module::CODE))->get($id);
+            if (!$row || $row['owner']!==$app->identity()) return '';
+            $token = version_compare(VERSION,'3','<') ? 'token' : 'user_token';
+            $url = $this->url->link(Module::ROUTE,$token.'='.$this->session->data[$token].'&order_id='.$id,true);
+            $card = '<div class="panel panel-default card mb-3"><div class="panel-body card-body"><strong>Точка Банк</strong>'
+                .PaymentCard::overview($row).'<a class="btn btn-primary" href="'.Controls::escape(str_replace('&amp;','&',$url)).'#acq-order">Открыть платёж</a></div></div>';
+            return $card;
+        } catch (\Exception $error) {
+            return '';
         }
-        if ($row['route']==='advance') $html .= '<button class="acq-btn" name="command" value="close">Товар передан · зачесть предоплату</button>';
-        if ($row['phase']==='paid') $html .= '<button class="acq-btn" name="command" value="refund">Вернуть выбранное</button>';
-        return $html;
     }
 
     public function install()
     {
         (new OperationJournal($this->db,Module::CODE))->install();
         (new Module($this->config))->billing($this->db)->install();
+        // Block cross-provider retries of historical attempts without rewriting any bank history.
+        foreach (['tochka_operations','tochka_transaction'] as $source) {
+            if (!$this->db->query("SHOW TABLES LIKE '".DB_PREFIX.$source."'")->num_rows) continue;
+            $this->db->query("INSERT INTO ".DB_PREFIX."acquiring_owner (order_id,store_id,provider,created_at)
+                SELECT DISTINCT o.order_id,o.store_id,'tochka',UTC_TIMESTAMP() FROM ".DB_PREFIX.$source." a
+                JOIN `".DB_PREFIX."order` o ON o.order_id=a.order_id
+                ON DUPLICATE KEY UPDATE provider=IF(provider='tochka',provider,'review')");
+        }
+        if (version_compare(VERSION,'2.3','>=')) {
+            $this->uninstall();
+            $extra = version_compare(VERSION,'4','>=') ? ",description='Точка Банк',sort_order=10" : (version_compare(VERSION,'3','<') ? ',date_added=NOW()' : ',sort_order=10');
+            $this->db->query("INSERT INTO ".DB_PREFIX."event SET code='tochka_order_card',`trigger`='admin/view/sale/order_info/after',
+                action='".$this->db->escape(Module::action('orderCard'))."',status=1".$extra);
+        }
     }
-    public function uninstall() {}
+    public function uninstall()
+    {
+        $this->db->query("DELETE FROM ".DB_PREFIX."event WHERE code='tochka_order_card'");
+    }
 }

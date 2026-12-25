@@ -87,3 +87,56 @@ final class BillingCycle
         return $bank->chargeCycle($plan['id'], $plan['amount']);
     }
 }
+
+/** One policy for command dispatch and presentation. Values are remaining unit counts. */
+final class Fulfilment
+{
+    public static function remaining(array $row)
+    {
+        $left = [];
+        foreach ($row['items'] as $i=>$item) {
+            $quantity = $item['quantity']-($row['delivered'][$i] ?? 0);
+            if (($row['refund']['kind'] ?? '')==='returnAdvance') $quantity -= $row['refund']['items'][$i]['quantity'] ?? 0;
+            if ($quantity<0) throw new \DomainException('Некорректный остаток товара');
+            $left[$i] = $quantity;
+        }
+        return $left;
+    }
+
+    public static function actions(Provider $provider,array $row,array $grants)
+    {
+        $disabled = ['close'=>false,'capture'=>false,'refund'=>false];
+        if (!empty($row['busy']) || empty($row['fingerprint']) || !empty($row['failure'])) return $disabled;
+        foreach (($row['docs'] ?? []) as $doc) if ($doc['state']!=='registered') return $disabled;
+        $canAdjust = ($row['verifiedMode'] ?? '')===$row['mode'];
+        $phase = $row['phase'];
+        return [
+            'close'=>!empty($grants['close']) && $row['route']==='advance' &&
+                $provider->services()->supports('fiscalSubmit') && isset($row['docs']['advance'])
+                && in_array($phase,['paid','part_refunded'],true) && array_sum(self::remaining($row))>0,
+            'capture'=>!empty($grants['capture']) && $canAdjust && !empty($row['hold'])
+                && $provider->decision('capture',$phase)==='allowed',
+            'refund'=>!empty($grants['refund']) && $canAdjust && empty($row['returned']) &&
+                $provider->decision('refund',$phase)==='allowed'
+        ];
+    }
+
+    public static function refundKind(array $row,array $selection,$scope)
+    {
+        if ($row['route']!=='advance') return 'return';
+        $kinds = [];
+        foreach ($selection as $i=>$qty) {
+            $delivered = $row['delivered'][$i] ?? 0;
+            $waiting = $row['items'][$i]['quantity']-$delivered;
+            if ($scope==='delivered' || (!$waiting && $scope==='auto')) {
+                if ($qty>$delivered) throw new \DomainException('Превышено количество переданных товаров');
+                $kinds['return'] = true;
+            } elseif ($scope==='waiting' || (!$delivered && $scope==='auto')) {
+                if ($qty>$waiting) throw new \DomainException('Превышено количество непереданных товаров');
+                $kinds['returnAdvance'] = true;
+            } else throw new \DomainException('Уточните, возвращаете товар или предоплату');
+        }
+        if (count($kinds)!==1) throw new \DomainException('Разные способы расчёта в возврате');
+        return key($kinds);
+    }
+}
