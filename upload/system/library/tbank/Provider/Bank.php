@@ -59,8 +59,30 @@ final class Bank implements Core\ProviderFactory
         return self::module()->actions(\TbankSettlement::phase($status));
     }
 
+    public static function adjustable(array $tx)
+    {
+        $status = strtoupper(trim((string)($tx['status'] ?? '')));
+        $initial = (int)($tx['amount'] ?? 0);
+        $confirmed = (int)($tx['confirmed_amount'] ?? 0);
+        $used = \TbankSettlement::cancelledAmount($tx, $status);
+        return empty($tx['reconcile_required']) && strtolower(trim((string)($tx['amount_mode'] ?? ''))) !== 'unverified_webhook'
+            && (($tx['pay_type'] ?? '') !== 'T' || \TbankSettlement::hasHoldAccounting($tx))
+            && !\TbankSettlement::unknownRefundBase($tx, $status)
+            && $confirmed >= 0 && $confirmed <= $initial && $used >= 0
+            && Core\PaymentPolicy::limits($initial, $confirmed, $used)['remaining'] > 0;
+    }
+
     public static function adjust($client, $model, array $tx, $action, Core\Adjustment $request, $amount)
     {
+        $status = strtoupper(trim((string)($tx['status'] ?? '')));
+        $limits = Core\PaymentPolicy::limits((int)($tx['amount'] ?? 0), (int)($tx['confirmed_amount'] ?? 0),
+            \TbankSettlement::cancelledAmount($tx, $status));
+        if (empty(self::actions($status)[$action]) || !self::adjustable($tx) || $request->id() !== (string)($tx['payment_id'] ?? '')
+            || !is_int($amount) || $amount <= 0 || $amount > $limits['remaining']
+            || ($request->amount() === null ? $amount !== (int)$tx['amount'] : $request->amount() !== $amount)
+            || (\TbankSettlement::phase($status) === 'pending' && $request->amount() !== null)) {
+            throw new \DomainException('Проверьте платёж, сумму и доступный остаток.');
+        }
         $handler = new Core\AdjustPayment(
             self::forClient($client),
             new \OpenCarter\Tbank\Platform\AdjustmentJournal($model),

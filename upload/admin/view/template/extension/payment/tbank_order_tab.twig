@@ -225,6 +225,8 @@
             {% endif %}
             {% if tx.can_capture %}
             <button type="button" class="btn btn-xs btn-success js-tbank-order-btn" data-action="confirm" data-payment-id="{{ tx.payment_id }}">Списать (Confirm)</button>
+            {% endif %}
+            {% if tx.can_release %}
             <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}" title="Снять резерв с карты покупателя">Отменить холд</button>
             {% elseif tx.can_refund %}
             <button type="button" class="btn btn-xs btn-danger js-tbank-order-btn" data-action="cancel" data-payment-id="{{ tx.payment_id }}">Возврат</button>
@@ -848,9 +850,10 @@
     }
 
     function parseRubToKop(raw) {
-      var s = String(raw || '').replace(/\s+/g, '').replace(',', '.');
-      if (!s || isNaN(Number(s))) return 0;
-      return Math.round(Number(s) * 100);
+      var match = /^([0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,]([0-9]{1,2}))?$/.exec(String(raw || '').trim());
+      if (!match) return 0;
+      var amount = Number(match[1].replace(/\D/g, '') + ((match[2] || '') + '00').slice(0, 2));
+      return amount <= 9007199254740991 ? amount : 0;
     }
 
     function getMaxAllowedKop() {

@@ -143,6 +143,28 @@ expectContract(!$changed->apply(function () { return false; }, $done) && !$check
 expectContract(!$changed->apply($work, function () { return false; }), 'failed checkpoint propagates');
 expectContract($changed->apply($work, $done) && $checkpoints === 1, 'successful settlement is recorded');
 expectContract(C\Settlement::planKey('confirmed', 5, 1200, 0) === 'CONFIRMED:5:1200:0', 'same order plan across all entry points');
+$profile = require $lib . 'Provider/profile.php';
+$disabled = new C\PaymentModule($minimal->connect(null), $profile);
+expectContract(!$disabled->allows('cancel') && !$disabled->allows('confirm'), 'unbacked operations');
+$releaseOnly = new C\Provider($minimal, $minimal, ['release'=>new T\Gateway($api)],
+    ['release'=>['phases'=>['held'], 'partial'=>false]]);
+$limited = new C\PaymentModule($releaseOnly, $profile);
+$flags = C\OrderView::flags($limited, 'held');
+expectContract($limited->allows('cancel') && !$flags['can_capture'] && $flags['can_release'] && !$flags['can_refund'], 'release requires capture');
+unset($profile['commands']['cancel']);
+$limited = new C\PaymentModule($releaseOnly, $profile);
+expectContract(!array_filter($limited->actions('held')), 'removed command still visible');
+foreach (['1 234,50'=>123450, '0.01'=>1, '1.2'=>120, '1,00'=>100] as $input=>$expected) {
+    $request = C\PaymentModule::adjustmentInput(['amount_rub'=>$input]);
+    expectContract($request === ['custom',$expected], 'inexact amount conversion');
+}
+$tx = ['payment_id'=>'77','status'=>'PARTIAL_REFUNDED','amount'=>1000,'confirmed_amount'=>800,'refunded_amount'=>300];
+foreach ([['78',100,100], ['77',501,501], ['77',null,500], ['77',100,101]] as $bad) {
+    try {
+        T\Bank::adjust($api, null, $tx, 'refund', new C\Adjustment($bad[0], $bad[1]), $bad[2]);
+        throw new RuntimeException('Invalid adjustment accepted');
+    } catch (DomainException $ok) {}
+}
 echo "Order effects, conflicts, failed writes and completion checkpoints passed.\n";
 
 class UnboundStateFixture {

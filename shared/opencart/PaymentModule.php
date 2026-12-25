@@ -118,16 +118,59 @@ final class PaymentModule
         return $values;
     }
 
+    /** Parse explicit bank operation amounts without floating point or silent rounding. */
+    public static function adjustmentInput(array $post)
+    {
+        $mode = $post['mode'] ?? '';
+        $raw = $post['amount_rub'] ?? '';
+        if (!is_string($mode) || (!is_string($raw) && !is_int($raw))) {
+            throw new \InvalidArgumentException('Проверьте режим и сумму операции.');
+        }
+        $amount = null;
+        $raw = trim((string)$raw);
+        if ($raw !== '') {
+            if (!preg_match('/^([0-9]+|[0-9]{1,3}(?:[ \x{00a0}\x{202f}][0-9]{3})+)(?:[.,]([0-9]{1,2}))?$/uD', $raw, $parts)) {
+                throw new \InvalidArgumentException('Укажите сумму в рублях с точностью до копейки, например 1500,50.');
+            }
+            $digits = ltrim(preg_replace('/[^0-9]/', '', $parts[1]).str_pad($parts[2] ?? '', 2, '0'), '0');
+            $amount = (int)$digits;
+            if ($amount <= 0 || (string)$amount !== $digits) {
+                throw new \InvalidArgumentException('Проверьте сумму операции.');
+            }
+        }
+        // Preserve the old amount-only request format. Never upgrade malformed input to a full operation.
+        if (!array_key_exists('mode', $post) && $amount !== null) $mode = 'custom';
+        if (!in_array($mode, ['full','items','custom'], true) || (($mode === 'custom') !== ($amount !== null))
+            || ($mode !== 'items' && isset($post['selected_items']))) {
+            throw new \InvalidArgumentException('Проверьте режим операции и выбранные позиции.');
+        }
+        return [$mode, $amount];
+    }
+
     public function actions($phase)
     {
-        return PaymentPolicy::actions($this->provider, $phase);
+        $actions = PaymentPolicy::actions($this->provider, $phase);
+        foreach ($actions as $port=>$allowed) {
+            $command = $this->profile['action_commands'][$port] ?? $port;
+            $actions[$port] = $allowed && $this->allows($command);
+        }
+        return $actions;
     }
 
     /** Resolve only explicit bindings. Do not construct PHP method names from the HTTP request. */
     public function allows($action)
     {
         $required = $this->profile['commands'][$action] ?? null;
-        return $required !== null && $this->supported(['requires'=>$required]);
+        if ($required === null || !$this->supported(['requires'=>$required])) return false;
+        // A shared command (e.g. Cancel) needs at least one backing port.
+        // The current phase then determines which specific port may be used.
+        $mapped = false;
+        foreach (($this->profile['action_commands'] ?? []) as $port=>$command) {
+            if ($command !== $action) continue;
+            $mapped = true;
+            if ($this->provider->supports($port)) return true;
+        }
+        return !$mapped;
     }
 
     public function dispatch($action, array $handlers)

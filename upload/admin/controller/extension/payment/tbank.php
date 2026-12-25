@@ -1549,9 +1549,10 @@ class ControllerExtensionPaymentTbank extends Controller
         }
         $confirmedKop    = (int)($tx['confirmed_amount'] ?? 0);
         $alreadyRefunded = TbankApi::cancelledAmount($tx, $txStatus);
-        $effectiveBase   = ($confirmedKop > 0 && $confirmedKop <= $txAmount) ? $confirmedKop : $txAmount;
-        $remainingKop    = max(0, $effectiveBase - $alreadyRefunded);
-        $isHold          = in_array($txStatus, ['NEW', 'FORM_SHOWED', 'AUTHORIZED', 'PARTIAL_REVERSED'], true);
+        $limits = \OpenCarter\Acquiring\Core\PaymentPolicy::limits($txAmount, $confirmedKop, $alreadyRefunded);
+        $effectiveBase = $limits['base'];
+        $remainingKop = $limits['remaining'];
+        $isHold = \OpenCarter\Tbank\Provider\Bank::actions($txStatus)['release'];
 
         if (($this->request->post['operation'] ?? '') === 'closing_receipt' && $txStatus === 'PARTIAL_REFUNDED') {
             require_once DIR_SYSTEM . 'library/tbank/TbankReceiptBuilder.php';
@@ -2002,9 +2003,10 @@ class ControllerExtensionPaymentTbank extends Controller
 
         $action    = trim((string)($this->request->post['action'] ?? ''));
         $paymentId = trim((string)($this->request->post['payment_id'] ?? ''));
-        $mode      = trim((string)($this->request->post['mode'] ?? ''));
+        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
+        $module = \OpenCarter\Tbank\Provider\Bank::module();
 
-        if (!in_array($action, ['confirm', 'cancel', 'sync', 'closing_receipt', 'resolve_closing_receipt', 'reconcile_order'], true)) {
+        if (!$module->allows($action)) {
             $this->sendJson(['Success' => false, 'error' => 'Недопустимое действие операции.']);
             return;
         }
@@ -2014,19 +2016,21 @@ class ControllerExtensionPaymentTbank extends Controller
             return;
         }
 
-        $rawAmount = trim((string)($this->request->post['amount_rub'] ?? ''));
         $amountKop = null;
-        if ($rawAmount !== '') {
-            $normalized = str_replace([' ', ','], ['', '.'], $rawAmount);
-            if (!is_numeric($normalized) || (float)$normalized <= 0) {
-                $this->sendJson(['Success' => false, 'error' => 'Укажите положительную сумму в рублях (например: 1500.50).']);
+        $mode = 'full';
+        if (in_array($action, ['confirm', 'cancel'], true)) {
+            try {
+                [$mode, $amountKop] = \OpenCarter\Acquiring\Core\PaymentModule::adjustmentInput($this->request->post);
+            } catch (\InvalidArgumentException $invalid) {
+                $this->sendJson(['Success'=>false, 'error'=>$invalid->getMessage()]);
                 return;
             }
-            $amountKop = (int)round((float)$normalized * 100);
-        }
-
-        if (!in_array($mode, ['full', 'items', 'custom'], true)) {
-            $mode = ($amountKop !== null) ? 'custom' : 'full';
+        } elseif ($action === 'closing_receipt') {
+            $mode = $this->request->post['mode'] ?? 'full';
+            if (!in_array($mode, ['items','full'], true)) {
+                $this->sendJson(['Success'=>false, 'error'=>'Проверьте режим формирования чека.']);
+                return;
+            }
         }
 
         $selectedQtyMap  = [];
@@ -2061,12 +2065,8 @@ class ControllerExtensionPaymentTbank extends Controller
                 $this->sendJson(['Success' => false, 'error' => 'Выберите хотя бы одну позицию заказа, доставку или комиссию.']);
                 return;
             }
-        } elseif ($mode === 'custom' && ($action === 'confirm' || $action === 'cancel') && ($amountKop === null || $amountKop <= 0)) {
-            $this->sendJson(['Success' => false, 'error' => 'Укажите положительную сумму в рублях.']);
-            return;
         }
 
-        require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         if ($this->model_extension_payment_tbank->ensureClosingReceiptColumn() === false) {
             $this->sendJson(['Success' => false, 'error' => TbankApi::HOLD_SCHEMA_MESSAGE]);
             return;
@@ -2100,6 +2100,10 @@ class ControllerExtensionPaymentTbank extends Controller
                 return;
             }
 
+            if (in_array($action, ['confirm','cancel'], true) && !\OpenCarter\Tbank\Provider\Bank::adjustable($tx)) {
+                $this->sendJson(['Success'=>false, 'error'=>'Нет доступного остатка или требуется сверка платежа.']);
+                return;
+            }
             if ($amountKop !== null && $amountKop > $txAmount) {
                 $this->sendJson(['Success' => false, 'error' => 'Сумма операции не может превышать исходную сумму транзакции.']);
                 return;
@@ -2128,7 +2132,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 'alreadyRefunded' => $alreadyRefunded,
                 'effectiveBase' => $effectiveBase,
             ];
-            \OpenCarter\Tbank\Provider\Bank::module()->dispatch($action, [
+            $module->dispatch($action, [
                 'resolve_closing_receipt' => function () use ($command) { $this->executeResolveClosingReceipt($command); },
                 'confirm' => function () use ($command, $api) { $this->executeConfirm($command, $api); },
                 'cancel' => function () use ($command, $api) { $this->executeCancel($command, $api); },
@@ -3816,7 +3820,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $row = array_replace($row, \OpenCarter\Acquiring\Core\OrderView::flags(
                 \OpenCarter\Tbank\Provider\Bank::module(), \TbankSettlement::phase($status)
             ));
-            $isHoldActive = $row['can_capture'];
+            $isHoldActive = \TbankSettlement::phase($status) === 'held';
             $holdInfo = [
                 'is_hold_active'   => false,
                 'is_expiring_soon' => false,
@@ -3856,6 +3860,12 @@ class ControllerExtensionPaymentTbank extends Controller
             $row['closing_review'] = \TbankClosingReceipt::canResolve($row);
             $row['fiscal_evidence_label'] = \TbankClosingReceipt::evidenceLabel($row, !empty($row['receipt_icons']));
             $row['closing_review_key'] = $row['closing_review'] ? \TbankClosingReceipt::reviewKey($row) : '';
+            if (!\OpenCarter\Tbank\Provider\Bank::adjustable($row)) {
+                $row['can_capture'] = $row['can_release'] = $row['can_refund'] = false;
+            }
+            // Cancellation of an unused checkout session is a service operation, not a held balance.
+            $row['can_release'] = $row['can_release'] && $isHoldActive;
+            if ($row['closing_review']) $row['can_refund'] = $row['can_release'] = false;
             $closingSent = !empty($row['closing_receipt_sent']);
             $rowStoreId = isset($row['order_store_id']) ? (int)$row['order_store_id'] : $defaultStoreId;
             $rowCanClose = isset($row['order_store_id']) ? $this->isClosingReceiptAllowed($rowStoreId) : $canSendClosing;

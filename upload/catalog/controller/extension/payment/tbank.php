@@ -3277,7 +3277,17 @@ class ControllerExtensionPaymentTbank extends Controller
             'redirect' => str_replace('&amp;', '&', $this->url->link('extension/payment/tbank/success', $isRepay ? self::repayReturnQuery($orderId) : '', true))];
     }
 
-    private const SBP_MIN_KOPEKS = 1000;
+    private function sbpMinimum(): int
+    {
+        $limits = \OpenCarter\Tbank\Provider\Bank::module()->thresholds();
+        return (int)($limits['sbp_qr'] ?? 0);
+    }
+
+    private function sbpMinimumLabel(): string
+    {
+        $minimum = $this->sbpMinimum();
+        return number_format($minimum / 100, $minimum % 100 ? 2 : 0, ',', ' ') . ' ₽';
+    }
 
     private function getCheckoutChannels(int $storeId, ?int $amount = null): array
     {
@@ -3292,10 +3302,10 @@ class ControllerExtensionPaymentTbank extends Controller
 
     private function checkoutChannelNotice(int $storeId, ?int $amount, array $channels): string
     {
-        if ($amount !== null && $amount > 0 && $amount < self::SBP_MIN_KOPEKS
+        if ($amount !== null && $amount > 0 && $amount < $this->sbpMinimum()
             && $this->getStoreSettingValue($storeId, 'payment_tbank_enable_sbp_qr', true)) {
-            return in_array(true, $channels, true) ? 'СБП доступна для платежей от 10 ₽.'
-                : 'СБП доступна от 10 ₽. Для этого платежа обратитесь в магазин.';
+            return in_array(true, $channels, true) ? 'СБП доступна для платежей от ' . $this->sbpMinimumLabel() . '.'
+                : 'СБП доступна от ' . $this->sbpMinimumLabel() . '. Для этого платежа обратитесь в магазин.';
         }
         return !in_array(true, $channels, true) ? 'Оплата через Т-Банк сейчас недоступна.' : '';
     }
@@ -3337,8 +3347,8 @@ class ControllerExtensionPaymentTbank extends Controller
         $channels = $this->getCheckoutChannels($orderStoreId, $amountKop);
         if (empty($channels[$channel])) {
             $configured = $this->getCheckoutChannels($orderStoreId);
-            $message = $channel === 'sbp_qr' && !empty($configured[$channel]) && $amountKop < self::SBP_MIN_KOPEKS
-                ? 'СБП доступна для платежей от 10 ₽. Выберите другой способ оплаты.'
+            $message = $channel === 'sbp_qr' && !empty($configured[$channel]) && $amountKop < $this->sbpMinimum()
+                ? 'СБП доступна для платежей от ' . $this->sbpMinimumLabel() . '. Выберите другой способ оплаты.'
                 : 'Этот способ оплаты недоступен. Выберите другой способ или обратитесь в магазин.';
             return ['success' => false, 'error' => $message];
         }

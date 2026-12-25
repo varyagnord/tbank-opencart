@@ -45,7 +45,7 @@ echo "Checkout intent, response attribution and lost response protection passed.
 class Controller { public $model_extension_payment_tbank; }
 require DIR_SYSTEM . '../catalog/controller/extension/payment/tbank.php';
 final class UnshownStore {
-    public $row = ['status'=>'NEW', 'terminal_key'=>'old', 'tbank_order_id'=>'order', 'amount'=>150];
+    public $row = ['payment_id'=>'321', 'status'=>'NEW', 'terminal_key'=>'old', 'tbank_order_id'=>'order', 'amount'=>150];
     public $locked = false;
     public function acquireAdvisoryLock($lock, $timeout) { return $this->locked = true; }
     public function getTransactionByPaymentId($id) { return $this->row; }

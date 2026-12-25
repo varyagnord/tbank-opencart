@@ -39,6 +39,10 @@ $settings += [ 'payment_tbank_title'=>'', 'payment_tbank_sort_order'=>'', 'payme
     'payment_tbank_enable_card'=>0, 'payment_tbank_enable_tpay'=>0, 'payment_tbank_enable_sbp_qr'=>0,
     'payment_tbank_repeat_pay'=>0 ];
 $settings += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $settings);
+if (($argv[2] ?? '') === 'release-only') {
+    $settings['transactions'] = [['order_id'=>1, 'payment_id'=>'77', 'status'=>'AUTHORIZED', 'pay_type'=>'T',
+        'amount'=>1000, 'remaining_kop'=>1000, 'can_release'=>true, 'can_capture'=>false, 'can_refund'=>false]];
+}
 echo $engine->render($order ? 'tbank_order_tab.twig' : 'tbank.twig', $settings + [
     'admin_help_js' => file_get_contents($upload . 'system/library/tbank/admin-help.js'),
     'payment_state_css' => file_get_contents($upload . 'system/library/tbank/payment-state.css'),

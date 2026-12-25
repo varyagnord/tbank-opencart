@@ -31,8 +31,11 @@ $check = function ($tone, $label, $overrides = [], $order = 23, $allowed = true)
     $got = [$rows[0]['payment_tone'], $rows[0]['payment_label']];
     if ($got !== [$tone, $label]) throw new RuntimeException(json_encode([$overrides, $got, $tone, $label], JSON_UNESCAPED_UNICODE));
     $state = $rows[0]['status'];
-    if ($rows[0]['can_capture'] !== in_array($state, ['AUTHORIZED','PARTIAL_REVERSED'], true)
-        || $rows[0]['can_refund'] !== in_array($state, ['CONFIRMED','PARTIAL_REFUNDED'], true)) {
+    $locked = !empty($overrides['reconcile_required']) || in_array($overrides['closing_receipt_state'] ?? '',
+        ['accepted','accepted_review','review:'.str_repeat('a',32)], true);
+    if ($rows[0]['can_release'] !== in_array($state, ['AUTHORIZED','PARTIAL_REVERSED'], true)
+        || $rows[0]['can_capture'] !== in_array($state, ['AUTHORIZED','PARTIAL_REVERSED'], true)
+        || $rows[0]['can_refund'] !== (!$locked && in_array($state, ['CONFIRMED','PARTIAL_REFUNDED'], true))) {
         throw new RuntimeException('Unexpected admin actions for ' . $state);
     }
     $count++;
@@ -74,11 +77,15 @@ $check('attention','Оплачено · нужен закрывающий чек
 $f->history=[];
 $f->settings['payment_tbank_order_status_rejected']=23;
 $check('complete','Оплачено',['fiscal_receipt_json'=>'']);
-$hold = ['status'=>'AUTHORIZED','pay_type'=>'T','date_added'=>date('Y-m-d H:i:s')];
+$hold = ['status'=>'AUTHORIZED','released_amount'=>0,'confirmed_amount'=>0,'capture_receipt_review'=>0,'pay_type'=>'T','date_added'=>date('Y-m-d H:i:s')];
 $check('attention','Холд ожидает списания',$hold);
 $f->settings['payment_tbank_pay_type']='T';$f->settings['payment_tbank_auto_confirm_mode']='auto_on_status';
 $check('pending','Списание по статусу заказа',$hold);
 $check('attention','Холд ожидает списания',array_replace($hold,['date_added'=>date('Y-m-d H:i:s',time()-6*86400)]));
+foreach ([['released_amount'=>100], ['reconcile_required'=>1], ['amount_mode'=>'unverified_webhook']] as $block) {
+    $row = $method->invoke($c, [array_replace($base,$hold,$block)], true, 0, 23)[0];
+    if ($row['can_release'] || $row['can_capture'] || $row['can_refund']) throw new RuntimeException('Blocked action still visible');
+}
 $f->reads=0;
 $method->invoke($c,[$base, $base],true,0,23);
 if ($f->reads!==1) throw new RuntimeException('Expected one history lookup for the page');

@@ -47,6 +47,7 @@ return [
         'sbp_qr'=>['title'=>'СБП','label'=>'СБП (динамический QR-код с проверкой статуса без перезагрузки)','minimum'=>1000,'icon'=>['sbp.svg',20,24],'requires'=>['qr']],
         'tpay'=>['title'=>'T-Pay','label'=>'T-Pay (быстрая оплата в приложении Т-Банк)','minimum'=>1,'icon'=>['tpay.svg',48,20],'requires'=>['wallet']],
     ],
+    'action_commands'=>['capture'=>'confirm', 'release'=>'cancel', 'refund'=>'cancel'],
     'commands'=>[
         'confirm'=>['capture'], 'cancel'=>[], 'sync'=>['read'], 'reconcile_order'=>['read'],
         'closing_receipt'=>['close'], 'resolve_closing_receipt'=>['close'],

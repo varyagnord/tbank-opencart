@@ -12,6 +12,14 @@ try {
     $source = ['FfdVersion' => '1.2', 'Taxation' => 'osn', 'Items' => [$line, $shipping], 'Email' => 'old@example.invalid'];
     $fixture->transaction['sale_refund_receipt'] = TbankReceiptBuilder::refundSnapshot($source);
     verifyRefund(strpos($fixture->transaction['sale_refund_receipt'], 'old@example.invalid') === false, 'Snapshot contains customer contacts');
+    foreach ([[], ['mode'=>'typo'], ['mode'=>'full','amount_rub'=>'1'], ['mode'=>'custom','amount_rub'=>'1e2'],
+        ['mode'=>'custom','amount_rub'=>'0.009'], ['mode'=>'custom','amount_rub'=>'1 2'],
+        ['mode'=>'full','selected_items'=>'{}'], ['mode'=>[]], ['mode'=>'custom','amount_rub'=>[]]] as $invalid) {
+        $copy = clone $fixture;
+        $result = refundRequest($copy, 'transactionAction', $invalid);
+        verifyRefund(empty($result['Success']) && !empty($result['error']) && !RefundBankFixture::$requests
+            && $copy->transaction === $fixture->transaction, 'Invalid operation reached the bank or changed the ledger');
+    }
     $partial = clone $fixture;
     $partial->transaction['status'] = 'PARTIAL_REFUNDED';
     $partial->transaction['refunded_amount'] = 49000;

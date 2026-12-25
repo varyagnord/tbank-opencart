@@ -192,6 +192,17 @@ def race(i):
         assert notify(i, status) == (200, "OK") and state(i) == paid
     assert success(i) == [True, True]
     auth = login()
+    session, token = auth
+    for invalid in ({}, {"mode": "other"}, {"mode": "custom", "amount_rub": "1.009"},
+                    {"mode": "full", "amount_rub": "1"}, {"mode": "full", "selected_items": "{}"}):
+        result = session.post(
+            admin + "?route=extension/payment/tbank/transactionAction&user_token=" + token,
+            data={"action": "cancel", "payment_id": str(i), **invalid},
+            timeout=15,
+        ).json()
+        assert result.get("Success") is False and result.get("error")
+        assert state(i) == paid and calls(i) == 0, "Invalid form changed the payment"
+    print("PASS invalid refund forms left the paid order unchanged without contacting Cancel")
     with ThreadPoolExecutor(5) as pool:
         task = pool.submit(refund, i, auth)
         for _ in range(50):
