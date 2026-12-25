@@ -1,0 +1,139 @@
+<?php
+@namespace@
+use OpenCarter\Acquiring\Core\Module;
+use OpenCarter\Acquiring\Core\Controls;
+use OpenCarter\Acquiring\Core\Payments;
+use OpenCarter\Acquiring\Core\OperationJournal;
+require_once @library@ . '/Module.php';
+
+class @class@ extends @base@
+{
+    public function index()
+    {
+        $app = new Module($this->config);
+        if (!$app->available(null)) return '';
+        $nonce = bin2hex(random_bytes(16));
+        $this->session->data['tochka_nonce'] = $nonce;
+        $url = str_replace('&amp;', '&', $this->url->link(Module::action('pay'), '', true));
+        return '<form method="post" action="'.Controls::escape($url).'"><input type="hidden" name="nonce" value="'.$nonce.'">'
+            .'<button type="submit" class="btn btn-primary">Перейти к оплате</button></form>';
+    }
+
+    private function order($id)
+    {
+        $this->load->model('checkout/order');
+        $row = $this->model_checkout_order->getOrder($id);
+        $method = $row['payment_code'] ?? ($row['payment_method']['code'] ?? '');
+        if (!$row || !in_array($method,[Module::CODE,Module::CODE.'.'.Module::CODE],true) ||
+            (int)$row['store_id']!==(int)$this->config->get('config_store_id') || $row['currency_code']!=='RUB') {
+            throw new \DomainException('Заказ');
+        }
+        $row['minor'] = (int)round(100*(float)$row['total']*(float)$row['currency_value']);
+        return $row;
+    }
+
+    public function pay()
+    {
+        try {
+            $nonce = $this->session->data['tochka_nonce'] ?? '';
+            if (!$nonce || $this->request->server['REQUEST_METHOD']!=='POST' || $nonce!==($this->request->post['nonce'] ?? '')) {
+                $this->response->addHeader('HTTP/1.1 403 Forbidden');
+                $this->response->setOutput('Откройте оформление заказа заново.');
+                return;
+            }
+            unset($this->session->data['tochka_nonce']);
+            $id = (int)($this->session->data['order_id'] ?? 0);
+            $row = $this->order($id);
+            if ((int)$row['customer_id']!==(int)$this->customer->getId() || (int)$row['order_status_id']!==0) throw new \DomainException('Заказ');
+            $service = new Payments(new Module($this->config),$this->db);
+            $url = str_replace('&amp;','&',$this->url->link(Module::action('complete'),'',true));
+            $link = $service->start($row,$row['minor'],defined('HTTPS_SERVER') ? HTTPS_SERVER : HTTP_SERVER,$url);
+            $this->response->redirect($link);
+        } catch (\Exception $error) {
+            $this->response->setOutput('Не удалось открыть оплату. Уточните статус заказа у магазина перед повторной оплатой.');
+        }
+    }
+
+    public function complete()
+    {
+        $this->refresh(false);
+    }
+
+    public function webhook()
+    {
+        if ($this->request->server['REQUEST_METHOD']==='GET') {
+            $this->response->setOutput('OK');
+            return;
+        }
+        try {
+            $app = new Module($this->config);
+            $event = $app->provider->port('verify')->verify(['raw'=>file_get_contents('php://input',false,null,0,16385)]);
+            if (!$event || $event['customerCode']!==$app->value('client_code') || $event['merchantId']!==$app->value('retailer')) {
+                $this->response->addHeader('HTTP/1.1 403 Forbidden');
+                $this->response->setOutput('Forbidden');
+                return;
+            }
+            $table = DB_PREFIX.'tochka_operations';
+            $id = $this->db->escape($event['operationId']);
+            $match = $this->db->query("SELECT order_id FROM ".$table." WHERE external_id='".$id."'")->row;
+            if ($match) {
+                $row = (new OperationJournal($this->db,Module::CODE))->get($match['order_id']);
+                if ($row['owner']===$app->identity() && $row['ref']===$event['paymentLinkId']
+                    && $row['amount']===\OpenCarter\Acquiring\Core\Money::minor($event['amount'])
+                    && in_array($row['phase'],['held','pending'],true)) {
+                    $this->db->query("UPDATE ".$table." SET due_at=UTC_TIMESTAMP() WHERE order_id=".(int)$row['order']
+                        ." AND rev=".(int)$row['rev']." AND due_at>UTC_TIMESTAMP()");
+                }
+            }
+            $this->response->setOutput('OK');
+        } catch (\Exception $error) {
+            $this->response->addHeader('HTTP/1.1 503 Service Unavailable');
+            $this->response->setOutput('Unavailable');
+        }
+    }
+
+    public function reconcile()
+    {
+        $key = getenv('TOCHKA_SYNC_KEY');
+        if (!$key || strlen($key)<32 || $this->request->server['REQUEST_METHOD']!=='POST'
+            || !hash_equals($key,(string)($this->request->server['HTTP_X_SYNC_KEY'] ?? ''))) {
+            $this->response->addHeader('HTTP/1.1 403 Forbidden');
+            $this->response->setOutput('Forbidden');
+            return;
+        }
+        $this->refresh(true);
+    }
+
+    private function refresh($worker)
+    {
+        try {
+            $id = (int)($worker ? ($this->request->post['order_id'] ?? 0) : ($this->session->data['order_id'] ?? 0));
+            if ($worker && !$id) {
+                $id = (new OperationJournal($this->db,Module::CODE))->claimDue();
+                if (!$id) {
+                    $this->response->setOutput('idle');
+                    return;
+                }
+            }
+            $order = $this->order($id);
+            if (!$worker && (int)$order['customer_id']!==(int)$this->customer->getId()) throw new \DomainException('Сессия');
+            $service = new Payments(new Module($this->config),$this->db);
+            $row = $service->sync($id);
+            if ($row['amount']!==$order['minor'] || $row['store']!==(int)$order['store_id']) throw new \DomainException('Заказ изменён');
+            $service->apply($row,function ($data) use ($id) {
+                $current = $this->order($id);
+                if ((int)$current['order_status_id']!==0 || $current['minor']!==$data['amount']) throw new \DomainException('Проверьте заказ');
+                if (version_compare(VERSION,'4','>=')) $this->model_checkout_order->addHistory($id,$data['paid'],'Точка Банк');
+                else $this->model_checkout_order->addOrderHistory($id,$data['paid'],'Точка Банк');
+            });
+            if ($row['phase']==='paid' && (int)$this->order($id)['order_status_id']===$row['paid']) {
+                if ($worker) $this->response->setOutput('paid');
+                else $this->response->redirect($this->url->link('checkout/success','',true));
+                return;
+            }
+        } catch (\Exception $error) {
+            if ($worker) $this->response->addHeader('HTTP/1.1 409 Conflict');
+        }
+        $this->response->setOutput($worker ? 'review' : 'Платёж пока не подтверждён. Не оплачивайте заказ повторно. Обновите страницу для проверки.');
+    }
+}

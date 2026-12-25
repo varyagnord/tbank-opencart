@@ -22,3 +22,10 @@
 .acq-result[data-phase=paid]{color:#136343;background:#ecf9ef}
 .acq-result[data-phase=declined]{color:#922626;background:#ffefef}
 @media(max-width:980px){.acq-page .acq-layout{grid-template-columns:minmax(0,1fr)}.acq-page .acq-btn{width:100%}}
+
+.acq-page .acq-result[role=status]{margin:0 0 16px}
+.acq-page section,.acq-page fieldset,.acq-page label{min-width:0;max-width:100%}
+.acq-page section>label{display:block;margin-bottom:12px}
+.acq-page hr{border:0;border-top:1px solid #dfe6ee;margin:22px 0}
+.acq-page summary{cursor:pointer;padding:14px 0;font-weight:600}
+.acq-page fieldset{padding:0;border:0}

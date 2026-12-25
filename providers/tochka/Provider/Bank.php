@@ -1,0 +1,225 @@
+<?php
+namespace OpenCarter\Acquiring\Core;
+require_once __DIR__.'/Webhook.php';
+require_once dirname(__DIR__).'/Application/FiscalGateway.php';
+
+final class Bank implements ProviderFactory
+{
+    public function connect($client)
+    {
+        $prefix = version_compare(VERSION,'3','<') ? 'tochka_' : 'payment_tochka_';
+        $http = new SecureJson();
+        $api = new Uapi($http,$client->get($prefix.'client_code'),$client->get($prefix.'retailer'),getenv('TOCHKA_TOKEN'));
+        $ports = ['verify'=>new Webhook(),'capture'=>$api,'refund'=>$api,'lookup'=>$api,'diagnose'=>$api];
+        $dk = null;
+        if (getenv('DK_GROUP') && getenv('DK_LOGIN') && getenv('DK_PASSWORD')) {
+            $dk = new DigitalKassa($http,getenv('DK_GROUP'),getenv('DK_LOGIN'),getenv('DK_PASSWORD'));
+        }
+        return new Provider($api,$api,$ports,[
+            'capture'=>['phases'=>['held'],'partial'=>false],
+            'refund'=>['phases'=>['paid'],'partial'=>true]
+        ],new CommerceServices($api,$api,$dk,$dk));
+    }
+}
+
+final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, HoldCapturer, PaymentRefunder,
+    ConnectionTester, SettlementReader, SubscriptionProvider
+{
+    private $http;
+    private $client;
+    private $merchant;
+    private $token;
+    private $modes = ['card','sbp','tinkoff','dolyame'];
+
+    public function __construct(callable $http,$client,$merchant,$token)
+    {
+        $this->http = $http;
+        $this->client = $client;
+        $this->merchant = $merchant;
+        $this->token = $token;
+    }
+
+    private function call($path,$method='GET',$data=null)
+    {
+        if (!$this->token || !preg_match('/^[a-zA-Z0-9]{9}$/D',(string)$this->client)
+            || !preg_match('/^\d{15}$/D',(string)$this->merchant)) throw new \DomainException('Проверьте реквизиты подключения');
+        list($status,$body) = call_user_func($this->http,$method,'https://enter.tochka.com/uapi/acquiring/v1.0/'.$path,
+            'Bearer '.$this->token,$data===null ? null : ['Data'=>$data]);
+        if ($status!==200 || !is_array($body['Data'] ?? null)) throw new \DomainException('Нужна сверка с банком');
+        return $body['Data'];
+    }
+
+    private function id($id)
+    {
+        if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]{1,80}$/D',$id)) throw new \DomainException('Номер операции');
+        return $id;
+    }
+
+    public function diagnose()
+    {
+        $data = $this->call('retailers?customerCode='.$this->client);
+        $match = [];
+        foreach (($data['Retailer'] ?? []) as $r) if (($r['merchantId'] ?? '')===$this->merchant) $match[] = $r;
+        if (count($match)!==1 || $match[0]['status']!=='REG' || $match[0]['isActive']!==true) {
+            throw new \DomainException('Нет активной торговой точки');
+        }
+        return $match[0];
+    }
+
+    private function base(array $intent)
+    {
+        $amount = $intent['amount'];
+        if (!is_int($amount) || $amount<1 || strlen($this->id($intent['ref']))>45) throw new \DomainException('Сумма или ссылка');
+        $data = ['customerCode'=>$this->client,'merchantId'=>$this->merchant,'amount'=>$amount/100,
+            'paymentLinkId'=>$intent['ref'],'purpose'=>'Заказ '.$intent['ref']];
+        if (isset($intent['return'])) {
+            if (strpos($intent['return'],'https://')!==0 || !filter_var($intent['return'],FILTER_VALIDATE_URL)) throw new \DomainException('Нужен HTTPS');
+            $data['redirectUrl'] = $data['failRedirectUrl'] = $intent['return'];
+        }
+        if ($intent['route']==='bank') {
+            if (!filter_var($intent['email'],FILTER_VALIDATE_EMAIL) || ReceiptPlan::total($intent['items'])!==$amount) {
+                throw new \DomainException('Состав чека или email');
+            }
+            $data['Client'] = ['email'=>$intent['email']];
+            $data['taxSystemCode'] = $intent['tax'];
+            foreach ($intent['items'] as $line) {
+                $data['Items'][] = ['name'=>$line['name'],'quantity'=>$line['quantity'],'amount'=>$line['price']/100,
+                    'vatType'=>$line['vat'],'paymentObject'=>$line['type'],'paymentMethod'=>'full_payment','measure'=>'шт.'];
+            }
+        }
+        return $data;
+    }
+
+    public function create(array $intent)
+    {
+        $data = $this->base($intent);
+        $type = $intent['mode'];
+        if (!in_array($type,$this->modes,true) || ($intent['hold'] && $type!=='card')) throw new \DomainException('Способ оплаты');
+        $data['paymentMode'] = [$type];
+        $data['ttl'] = 1440;
+        if ($intent['hold']) $data['preAuthorization'] = true;
+        $r = $this->call(isset($data['Items']) ? 'payments_with_receipt' : 'payments','POST',$data);
+        $url = $r['paymentLink'] ?? '';
+        if (!filter_var($url,FILTER_VALIDATE_URL) || strpos($url,'https://')!==0 || parse_url($url,PHP_URL_USER)!==null
+            || Money::minor($r['amount'] ?? '')!==$intent['amount'] || ($r['merchantId'] ?? $this->merchant)!==$this->merchant
+            || ($r['paymentLinkId'] ?? $intent['ref'])!==$intent['ref']) throw new \DomainException('Проверьте ответ банка');
+        return ['id'=>$this->id($r['operationId'] ?? ''),'url'=>$url];
+    }
+
+    private function owned(array $row)
+    {
+        return ($row['customerCode'] ?? '')===$this->client && ($row['merchantId'] ?? '')===$this->merchant;
+    }
+
+    public function lookup($reference)
+    {
+        $matches = [];
+        for ($page=1;$page<=50;$page++) {
+            $data = $this->call('payments?customerCode='.$this->client.'&page='.$page.'&perPage=100');
+            $rows = $data['Operation'] ?? null;
+            if (!is_array($rows)) break;
+            foreach ($rows as $row) {
+                if (($row['paymentLinkId'] ?? '')===$reference && $this->owned($row)) $matches[] = $this->id($row['operationId']);
+            }
+            if (count($rows)<100) {
+                if (count($matches)===1) return $matches[0];
+                break;
+            }
+        }
+        throw new \DomainException('Не удалось однозначно определить платёж');
+    }
+
+    public function read($id)
+    {
+        $data = $this->call('payments/'.$this->id($id));
+        $found = [];
+        foreach (($data['Operation'] ?? []) as $row) if (($row['operationId'] ?? '')===$id) $found[] = $row;
+        if (count($found)!==1 || !$this->owned($found[0])) throw new \DomainException('Проверьте владельца операции');
+        $row = $found[0];
+        $phases = ['APPROVED'=>'paid','AUTHORIZED'=>'held','REFUNDED_PARTIALLY'=>'part_refunded',
+            'REFUNDED'=>'refunded','ON-REFUND'=>'refunding','CREATED'=>'pending','WAIT_FULL_PAYMENT'=>'pending','EXPIRED'=>'expired'];
+        $amount = Money::minor($row['amount']);
+        $phase = $phases[$row['status']] ?? 'unknown';
+        $refunds = [];
+        foreach (($row['Order'] ?? []) as $entry) {
+            if ($entry['type']!=='refund') continue;
+            $key = $this->id($entry['orderId']);
+            $value = Money::minor($entry['amount']);
+            if (!$value || (isset($refunds[$key]) && $refunds[$key]!==$value)) throw new \DomainException('Конфликт возвратов');
+            $refunds[$key] = $value;
+        }
+        $total = array_sum($refunds);
+        if (!$amount || $total>$amount || ($phase==='refunded' && $total!==$amount)
+            || ($phase==='part_refunded' && (!$total || $total===$amount))
+            || ($total && !in_array($phase,['part_refunded','refunded','refunding'],true))) throw new \DomainException('Сверьте возвраты');
+        return new Observation($phase,$amount,['id'=>$id,'ref'=>$row['paymentLinkId'] ?? '',
+            'type'=>$row['paymentType'] ?? '', 'returned'=>$total,'url'=>$row['paymentLink'] ?? '']);
+    }
+
+    public function capture(Adjustment $command)
+    {
+        if ($command->amount()!==null) throw new \DomainException('Только полное списание');
+        return $this->call('payments/'.$this->id($command->id()).'/capture','POST');
+    }
+
+    public function refund(Adjustment $command)
+    {
+        if (!$command->amount()) throw new \DomainException('Сумма возврата');
+        return $this->call('payments/'.$this->id($command->id()).'/refund','POST',['amount'=>$command->amount()/100]);
+    }
+
+    public function settlements($source)
+    {
+        if (!preg_match('/^\d{4}-\d\d-\d\d$/D',$source) || date('Y-m-d',strtotime($source))!==$source) throw new \DomainException('Дата');
+        $data = $this->call('registry?customerCode='.$this->client.'&merchantId='.$this->merchant.'&date='.$source);
+        if (!is_array($data['Registry'] ?? null)) throw new \DomainException('Реестр недоступен');
+        $rows = [];
+        foreach ($data['Registry'] as $group) foreach ($group['payments'] as $payment) {
+            $rows[] = ['id'=>$this->id($payment['operationId']),'amount'=>Money::minor($payment['amount']),
+                'fee'=>Money::minor($payment['commission']),'net'=>Money::minor($payment['enrollmentAmount']),
+                'status'=>$payment['status'] ?? '', 'time'=>$payment['time'],'number'=>$payment['number']];
+        }
+        return $rows;
+    }
+
+    public function subscribe(array $intent)
+    {
+        if (empty($intent['consent']) || !empty($intent['hold'])) throw new \DomainException('Проверьте согласие');
+        $data = $this->base($intent);
+        if ($intent['billing']==='merchant' && !isset($intent['schedule'])) {
+            $data['recurring'] = true;
+        } elseif ($intent['billing']==='bank' && isset($intent['schedule'])) {
+            $opt = $intent['schedule'];
+            $limits = ['Day'=>100,'Month'=>84,'Year'=>10];
+            $period = $opt['period'];
+            $n = $opt['trancheCount'];
+            if (!isset($limits[$period]) || !is_int($n) || $n<1 || $n>$limits[$period] ||
+                (isset($opt['daysInPeriod']) && ($period!=='Day' || !is_int($opt['daysInPeriod']) || $opt['daysInPeriod']<1))) throw new \DomainException('Расписание');
+            $data['Options'] = array_intersect_key($opt,array_flip(['period','trancheCount','daysInPeriod']));
+        } else throw new \DomainException('Режим подписки');
+        return $this->call(isset($data['Items']) ? 'subscriptions_with_receipt' : 'subscriptions','POST',$data);
+    }
+
+    public function subscriptions($page,$recurring)
+    {
+        if (!is_int($page) || $page<1 || !is_bool($recurring)) throw new \DomainException('Страница подписок');
+        $data = $this->call('subscriptions?customerCode='.$this->client.'&page='.$page.'&perPage=100&recurring='.($recurring ? 'true' : 'false'));
+        if (!is_array($data['Subscription'] ?? null)) throw new \DomainException('Список подписок недоступен');
+        $rows = [];
+        foreach ($data['Subscription'] as $entry) {
+            if (!$this->owned($entry)) continue;
+            $rows[] = ['id'=>$this->id($entry['operationId']),'reference'=>$entry['paymentLinkId'] ?? '',
+                'amount'=>Money::minor($entry['amount']),'hasItems'=>!empty($entry['Items'])];
+        }
+        return $rows;
+    }
+
+    public function subscription($id) { return $this->call('subscriptions/'.$this->id($id).'/status'); }
+    public function cancelSchedule($id) { return $this->call('subscriptions/'.$this->id($id).'/status','POST',['status'=>'Cancelled']); }
+    public function chargeCycle($id,$amount)
+    {
+        if (!is_int($amount) || $amount<=0) throw new \DomainException('Сумма');
+        return $this->call('subscriptions/'.$this->id($id).'/charge','POST',['amount'=>$amount/100]);
+    }
+}
+return new Bank();

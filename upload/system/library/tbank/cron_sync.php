@@ -7,6 +7,7 @@
 //
 // Optional CLI flags:
 //   --config=/custom/path/to/config.php   Explicit OpenCart root config.php path
+//   --registry-stdin                      Read-only CSV comparison instead of synchronization
 //   --limit=30                            Max pending transactions per run (1..100)
 //   --store-id=0                          OpenCart multi-store ID (default: 0)
 
@@ -111,6 +112,35 @@ if ($db->connect_errno) {
 
 if (!$db->set_charset('utf8mb4')) {
     @$db->set_charset('utf8');
+}
+
+if (in_array('--registry-stdin', $argv, true)) {
+    try {
+        $reader = new \OpenCarter\Tbank\Provider\RegistryCsv();
+        $rows = $reader->settlements(STDIN);
+        $expected = [];
+        $ids = [];
+        foreach ($rows as $item) {
+            $id = explode('/', $item['id'])[0];
+            $ids[$id] = "'".$db->real_escape_string($id)."'";
+        }
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $res = $db->query("SELECT t.payment_id,t.confirmed_amount,t.refunded_amount FROM `".$prefix."tbank_transaction` t "
+                ."INNER JOIN `".$prefix."order` o ON o.order_id=t.order_id WHERE o.store_id=".(int)$storeId
+                ." AND t.payment_id IN (".implode(',', $chunk).")");
+            if (!$res) throw new \RuntimeException('Registry unavailable');
+            while ($tx = $res->fetch_assoc()) {
+                foreach (['payment'=>'confirmed_amount','refund'=>'refunded_amount'] as $type=>$column) {
+                    if ($tx[$column]>0) $expected[$tx['payment_id'].'/'.$type] = (int)$tx[$column];
+                }
+            }
+        }
+        echo json_encode(\OpenCarter\Acquiring\Core\Reconciliation::compare($expected,$rows)).PHP_EOL;
+        exit(0);
+    } catch (\Exception $error) {
+        fwrite(STDERR,"Cannot compare registry. Check CSV and database.\n");
+        exit(1);
+    }
 }
 
 // Load payment_tbank settings and OpenCart core stock status sets for selected store_id (falling back to store_id = 0)

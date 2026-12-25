@@ -68,3 +68,14 @@ final class Observation
     public function amount() { return $this->amount; }
     public function evidence() { return $this->evidence; }
 }
+
+interface FiscalSubmitter { public function submit($key, array $document); }
+interface FiscalReader { public function status($key); }
+interface MarkPermission { public function verifySale(array $item, $code); }
+interface SettlementReader { public function settlements($source); }
+interface SubscriptionProvider {
+    public function subscribe(array $intent);
+    public function subscription($id);
+    public function cancelSchedule($id);
+    public function chargeCycle($id, $amount);
+}

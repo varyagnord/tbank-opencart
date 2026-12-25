@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/Core/Commerce.php';
 require_once __DIR__ . '/TbankMarkQuantity.php';
 require_once __DIR__ . '/Core/Allocation.php';
 require_once __DIR__ . '/Provider/ReceiptContacts.php';
@@ -193,7 +194,8 @@ class TbankReceiptBuilder
         }
         unset($item);
         $receipt = $this->receiptWithContacts($source['FfdVersion'], $source['Taxation'], $items, $orderInfo);
-        $receipt['Payments'] = ['Electronic' => 0, 'AdvancePayment' => $amount];
+        $split = \OpenCarter\Acquiring\Core\ReceiptPlan::payments($amount, true);
+        $receipt['Payments'] = ['Electronic' => $split['cashless'], 'AdvancePayment' => $split['prepayment']];
         $check = self::validateReceiptTotals($receipt, $amount);
         if (!$check['valid']) {
             throw new \RuntimeException($check['error']);

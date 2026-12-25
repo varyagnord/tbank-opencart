@@ -1,0 +1,145 @@
+<?php
+@namespace@
+use OpenCarter\Acquiring\Core\Module;
+use OpenCarter\Acquiring\Core\OperationJournal;
+use OpenCarter\Acquiring\Core\Payments;
+use OpenCarter\Acquiring\Core\Panel;
+use OpenCarter\Acquiring\Core\Controls;
+use OpenCarter\Acquiring\Core\Reconciliation;
+require_once @library@ . '/Module.php';
+
+class @class@ extends @base@
+{
+    public function index()
+    {
+        $app = new Module($this->config);
+        $statuses = [0=>'Выберите статус'];
+        $language = (int)$this->config->get('config_language_id');
+        foreach ($this->db->query("SELECT order_status_id,name FROM ".DB_PREFIX."order_status WHERE language_id=".$language." ORDER BY name")->rows as $item) {
+            $statuses[(int)$item['order_status_id']] = $item['name'];
+        }
+        $app->profile['fields']['paid'] = array_replace($app->profile['fields']['paid'],
+            ['type'=>'select','label'=>'Статус после оплаты','choices'=>$statuses]);
+        $app->module = new \OpenCarter\Acquiring\Core\PaymentModule($app->provider,$app->profile);
+        $this->document->setTitle($app->profile['name']);
+        $editable = $this->user->hasPermission('modify',Module::ROUTE);
+        $token = version_compare(VERSION,'3','<') ? 'token' : 'user_token';
+        $url = str_replace('&amp;','&',$this->url->link(Module::ROUTE,$token.'='.$this->session->data[$token],true));
+        $message = $editable ? '' : 'Только просмотр';
+        $journal = new OperationJournal($this->db,Module::CODE);
+        $service = new Payments($app,$this->db);
+        $id = 0;
+        $output = '';
+        if ($this->request->server['REQUEST_METHOD']==='POST') {
+            if (!$editable || empty($this->session->data[$token]) ||
+                $this->session->data[$token]!==($this->request->get[$token] ?? '')) {
+                $this->response->addHeader('HTTP/1.1 403 Forbidden');
+                $this->response->setOutput('Недостаточно прав');
+                return;
+            }
+            $post = $this->request->post;
+            $command = $post['command'] ?? '';
+            try {
+                if ($command==='save') {
+                    $app->values = $app->module->normalize($post,$app->prefix);
+                    if (!preg_match('/^[A-Za-z0-9]{9}$/D',$app->value('client_code')) ||
+                        !preg_match('/^\d{15}$/D',$app->value('retailer'))) throw new \DomainException('Проверьте код клиента и ID точки');
+                    if ($app->value('status')) {
+                        if (!$app->available(null) || !$this->db->query("SELECT order_status_id FROM ".DB_PREFIX."order_status WHERE order_status_id=".(int)$app->value('paid'))->num_rows) {
+                            throw new \DomainException('Проверьте токен, статус заказа, кассу и способ оплаты');
+                        }
+                        $api = new \OpenCarter\Acquiring\Core\Uapi(new \OpenCarter\Acquiring\Core\SecureJson(),
+                            $app->value('client_code'),$app->value('retailer'),getenv('TOCHKA_TOKEN'));
+                        $r = $api->diagnose();
+                        if (!in_array($app->value('channel'),$r['paymentModes'],true) ||
+                            ($app->value('fiscal')==='bank')!==!empty($r['cashbox'])) throw new \DomainException('Проверьте способ оплаты и кассу точки');
+                    }
+                    $this->load->model('setting/setting');
+                    $code = rtrim($app->prefix,'_');
+                    $old = $this->model_setting_setting->getSetting($code);
+                    $this->model_setting_setting->editSetting($code,$app->values+$old);
+                    $message = 'Настройки сохранены';
+                } elseif ($command==='diagnose') {
+                    $service->check();
+                    $message = 'Точка активна. Способ оплаты подключён.';
+                } elseif ($command==='registry') {
+                    $rows = $app->provider->services()->port('settlements')->settlements((string)($post['day'] ?? ''));
+                    $expected = [];
+                    foreach ($rows as $line) {
+                        $found = $this->db->query("SELECT order_id FROM ".DB_PREFIX."tochka_operations WHERE external_id='".$this->db->escape($line['id'])."'")->row;
+                        if ($found) {
+                            $stored = $journal->get($found['order_id']);
+                            if ($stored['owner']===$app->identity()) $expected[$line['id']] = $stored['amount'];
+                        }
+                    }
+                    $match = Reconciliation::compare($expected,$rows);
+                    $names = ['matched'=>'Сумма совпала','foreign'=>'Нет в магазине','duplicate'=>'Повтор','mismatch'=>'Расхождение'];
+                    $output = '<p>Предварительная сверка сумм по строкам банка. Строк — '.count($rows).'</p>';
+                    foreach ($rows as $line) $output .= '<p style="overflow-wrap:anywhere">'.Controls::escape($line['id']).' · '.$names[$match[$line['id']]]
+                        .' · '.number_format($line['amount']/100,2,',',' ').' ₽ · комиссия '.number_format($line['fee']/100,2,',',' ').' ₽</p>';
+                } elseif (in_array($command,['sync','capture','close','refund'],true)) {
+                    $id = (int)($post['order_id'] ?? 0);
+                    $row = $journal->get($id);
+                    if ($command!=='sync' && (!$row || ($post['claim'] ?? '')!==$id.'-'.$row['rev'] || empty($post['confirmed']))) {
+                        throw new \DomainException('Сначала проверьте заказ и подтвердите действие');
+                    }
+                    $selection = [];
+                    foreach (($post['qty'] ?? []) as $key=>$qty) {
+                        if (!is_string($qty) || !ctype_digit($qty)) throw new \DomainException('Количество');
+                        if ((int)$qty) $selection[$key] = (int)$qty;
+                    }
+                    $row = $service->sync($id,$command,$selection);
+                    $message = $row['busy'] ? 'Запрос отправлен. Обновите статус.' : 'Сверка завершена';
+                } else throw new \DomainException('Недоступное действие');
+            } catch (\InvalidArgumentException $e) {
+                $message = 'Проверьте поле «'.$e->getMessage().'»';
+            } catch (\DomainException $e) {
+                $message = $e->getMessage();
+            } catch (\Exception $e) {
+                $message = 'Не удалось выполнить операцию. Проверьте подключение и журнал.';
+            }
+        }
+        $tools = '<section><h2>Подключение</h2><p>'.(getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан').'</p>';
+        if ($editable) {
+            $tools .= '<button class="acq-btn" name="command" value="diagnose">Проверить связь</button><hr>'
+                .'<h2>Платёж</h2><label>Номер заказа<input class="form-control" type="number" min="1" name="order_id" value="'.($id ?: '').'"></label> '
+                .'<button class="acq-btn" name="command" value="sync">Обновить статус</button>';
+            if ($id && ($row = $journal->get($id)) && $row['owner']===$app->identity()) $tools .= $this->actions($row);
+            $tools .= '<hr><h2>Реестр Точки</h2><label>Дата<input class="form-control" type="date" name="day" value="'.date('Y-m-d',strtotime('-1 day')).'"></label> '
+                .'<button class="acq-btn" name="command" value="registry">Сверить суммы</button>'.$output;
+        }
+        $tools .= '</section>';
+        $html = Panel::render(@library@,$app->profile,$app->module,$app->prefix,$app->values,$url,$message,'',$editable,$tools);
+        $this->response->setOutput($this->load->controller('common/header').$this->load->controller('common/column_left')
+            .$html.$this->load->controller('common/footer'));
+    }
+
+    private function actions(array $row)
+    {
+        $names = ['pending'=>'Ожидает оплаты','paid'=>'Оплачен','held'=>'Сумма заблокирована','expired'=>'Истёк',
+            'refunding'=>'Возврат в обработке','refunded'=>'Возвращён','part_refunded'=>'Частичный возврат'];
+        $html = '<p>№ '.$row['order'].' · '.$names[$row['phase']].' · '.number_format($row['amount']/100,2,',',' ').' ₽</p>';
+        $labels = ['sale'=>'Расчёт','advance'=>'Предоплата','close'=>'Зачёт','return'=>'Возврат','returnAdvance'=>'Возврат предоплаты'];
+        foreach (($row['docs'] ?? []) as $kind=>$doc) {
+            $html .= '<p>'.$labels[strpos($kind,'close')===0 ? 'close' : $kind].' · '.($doc['state']==='registered' ? 'ФД '.Controls::escape($doc['number']) : 'Ожидаем кассу').'</p>';
+        }
+        if ($row['busy'] || !in_array($row['phase'],['held','paid','part_refunded'],true)) return $html;
+        $html .= '<input type="hidden" name="claim" value="'.$row['order'].'-'.$row['rev'].'">'
+            .'<label><input type="checkbox" name="confirmed" value="1"> Подтверждаю действие с заказом № '.$row['order'].'</label>';
+        if ($row['phase']==='held') return $html.'<button class="acq-btn" name="command" value="capture">Списать всю сумму</button>';
+        $html .= '<p>Укажите количество для передачи или возврата.</p>';
+        foreach ($row['items'] as $i=>$item) {
+            $html .= '<label>'.Controls::escape($item['name']).' × '.$item['quantity'].' · передано '.($row['delivered'][$i] ?? 0).'<input class="form-control" type="number" min="0" max="'.$item['quantity'].'" name="qty['.$i.']" value="0"></label>';
+        }
+        if ($row['route']==='advance') $html .= '<button class="acq-btn" name="command" value="close">Товар передан · зачесть предоплату</button>';
+        if ($row['phase']==='paid') $html .= '<button class="acq-btn" name="command" value="refund">Вернуть выбранное</button>';
+        return $html;
+    }
+
+    public function install()
+    {
+        (new OperationJournal($this->db,Module::CODE))->install();
+        (new Module($this->config))->billing($this->db)->install();
+    }
+    public function uninstall() {}
+}

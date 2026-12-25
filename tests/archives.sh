@@ -30,13 +30,13 @@ while read -r container version root; do
         skip="*/tbank_native/*"
         if php -r "exit(PHP_VERSION_ID >= 70200 ? 0 : 1);"; then skip="*/tbank_legacy/*"; fi
         find /tbank -name "*.php" ! -path "$skip" -print | while read f; do php -l "$f" >/dev/null || { echo "$f"; exit 1; }; done
-        php /tests/hold-schema.php admin
-        php /tests/hold-schema.php catalog
-        php /tests/fiscal-notification.php
-        php /tests/receipt-documents.php
-        php /tests/receipt-rules.php
-        php /tests/provider-contracts.php
-        php /tests/settlement-parity.php
+        php -d date.timezone=Europe/Moscow /tests/hold-schema.php admin
+        php -d date.timezone=Europe/Moscow /tests/hold-schema.php catalog
+        php -d date.timezone=Europe/Moscow /tests/fiscal-notification.php
+        php -d date.timezone=Europe/Moscow /tests/receipt-documents.php
+        php -d date.timezone=Europe/Moscow /tests/receipt-rules.php
+        php -d date.timezone=Europe/Moscow /tests/provider-contracts.php
+        php -d date.timezone=Europe/Moscow /tests/settlement-parity.php
     '
 done <<'MATRIX'
 ocstore-21021-indexing-qa-web-1 2.1.0.2 21/upload

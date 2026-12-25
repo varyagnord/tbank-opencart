@@ -37,10 +37,12 @@ final class Provider
 {
     private $ports = [];
     private $policies;
+    private $services;
 
-    public function __construct(PaymentCreator $creator, PaymentReader $reader, array $optional = [], array $policies = [])
+    public function __construct(PaymentCreator $creator, PaymentReader $reader, array $optional = [], array $policies = [], ?CommerceServices $services = null)
     {
         $this->policies = $policies;
+        $this->services = $services ?: new CommerceServices();
         $this->ports = ['create' => $creator, 'read' => $reader];
         $contracts = [
             'preview' => PaymentPreview::class, 'lookup' => PaymentRecovery::class, 'capture' => HoldCapturer::class,
@@ -56,6 +58,8 @@ final class Provider
             $this->ports[$key] = $adapter;
         }
     }
+
+    public function services() { return $this->services; }
 
     public function supports($key) { return isset($this->ports[$key]); }
 
@@ -93,5 +97,24 @@ final class Provider
             case 'refund': return $this->port('refund')->refund($command);
             default: throw new \DomainException('Неизвестная операция.');
         }
+    }
+}
+
+
+/** Optional business services have their own contracts and are never payment actions. */
+final class CommerceServices
+{
+    private $map = [];
+    public function __construct(?SettlementReader $reports = null, ?SubscriptionProvider $billing = null,
+        ?FiscalSubmitter $submit = null, ?FiscalReader $read = null)
+    {
+        if (($submit===null)!==($read===null)) throw new \LogicException('Incomplete fiscal route');
+        $this->map = ['settlements'=>$reports,'subscriptions'=>$billing,'fiscalSubmit'=>$submit,'fiscalStatus'=>$read];
+    }
+    public function supports($name) { return isset($this->map[$name]); }
+    public function port($name)
+    {
+        if (!$this->supports($name)) throw new \DomainException('Сервис недоступен');
+        return $this->map[$name];
     }
 }

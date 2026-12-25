@@ -23,5 +23,23 @@
       "oc23": "acqdemo_opencart23-3x_v{version}.ocmod.zip",
       "oc4": "acqdemo.ocmod.zip"
     }
+  },
+  "tochka": {
+    "namespace": "Tochka",
+    "library": "system/library/tochka",
+    "bootstrap": "Provider/Bank.php",
+    "ports": "ports/standard",
+    "version": "2.0.0",
+    "name": "Точка Банк",
+    "archives": {
+      "oc21": "tochka_opencart21_v{version}.ocmod.zip",
+      "oc23": "tochka_opencart23-3x_v{version}.ocmod.zip",
+      "oc4": "tochka.ocmod.zip"
+    },
+    "services": [
+      "FiscalGateway.php",
+      "OperationJournal.php",
+      "SubscriptionLedger.php"
+    ]
   }
 }

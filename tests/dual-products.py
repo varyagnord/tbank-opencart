@@ -1,4 +1,4 @@
-"""Check both distributed products together with the PHP images used by archives.sh."""
+"""Check independently distributed products together with the PHP images used by archives.sh."""
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +16,8 @@ $bank = $modern ? '/qa/tbank/system/library/tbank/' : DIR_SYSTEM.'library/tbank/
 $demo = $modern ? '/qa/acqdemo/system/library/acqdemo/' : DIR_SYSTEM.'library/acqdemo/';
 require $bank.'TbankApi.php';
 require $demo.'Module.php';
+$third = $modern ? '/qa/tochka/system/library/tochka/' : DIR_SYSTEM.'library/tochka/';
+if (is_file($third.'Module.php')) require $third.'Module.php';
 class ConfigFixture {
     public $enabled = false;
     public $scenario;
@@ -25,6 +27,13 @@ class ConfigFixture {
     }
 }
 $config = new ConfigFixture();
+if (is_file($third.'Module.php')) {
+    $acq = new OpenCarter\Tochka\Core\Module($config);
+    if ($acq->method(10) || $acq->provider->supports('release') ||
+        !$acq->provider->services()->supports('settlements') ||
+        $acq->provider->decision('capture','held',true)!=='full_only') exit(7);
+    if ($acq->provider->port('verify')->verify(['raw'=>'invalid'])) exit(8);
+}
 if ((new OpenCarter\Acqdemo\Core\Module($config))->method(10)) exit(2);
 $config->enabled = true;
 foreach (array('paid','pending','declined') as $scenario) {
@@ -47,7 +56,10 @@ for line in matrix.splitlines():
     modern = path == '4'
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        for code in ('acqdemo', 'tbank'):
+        products = ['acqdemo','tbank']
+        if (packages/'tochka').is_dir():
+            products.append('tochka')
+        for code in products:
             mask = code + ('.ocmod.zip' if modern else '_opencart' + path[:2] + '*.zip')
             archive, = (packages / code).glob(mask)
             with zipfile.ZipFile(archive) as data:
@@ -70,6 +82,11 @@ for line in matrix.splitlines():
             skip='*/acqdemo_native/*'
             if php -r 'exit(PHP_VERSION_ID >= 70200 ? 0 : 1);'; then skip='*/acqdemo_legacy/*'; fi
             find /qa -name '*.php' -path '*acqdemo*' ! -path "$skip" -print | while read -r f; do
+                php -l "$f" >/dev/null || { echo "$f"; exit 1; }
+            done
+            skip='*/tochka_native/*'
+            if php -r 'exit(PHP_VERSION_ID >= 70200 ? 0 : 1);'; then skip='*/tochka_legacy/*'; fi
+            find /qa -name '*.php' -path '*tochka*' ! -path "$skip" -print | while read -r f; do
                 php -l "$f" >/dev/null || { echo "$f"; exit 1; }
             done
             exec php -r "$1" "$2"

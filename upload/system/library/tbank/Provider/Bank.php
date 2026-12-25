@@ -12,6 +12,7 @@ require_once dirname(__DIR__) . '/Platform/AdjustmentJournal.php';
 require_once dirname(__DIR__) . '/Platform/OrderEffects.php';
 require_once __DIR__ . '/AdjustmentDecoder.php';
 require_once __DIR__ . '/Settings.php';
+require_once __DIR__.'/RegistryCsv.php';
 require_once __DIR__ . '/TbankSettlement.php';
 
 final class Bank implements Core\ProviderFactory
@@ -104,7 +105,7 @@ final class Bank implements Core\ProviderFactory
             'capture' => ['phases' => ['held'], 'partial' => true],
             'release' => ['phases' => ['pending', 'held'], 'partial' => true],
             'refund' => ['phases' => ['paid', 'part_refunded'], 'partial' => true],
-        ]);
+        ], new Core\CommerceServices(new RegistryCsv()));
     }
 }
 

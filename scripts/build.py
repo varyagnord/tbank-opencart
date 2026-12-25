@@ -76,6 +76,9 @@ def build(port, output, twig, provider='tbank'):
             shutil.copytree(ROOT/'providers'/provider, library, ignore=shutil.ignore_patterns('opencart'))
         for folder, target in [('core','Core'),('opencart','Application'),('ui','Presentation')]:
             shutil.copytree(ROOT/'shared'/folder, library/target)
+        for component in ('FiscalGateway.php', 'OperationJournal.php', 'SubscriptionLedger.php'):
+            if component not in product.get('services', []):
+                (library/'Application'/component).unlink()
         (library/'Presentation/checkout.css').unlink()
         for asset in (ROOT/'shared/assets').glob('admin-help.*'):
             content = asset.read_text().replace('Tbank', product['namespace']).replace('TBANK', provider.upper()).replace('tbank', provider)

@@ -1,0 +1,76 @@
+<?php
+namespace OpenCarter\Acquiring\Core;
+
+require_once __DIR__.'/Core/Provider.php';
+require_once __DIR__.'/Application/PaymentModule.php';
+require_once __DIR__.'/Application/Storefront.php';
+require_once __DIR__.'/Presentation/Controls.php';
+require_once __DIR__.'/Presentation/OrderView.php';
+require_once __DIR__.'/Presentation/Panel.php';
+
+require_once __DIR__.'/Application/SubscriptionLedger.php';
+require_once __DIR__.'/Core/Allocation.php';
+require_once __DIR__.'/Provider/Payments.php';
+
+final class Module
+{
+    const CODE = '@code@';
+    const ROUTE = '@route@';
+    public $profile;
+    public $provider;
+    public $module;
+    public $values;
+    public $prefix;
+
+    public function __construct($config)
+    {
+        static $factory;
+        if (!$factory) $factory = require __DIR__.'/Provider/Bank.php';
+        $this->profile = require __DIR__.'/Provider/profile.php';
+        if ($this->profile['code'] !== self::CODE) throw new \LogicException('Product mismatch');
+        $this->provider = (new Registry([self::CODE=>$factory]))->connect(self::CODE, $config);
+        $this->module = new PaymentModule($this->provider, $this->profile);
+        $this->prefix = (version_compare(VERSION, '3', '<') ? '' : 'payment_').self::CODE.'_';
+        $this->values = Storefront::settings($this->module, $config, $this->prefix);
+    }
+
+    public static function action($name)
+    {
+        $separator = version_compare(VERSION, '4', '<') ? '/' : (version_compare(VERSION, '4.0.2.0', '<') ? '|' : '.');
+        return self::ROUTE.$separator.$name;
+    }
+
+    public function available($amount)
+    {
+        if (!$this->value('status') || !$this->value('checked') || !$this->value('paid') || !getenv('TOCHKA_TOKEN')
+            || ($this->value('fiscal')!=='bank' && !$this->provider->services()->supports('fiscalSubmit'))
+            || ($this->value('flow')==='hold' && $this->value('channel')!=='card')) return false;
+        // An obsolete scenario or malformed option must never surface as a checkout exception.
+        try {
+            $this->module->normalize($this->values, $this->prefix);
+        } catch (\InvalidArgumentException $invalid) {
+            return false;
+        }
+        $channels = Storefront::channels($this->module, $this->prefix, function ($key,$fallback) {
+            return $this->values[$key] ?? $fallback;
+        }, $amount);
+        return in_array(true, $channels, true);
+    }
+
+    public function method($total)
+    {
+        if (!$this->available($total===null ? null : (int)round($total*100))) return [];
+        return Storefront::method(self::CODE, $this->values[$this->prefix.'title'],
+            $this->values[$this->prefix.'sort_order'], version_compare(VERSION,'4.0.2.0','>='));
+    }
+
+    public function value($key) { return $this->values[$this->prefix.$key]; }
+    public function billing($db)
+    {
+        return new SubscriptionLedger($this->provider->services()->port('subscriptions'),$db,self::CODE,$this->identity());
+    }
+    public function identity()
+    {
+        return $this->value('client_code').'/'.$this->value('retailer');
+    }
+}
