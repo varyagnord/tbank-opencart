@@ -66,3 +66,49 @@ blocked410(function () use ($service,$a) { $service->sync(5,'close',[0=>1],null,
 check410(count($docs)===$count && empty($journal->get(5)['deliveries']),'cross-order replay rollback');
 putenv('DK_MARKING_AT_REGISTRATION_GROUP');
 blocked410(function () use ($service,$b) { $service->sync(5,'close',[0=>1],null,'auto',[str_replace('Unit02','Unit03',$b)]); });
+
+// A separate register must never result in a second receipt from the bank.
+$db->query('INSERT INTO test_acquiring_order VALUES(6,0,"RUB","tochka",1220,1)');
+$db->query('INSERT INTO test_acquiring_order_product VALUES(6,7,1,2,1220,0,"QA")');
+$db->rules=[];
+$params=['login'=>'fixture','password'=>'secret','group'=>'shop','inn'=>'7708806062','email'=>'cash@example.org'];
+putenv('TOCHKA_REGISTER=atol');
+foreach ($params as $k=>$v) putenv('TOCHKA_REGISTER_'.strtoupper($k).'='.$v);
+$app=new C\Module($db);
+check410(!$app->available(122000),'register changes require a save');
+$db->rules['register_binding']=$app->registerBinding();
+check410($app->available(122000) && strpos($app->registerBinding(),'atol:')===0,'direct binding');
+class DirectFixture {
+    public $posts=0;
+    public $key;
+    public $uuid='390d820e-25fb-4b9e-9865-69136ed91fab';
+    public function request($url,$body,$headers=[]) {
+        if (basename($url)==='getToken') return ['token'=>'fixture'];
+        if (basename($url)==='sell') {
+            $this->posts++;
+            $this->key=$body['external_id'];
+            return ['uuid'=>$this->uuid,'status'=>'wait'];
+        }
+        check410(basename($url)===$this->uuid && $body===null,'read only status');
+        return ['uuid'=>$this->uuid,'status'=>'done','group_code'=>'shop','external_id'=>$this->key,
+            'payload'=>['total'=>1220,'fn_number'=>'9990000000000001','fiscal_document_number'=>111,
+            'fiscal_document_attribute'=>'43576123','receipt_datetime'=>'01.02.2026 10:11:12']];
+    }
+}
+$fixture=new DirectFixture();
+$direct=(new C\FiscalRegistry())->create('atol',$params,$fixture);
+$app->provider=new C\Provider($api,$api,['lookup'=>$api,'diagnose'=>$api],[],new C\CommerceServices($api,$api,$direct,$direct));
+$service=new C\Payments($app,$db);
+$order['order_id']=6;
+$payment['operationId']='op6';
+$payment['status']='APPROVED';
+$payment['Order']=[];
+$service->start($order,122000,'https://shop.example.org','https://shop.example.org/return');
+check410(end($posts)==='payments' && !isset($requests[count($requests)-1][1]['Data']['Items']),'bank without receipt');
+blocked410(function () use ($service) { $service->sync(6); });
+check410($journal->get(6)['docs']['advance']['reference']===$fixture->uuid,'persist before polling');
+$service->sync(6);
+$service->sync(6);
+check410($fixture->posts===1 && $journal->get(6)['docs']['advance']['state']==='registered','exactly one submit');
+putenv('TOCHKA_REGISTER');
+foreach ($params as $k=>$v) putenv('TOCHKA_REGISTER_'.strtoupper($k));

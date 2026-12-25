@@ -25,7 +25,7 @@ final class PaymentCard
         foreach (($row['docs'] ?? []) as $kind=>$doc) {
             $type = strpos($kind,'close')===0 ? 'close' : $kind;
             $name = $labels[$type] ?? 'Документ';
-            $html .= '<p>'.$name.' · '.($doc['state']==='registered' ? 'ФД '.Controls::escape($doc['number']) : 'Ожидаем кассу').'</p>';
+            $html .= '<p>'.$name.' · '.($doc['state']==='registered' ? 'ФД '.Controls::escape($doc['number']) : ($doc['state']==='failed' ? 'Касса отклонила чек' : 'Ожидаем кассу')).'</p>';
         }
         if (!empty($row['busy']) || !empty($row['failure']) || empty($row['fingerprint']) || ($row['applied'] ?? '')==='started') {
             $html .= '<p role="status">Нужна сверка. Не повторяйте операцию до подтверждения.</p>';

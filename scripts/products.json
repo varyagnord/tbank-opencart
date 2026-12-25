@@ -1,6 +1,7 @@
 {
   "tbank": {
     "source": "upload",
+    "services": ["FiscalGateway.php", "Registers.php", "MarkingProviders.php", "PiotMarking.php"],
     "namespace": "Tbank",
     "library": "system/library/tbank",
     "bootstrap": "Provider/Bank.php",
@@ -37,7 +38,7 @@
       "oc4": "tochka.ocmod.zip"
     },
     "services": [
-      "FiscalGateway.php",
+      "FiscalGateway.php", "Registers.php", "MarkingProviders.php", "PiotMarking.php",
       "OperationJournal.php",
       "SubscriptionLedger.php"
     ]

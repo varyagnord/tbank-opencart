@@ -10,6 +10,7 @@ php tests/fiscal-notification.php
 php tests/payment-state.php
 php tests/refund-items.php
 php tests/marking.php
+php tests/registers.php
 php tests/receipt-documents.php
 php tests/checkout-intent.php
 php tests/gateway-transport.php

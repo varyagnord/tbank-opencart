@@ -105,3 +105,6 @@
 .acq-page .acq-selection .acq-scan [data-issue]{color:#a53631}
 .acq-page .acq-selection button[value=close]{background:#185ac5;color:white}
 .acq-page .acq-field .acq-note{font-weight:400;margin:8px 0 0;line-height:1.55}
+
+.acq-page .acq-lookup.acq-recovery{flex-wrap:nowrap;margin-bottom:16px}
+.acq-page .acq-recovery label{min-width:0}

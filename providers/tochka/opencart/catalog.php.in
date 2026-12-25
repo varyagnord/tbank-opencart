@@ -1,6 +1,7 @@
 <?php
 @namespace@
 use OpenCarter\Acquiring\Core\Module;
+use OpenCarter\Acquiring\Core\ReceiptPending;
 use OpenCarter\Acquiring\Core\Controls;
 use OpenCarter\Acquiring\Core\Payments;
 use OpenCarter\Acquiring\Core\OperationJournal;
@@ -137,6 +138,10 @@ class @class@ extends @base@
                 else $this->response->redirect($this->url->link('checkout/success','',true));
                 return;
             }
+        } catch (ReceiptPending $pending) {
+            // Saving the pending receipt has already scheduled the next read.
+            $this->response->setOutput($worker ? 'pending' : 'Оплата подтверждена. Касса оформляет чек. Обновите страницу через минуту.');
+            return;
         } catch (\Exception $error) {
             if ($worker) {
                 if (!empty($before)) {

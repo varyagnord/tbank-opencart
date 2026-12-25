@@ -1,7 +1,7 @@
 <?php
 namespace OpenCarter\Acquiring\Core;
 require_once __DIR__.'/Webhook.php';
-require_once dirname(__DIR__).'/Application/FiscalGateway.php';
+require_once dirname(__DIR__).'/Application/Registers.php';
 require_once dirname(__DIR__).'/Application/BankTrust.php';
 
 final class Bank implements ProviderFactory
@@ -12,17 +12,25 @@ final class Bank implements ProviderFactory
         $http = new SecureJson();
         $api = new Uapi(Uapi::transport(),$client->get($prefix.'client_code'),$client->get($prefix.'retailer'),getenv('TOCHKA_TOKEN'));
         $ports = ['verify'=>new Webhook(),'capture'=>$api,'refund'=>$api,'lookup'=>$api,'diagnose'=>$api];
-        $dk = null;
-        if (getenv('DK_GROUP') && getenv('DK_LOGIN') && getenv('DK_PASSWORD')) {
-            $dk = new DigitalKassa($http,getenv('DK_GROUP'),getenv('DK_LOGIN'),getenv('DK_PASSWORD'));
+        $store=(int)$client->get('config_store_id');
+        $binding=$client->get($prefix.'marked_register');
+        $register=$station=null;
+        if (getenv($store ? 'TOCHKA_'.$store.'_REGISTER' : 'TOCHKA_REGISTER')) {
+            try {
+                list($register,$station)=(new FiscalRegistry())->installed('TOCHKA',$store,$binding);
+            } catch (\DomainException $badProfile) {
+                // Invalid direct credentials must not prevent the merchant opening settings.
+                $register=$station=null;
+            }
+        } elseif (getenv('DK_GROUP') && getenv('DK_LOGIN') && getenv('DK_PASSWORD')) {
+            $register=new DigitalKassa($http,getenv('DK_GROUP'),getenv('DK_LOGIN'),getenv('DK_PASSWORD'));
+            $station=$binding instanceof PrecheckedRegister ? $binding : new DigitalKassaRegistration();
+            if ($station->handlesIndustryDetails($register->group())!==true) $station=null;
         }
-        $station = $client->get($prefix.'marked_register');
-        if (!($station instanceof PrecheckedRegister)) $station = new DigitalKassaRegistration();
-        if (!$dk || !($station instanceof MarkedRegister) || $station->handlesIndustryDetails(getenv('DK_GROUP'))!==true) $station = null;
         return new Provider($api,$api,$ports,[
             'capture'=>['phases'=>['held'],'partial'=>false],
             'refund'=>['phases'=>['paid'],'partial'=>true]
-        ],new CommerceServices($api,$api,$dk,$dk,$station));
+        ],new CommerceServices($api,$api,$register,$register,$station));
     }
 }
 

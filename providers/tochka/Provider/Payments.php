@@ -148,30 +148,17 @@ final class Payments
         return $services->supports('marking') ? $services->port('marking') : null;
     }
 
+    private $receiptReference = '';
     private function fiscal(array &$row,$kind,array $sale,$slot=null)
     {
-        if ($row['group']!==$this->composer()->group()) throw new \DomainException('Проверьте группу касс');
-        if ($slot===null) $slot = $kind;
-        $old = $row['docs'][$slot] ?? [];
-        if (($old['state'] ?? '')==='registered') return;
-        $key = $row['ref'].$slot;
-        if (!$old) {
-            $this->unchanged($row);
-            $body = $this->composer()->compose($sale,$kind,$this->station());
-            $row['settled'] = false;
-            $row['docs'][$slot] = ['state'=>'pending'];
-            $this->journal->save($row,'receipt_queued');
-            $proof = $this->bank->services()->port('fiscalSubmit')->submit($key,$body);
-        } else {
-            $proof = $this->bank->services()->port('fiscalStatus')->status($key);
-        }
-        $row['docs'][$slot] = $proof;
-        $this->journal->save($row,'receipt_'.$proof['state']);
-        if ($proof['state']!=='registered') throw new \DomainException('Ожидаем подтверждение кассы');
+        FiscalWorkflow::process($this->bank->services(),$row,$kind,$sale,$slot ?? $kind,
+            function (array &$next,$event) { $this->journal->save($next,$event); },
+            function () use ($row) { $this->unchanged($row); },$this->receiptReference);
     }
 
-    public function sync($order,$action='sync',$selection=[],$expected=null,$scope='auto',array $scans=[])
+    public function sync($order,$action='sync',$selection=[],$expected=null,$scope='auto',array $scans=[],$reference='')
     {
+        $this->receiptReference=$action==='sync' && is_string($reference) ? trim($reference) : '';
         $row = $this->journal->get($order);
         if (!$row || $row['owner']!==$this->app->identity()) throw new \DomainException('Заказ не найден для этой точки');
         if (!OrderOwner::acquire($this->db,$row['store'],$row['order'],Module::CODE)) throw new \DomainException('Проверьте принадлежность заказа');

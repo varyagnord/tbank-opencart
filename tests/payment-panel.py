@@ -15,10 +15,10 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
     with zipfile.ZipFile(archive) as source:
         source.extractall(work)
     browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
-    for stem in ('payment','scan'):
+    for stem in ('payment','scan','recover'):
         args = ['php','tests/payment-panel.php',work+'/upload/system/library/tochka']
-        if stem=='scan':
-            args.append('scan')
+        if stem!='payment':
+            args.append(stem)
         html = Path(work)/(stem+'.html')
         html.write_bytes(subprocess.check_output(args))
         for width in (1280,390,320):
@@ -52,6 +52,16 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
                 assert 'упаковки' in portal.inner_text()
                 page.keyboard.press('Escape')
                 assert btn.evaluate('el => el===document.activeElement')
+            recovery=page.locator('[name=receipt_reference]')
+            assert recovery.count()==int(stem=='recover')
+            if stem=='recover':
+                assert 'privateFixture' not in page.content()
+                assert 'CloudKassir' in page.locator('#acq-fiscal').text_content()
+                assert recovery.evaluate('el => !!el.form')
+                recovery.fill('390d820e-25fb-4b9e-9865-69136ed91fab')
+                page.locator('[data-help-id=receipt_reference]').click()
+                assert 'Сверка документа' in page.locator('#tochka-help-portal').inner_text()
+                page.keyboard.press('Escape')
             tabs=page.locator('.acq-tabs a')
             for index in range(tabs.count()):
                 tabs.nth(index).click()

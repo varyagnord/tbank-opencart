@@ -36,6 +36,7 @@ while read -r container version root; do
         php -d date.timezone=Europe/Moscow /tests/receipt-documents.php
         php -d date.timezone=Europe/Moscow /tests/receipt-rules.php
         php -d date.timezone=Europe/Moscow /tests/provider-contracts.php
+        php -d date.timezone=Europe/Moscow /tests/registers.php
         php -d date.timezone=Europe/Moscow /tests/settlement-parity.php
     '
 done <<'MATRIX'

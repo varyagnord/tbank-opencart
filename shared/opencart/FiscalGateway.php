@@ -1,6 +1,6 @@
 <?php
 namespace OpenCarter\Acquiring\Core;
-require_once dirname(__DIR__).'/Core/Commerce.php';
+require_once dirname(__DIR__).(is_dir(dirname(__DIR__).'/Core') ? '/Core/' : '/core/').'Commerce.php';
 
 final class SecureJson
 {

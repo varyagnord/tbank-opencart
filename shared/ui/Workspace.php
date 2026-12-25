@@ -56,6 +56,13 @@ final class Workspace
             $tools .= PaymentCard::overview($row);
             if ($view['reason']) $tools .= '<p role="status">'.Controls::escape($view['reason']).'</p>';
             if ($allowed('sync')) {
+                foreach (($row['docs'] ?? []) as $slot=>$doc) {
+                    if (empty($doc['tracked']) || !empty($doc['reference']) || $doc['state']!=='pending') continue;
+                    $tools .= '<p>Найдите документ в кассе по номеру <code>'.Controls::escape($row['ref'].$slot).'</code>.</p>'
+                        .'<div class="acq-lookup acq-recovery"><label>ID чека в кассе<input class="form-control" name="receipt_reference" maxlength="36" autocomplete="off"></label>'
+                        .'<span data-mark-help="receipt_reference"></span></div>';
+                    break;
+                }
                 $tools .= '<input type="hidden" name="order_id" value="'.(int)$row['order'].'">'.self::button('sync','Обновить статус');
             }
             $tools .= '<div class="acq-actions">'.PaymentCard::controls($row,$view['actions']).'</div>'.PaymentCard::history($view['events']);

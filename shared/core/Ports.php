@@ -75,7 +75,12 @@ interface ReceiptComposer
     public function compose(array $sale,$kind,$permission);
 }
 interface FiscalSubmitter { public function submit($key, array $document); }
-interface FiscalReader { public function status($key); }
+interface FiscalStatusSource {}
+interface FiscalLookup extends FiscalStatusSource
+{
+    public function lookup($key,$reference,$kind,$amount);
+}
+interface FiscalReader extends FiscalStatusSource { public function status($key); }
 interface MarkPermission { public function verifySale(array $item, $code); }
 interface SettlementReader { public function settlements($source); }
 interface SubscriptionProvider {
