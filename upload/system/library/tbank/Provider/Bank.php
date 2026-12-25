@@ -5,6 +5,7 @@ require_once dirname(__DIR__) . '/Core/Provider.php';
 
 require_once dirname(__DIR__) . '/Core/AdjustPayment.php';
 require_once dirname(__DIR__) . '/Platform/AdjustmentJournal.php';
+require_once dirname(__DIR__) . '/Platform/OrderEffects.php';
 require_once __DIR__ . '/AdjustmentDecoder.php';
 require_once __DIR__ . '/TbankSettlement.php';
 
@@ -82,6 +83,10 @@ final class Gateway implements Core\PaymentCreator, Core\PaymentReader, Core\Pay
         }
         $valid = ($result['Success'] ?? null) === true && empty($result['_transport_error'])
             && isset($result['PaymentId']) && is_scalar($result['PaymentId']) && (string)$result['PaymentId'] === (string)$id;
+        if (!$valid && !empty($result['Success'])) {
+            // Callers also inspect raw evidence, so a malformed success must fail closed there too.
+            $result = ['Success' => false, 'ErrorCode' => 'UNVERIFIED_PAYMENT'];
+        }
         return new Core\Observation(
             $valid ? \TbankSettlement::phase($result['Status'] ?? '') : 'unknown',
             $valid ? \TbankSettlement::extractGatewayAmountKop($result) : null,

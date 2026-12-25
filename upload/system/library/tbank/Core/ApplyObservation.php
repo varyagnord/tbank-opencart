@@ -21,6 +21,20 @@ final class Settlement
             && $this->confirmed === $other->confirmed && $this->returned === $other->returned;
     }
 
+    public static function planKey($state, $target, $confirmed, $returned)
+    {
+        return strtoupper(trim($state)) . ':' . (int)$target . ':' . (int)$confirmed . ':' . (int)$returned;
+    }
+
+    /** Execute under the payment lock. Only explicit success may retire the recovery marker. */
+    public function apply(callable $effects, callable $checkpoint, $conflict = false, $tracked = true)
+    {
+        if (!$tracked) return true;
+        if ($effects() !== true) return false;
+        if ($conflict) return true;
+        return $checkpoint($this->state, $this->confirmed, $this->returned) !== false;
+    }
+
     public function recorded(array $row)
     {
         return PaymentPolicy::applied($row, $this->state, $this->confirmed, $this->returned);

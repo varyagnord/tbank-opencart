@@ -1250,8 +1250,12 @@ class ControllerExtensionPaymentTbank extends Controller
                             $currSym,
                             !empty($payload['Pan']) ? ' · Карта: ' . $payload['Pan'] : ''
                         );
-                        $this->syncOpenCartOrderStatusWithPlan($tx, $orderId, $status, $comment, $displayAmountKop, $paymentId, $nextConfirmed, $nextRefunded);
-                        $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $status, $nextConfirmed, $nextRefunded);
+                        \OpenCarter\Tbank\Platform\OrderEffects::apply(
+                            $this->model_extension_payment_tbank, $paymentId, $status, $nextConfirmed, $nextRefunded,
+                            function () use ($tx, $orderId, $status, $comment, $displayAmountKop, $paymentId, $nextConfirmed, $nextRefunded) {
+                                $this->syncOpenCartOrderStatusWithPlan($tx, $orderId, $status, $comment, $displayAmountKop, $paymentId, $nextConfirmed, $nextRefunded);
+                            }
+                        );
                     }
                 } catch (\Throwable $syncErr) {
                     $this->model_extension_payment_tbank->addLog('ERROR', 'WEBHOOK_ORDER_SYNC_FAILED', [
@@ -1393,7 +1397,7 @@ class ControllerExtensionPaymentTbank extends Controller
             // Never redirect to checkout/success or clear cart without an identified confirmed transaction
             $this->renderPayStatusPage(
                 'Оплата не подтверждена',
-                'Не удалось определить заказ для проверки оплаты. Корзина не изменялась — проверьте статус заказа в личном кабинете или повторите оплату.'
+                'Не удалось определить заказ. Корзина сохранена. Проверьте заказ в личном кабинете. Если деньги списаны, не платите повторно и свяжитесь с магазином.'
             );
             return;
         }
@@ -1408,7 +1412,7 @@ class ControllerExtensionPaymentTbank extends Controller
             // Missing transaction: never wipe cart or display fake success
             $this->renderPayStatusPage(
                 'Оплата не подтверждена',
-                'Платёж по заказу #' . $orderId . ' не найден или ещё не подтверждён банком. Корзина сохранена — проверьте заказ в личном кабинете или повторите оплату.'
+                'Платёж по заказу #' . $orderId . ' пока не найден. Корзина сохранена. Проверьте статус позже. Если деньги списаны, не платите повторно и свяжитесь с магазином.'
             );
             return;
         }
@@ -1661,14 +1665,14 @@ class ControllerExtensionPaymentTbank extends Controller
                     $tx, $newStatus, (int)($tx['confirmed_amount'] ?? 0), TbankApi::cancelledAmount($tx, $newStatus)
                 );
                 if ($newStatus !== $oldStatus || $isPartialSame || $needsOrderSync) {
-                    $this->applyGatewayStatusUpdate(
+                    $applied = $this->applyGatewayStatusUpdate(
                         $tx,
                         $newStatus,
                         $stateAmount,
                         'Т-Банк Cron (GetState)',
                         true
                     );
-                    if ($newStatus !== $oldStatus || $needsOrderSync) {
+                    if ($applied) {
                         $synced++;
                     }
                 } else {
@@ -1689,13 +1693,13 @@ class ControllerExtensionPaymentTbank extends Controller
      * under per-PaymentId MySQL advisory lock so SBP QR polling, SuccessURL, Cron, and Webhook
      * never race or send duplicate customer e-mails.
      */
-    private function applyGatewayStatusUpdate(array $tx, string $newStatus, ?int $amountKop, string $sourceLabel, bool $isFromCron = false): void
+    private function applyGatewayStatusUpdate(array $tx, string $newStatus, ?int $amountKop, string $sourceLabel, bool $isFromCron = false): bool
     {
         $paymentId = (string)($tx['payment_id'] ?? '');
         $orderId   = (int)($tx['order_id'] ?? 0);
         $newStatus = strtoupper(trim($newStatus));
         if ($paymentId === '' || $orderId <= 0 || $newStatus === '') {
-            return;
+            return false;
         }
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
 
@@ -1707,15 +1711,17 @@ class ControllerExtensionPaymentTbank extends Controller
                 'status'     => $newStatus,
                 'source'     => $sourceLabel,
             ], $orderId, $paymentId);
-            return;
+            return false;
         }
         try {
             // Re-read authoritative row under lock so a simultaneous webhook wins cleanly without duplicate history
             $freshTx = $this->model_extension_payment_tbank->getTransactionByPaymentId($paymentId);
-            if ($freshTx) {
-                $tx = $freshTx;
-                $orderId = (int)($tx['order_id'] ?? $orderId);
+            if (!$freshTx || (int)$freshTx['order_id'] !== $orderId) return false;
+            // Do not let a pre-lock poll acknowledge a concurrent mutation or a newly pending refund.
+            foreach (['status', 'terminal_key', 'confirmed_amount', 'refunded_amount', 'released_amount', 'reconcile_required'] as $field) {
+                if (array_key_exists($field, $tx) && (string)$tx[$field] !== (string)($freshTx[$field] ?? '')) return false;
             }
+            $tx = $freshTx;
 
             $prevStatus = strtoupper((string)($tx['status'] ?? ''));
             if ($prevStatus !== '' && TbankApi::isStatusRegression($prevStatus, $newStatus)) {
@@ -1726,7 +1732,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     'incoming_status' => $newStatus,
                     'source'          => $sourceLabel,
                 ], $orderId, $paymentId);
-                return;
+                return false;
             }
 
             $txAmount          = (int)($tx['amount'] ?? 0);
@@ -1749,7 +1755,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     'amount_mode' => $txAmountMode,
                     'source'      => $sourceLabel,
                 ], $orderId, $paymentId);
-                return;
+                return false;
             }
 
             if (TbankApi::unknownRefundBase($tx, $newStatus)) {
@@ -1758,7 +1764,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     $this->model_extension_payment_tbank->recordReconcileBackoff($paymentId, (int)($tx['reconcile_attempts'] ?? 0));
                 }
                 $this->model_extension_payment_tbank->addLog('WARNING', 'REFUND_CAPTURE_UNKNOWN', ['status' => $newStatus], $orderId, $paymentId);
-                return;
+                return false;
             }
 
             // Strictly require bank-confirmed positive Amount on AUTHORIZED / CONFIRMED (NEVER substitute local $txAmount!)
@@ -1779,7 +1785,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     'status'     => $newStatus,
                     'source'     => $sourceLabel,
                 ], $orderId, $paymentId);
-                return;
+                return false;
             }
 
             $nextConfirmed  = $confirmedPrev;
@@ -1832,7 +1838,7 @@ class ControllerExtensionPaymentTbank extends Controller
             }
 
             if ($prevStatus !== '' && TbankApi::isStatusRegression($prevStatus, $newStatus)) {
-                return;
+                return false;
             }
 
             if (!\OpenCarter\Acquiring\Core\ApplyObservation::needsWork(
@@ -1841,7 +1847,7 @@ class ControllerExtensionPaymentTbank extends Controller
                 new \OpenCarter\Acquiring\Core\Settlement($newStatus, $nextConfirmed, $nextRefunded),
                 $holdOrderSync
             )) {
-                return;
+                return false;
             }
 
             $this->model_extension_payment_tbank->updateTransaction($paymentId, $updateFields);
@@ -1876,9 +1882,14 @@ class ControllerExtensionPaymentTbank extends Controller
                         $effectiveAmountKop / 100,
                         $currSym
                     );
-                    $this->syncOpenCartOrderStatusWithPlan($tx, $orderId, $newStatus, $comment, $effectiveAmountKop, $paymentId, $nextConfirmed, $nextRefunded);
-                    $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $nextConfirmed, $nextRefunded);
+                    \OpenCarter\Tbank\Platform\OrderEffects::apply(
+                        $this->model_extension_payment_tbank, $paymentId, $newStatus, $nextConfirmed, $nextRefunded,
+                        function () use ($tx, $orderId, $newStatus, $comment, $effectiveAmountKop, $paymentId, $nextConfirmed, $nextRefunded) {
+                            $this->syncOpenCartOrderStatusWithPlan($tx, $orderId, $newStatus, $comment, $effectiveAmountKop, $paymentId, $nextConfirmed, $nextRefunded);
+                        }
+                    );
                 }
+                return !$holdOrderSync;
             } catch (\Throwable $syncErr) {
                 $this->model_extension_payment_tbank->addLog('ERROR', 'GATEWAY_ORDER_SYNC_FAILED', [
                     'payment_id' => $paymentId,
@@ -1887,6 +1898,7 @@ class ControllerExtensionPaymentTbank extends Controller
                     'source'     => $sourceLabel,
                     'error'      => $syncErr->getMessage(),
                 ], $orderId, $paymentId);
+                return false;
             }
         } finally {
             if ($locked) {
@@ -1952,7 +1964,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $currentOcStatus  = (int)($orderInfo['order_status_id'] ?? 0);
         $ocStatusId       = $this->mapStatusToOrderStatusId($tbankStatus, $orderStoreId);
         $existingProgress = trim((string)($tx['order_sync_progress'] ?? ''));
-        $planKey          = $tbankStatus . ':' . $ocStatusId . ':' . $nextConfirmed . ':' . $nextRefunded;
+        $planKey          = \OpenCarter\Acquiring\Core\Settlement::planKey($tbankStatus, $ocStatusId, $nextConfirmed, $nextRefunded);
 
         require_once DIR_SYSTEM . 'library/tbank/TbankApi.php';
         $procRaw           = $this->getStoreConfigValue($orderStoreId, 'config_processing_status', [2]);
@@ -2199,21 +2211,20 @@ class ControllerExtensionPaymentTbank extends Controller
                             (string)$card['pan']
                         );
                         try {
-                            $this->syncOpenCartOrderStatusWithPlan(
-                                $freshTx ?: [],
-                                $orderId,
-                                $chargeStatus,
-                                $techComment,
-                                $confirmedAmtKop,
-                                $paymentId,
-                                $nextConfCharge,
-                                $nextRefCharge
-                            );
-                            $this->model_extension_payment_tbank->markOrderSyncCompleted(
-                                $paymentId,
-                                $chargeStatus,
-                                $nextConfCharge,
-                                $nextRefCharge
+                            \OpenCarter\Tbank\Platform\OrderEffects::apply(
+                                $this->model_extension_payment_tbank, $paymentId, $chargeStatus, $nextConfCharge, $nextRefCharge,
+                                function () use ($freshTx, $orderId, $chargeStatus, $techComment, $confirmedAmtKop, $paymentId, $nextConfCharge, $nextRefCharge) {
+                                    $this->syncOpenCartOrderStatusWithPlan(
+                                        $freshTx ?: [],
+                                        $orderId,
+                                        $chargeStatus,
+                                        $techComment,
+                                        $confirmedAmtKop,
+                                        $paymentId,
+                                        $nextConfCharge,
+                                        $nextRefCharge
+                                    );
+                                }
                             );
                         } catch (\Throwable $syncErr) {
                             $this->model_extension_payment_tbank->updateTransaction($paymentId, [

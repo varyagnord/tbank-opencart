@@ -132,3 +132,21 @@ expectContract($fullOnly->decision('capture', 'held', false, ['store'=>false]) =
 expectContract($fullOnly->decision('refund', 'paid') === 'unsupported', 'undeclared refund');
 expectContract($fullOnly->decision('capture', 'paid') === 'wrong_phase', 'capture after payment');
 expectContract($fullOnly->decision('capture', 'held') === 'allowed', 'full capture missing');
+
+$effects = 0;
+$checkpoints = 0;
+$work = function () use (&$effects) { $effects++; return true; };
+$done = function () use (&$checkpoints) { $checkpoints++; return true; };
+expectContract($changed->apply($work, $done, false, false) && !$effects && !$checkpoints, 'untracked status has no order effects');
+expectContract($changed->apply($work, $done, true) && $effects === 1 && !$checkpoints, 'conflict remains pending');
+expectContract(!$changed->apply(function () { return false; }, $done) && !$checkpoints, 'failed stock work remains pending');
+expectContract(!$changed->apply($work, function () { return false; }), 'failed checkpoint propagates');
+expectContract($changed->apply($work, $done) && $checkpoints === 1, 'successful settlement is recorded');
+expectContract(C\Settlement::planKey('confirmed', 5, 1200, 0) === 'CONFIRMED:5:1200:0', 'same order plan across all entry points');
+echo "Order effects, conflicts, failed writes and completion checkpoints passed.\n";
+
+class UnboundStateFixture {
+    public function getState($id) { return ['Success'=>true, 'Status'=>'CONFIRMED', 'Amount'=>1000]; }
+}
+$unbound = T\Bank::forClient(new UnboundStateFixture())->read('32');
+expectContract($unbound->phase() === 'unknown' && empty($unbound->evidence()['Success']), 'unbound bank state cannot advance a legacy caller');

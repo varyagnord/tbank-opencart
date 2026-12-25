@@ -502,22 +502,6 @@ foreach ($pending as $tx) {
     $isReconcileQ = $hasReconcileCol && !empty($tx['reconcile_required']);
     $prevAttempts = $hasBackoffCols ? (int)($tx['reconcile_attempts'] ?? 0) : 0;
 
-    $rowTerminal = (string)$tx['terminal_key'];
-    $api = $gatewayForTerminal($rowTerminal);
-    $state = $api ? \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence() : [];
-    if (empty($state['Success']) || empty($state['Status'])) {
-        $errors++;
-        if ($isReconcileQ) {
-            $recordBackoff($paymentId, $prevAttempts);
-        } else {
-            $touchTx($paymentId);
-        }
-        continue;
-    }
-
-    $rawBankStatus = strtoupper(trim((string)$state['Status']));
-    $newStatus     = $rawBankStatus;
-
     // Acquire same per-PaymentId MySQL advisory lock as webhook() to avoid race conditions & duplicate history/stock deduction
     $whLockName = 'tbank_wh_' . substr($paymentId, 0, 32);
     $gotLock    = false;
@@ -537,8 +521,9 @@ foreach ($pending as $tx) {
 
     try {
         // Re-read current DB row inside lock in case webhook or HTTP cron already transitioned this payment
+        $freshRow = null;
         $resFresh = $db->query(
-            "SELECT `status`, `pay_type`, `amount`, `confirmed_amount`, `refunded_amount`, `released_amount`, (`sale_refund_receipt` IS NOT NULL AND `sale_refund_receipt` = '') AS no_fiscal_receipt"
+            "SELECT `order_id`, `terminal_key`, `status`, `pay_type`, `amount`, `confirmed_amount`, `refunded_amount`, `released_amount`, (`sale_refund_receipt` IS NOT NULL AND `sale_refund_receipt` = '') AS no_fiscal_receipt"
             . ($hasOrderSyncCols ? ", `order_sync_status`, `order_sync_confirmed`, `order_sync_refunded`" : "")
             . ($hasReconcileCol ? ", `reconcile_required`" : "")
             . ($hasProgressCol ? ", `order_sync_progress`" : "")
@@ -577,6 +562,28 @@ foreach ($pending as $tx) {
                 }
             }
         }
+
+        if (!$freshRow || (int)$freshRow['order_id'] !== $orderId
+            || (string)$freshRow['terminal_key'] !== (string)$tx['terminal_key']) {
+            $errors++;
+            continue;
+        }
+        $isReconcileQ = $hasReconcileCol && !empty($tx['reconcile_required']);
+        $rowTerminal = (string)$tx['terminal_key'];
+        $api = $gatewayForTerminal($rowTerminal);
+        $state = $api ? \OpenCarter\Tbank\Provider\Bank::forClient($api)->read($paymentId)->evidence() : [];
+        if (empty($state['Success']) || empty($state['Status'])) {
+            $errors++;
+            if ($isReconcileQ) {
+                $recordBackoff($paymentId, $prevAttempts);
+            } else {
+                $touchTx($paymentId);
+            }
+            continue;
+        }
+
+        $rawBankStatus = strtoupper(trim((string)$state['Status']));
+        $newStatus     = $rawBankStatus;
 
         $txAmount        = (int)$tx['amount'];
         $txPayType       = strtoupper((string)($tx['pay_type'] ?? 'O'));
@@ -695,7 +702,7 @@ foreach ($pending as $tx) {
             $setParts[] = "`reconcile_required` = '1'";
         }
 
-        $db->query(
+        $stored = $db->query(
             "UPDATE `" . $escPrefix . "tbank_transaction` SET " .
             implode(', ', $setParts) .
             " WHERE `payment_id` = '" . $db->real_escape_string($paymentId) . "'"
@@ -705,9 +712,20 @@ foreach ($pending as $tx) {
             $recordBackoff($paymentId, $prevAttempts);
         }
 
-        $orderWriteOk   = true;
-        $targetOcStatus = $mapOrderStatus($newStatus);
-        if ($orderId > 0 && $isTracked) {
+        if (!$stored) {
+            $errors++;
+            continue;
+        }
+        $settlement = new \OpenCarter\Acquiring\Core\Settlement($newStatus, $nextConfirmed, $nextRefunded);
+        $orderWriteOk = $settlement->apply(static function () use (
+            $mapOrderStatus, $newStatus, $orderId, $db, $escPrefix, $paymentId, $logCallback, $holdOrderSync,
+            $conflictNote, $nextConfirmed, $nextRefunded, $prefix, $stockDeductStatusIds, $hasProgressCol, $tx,
+            $dbSelect, $dbExecute, $dbEscape, $saveProgress, $completeStatusIds, $affiliateAuto, $hasReconcileCol,
+            $recordBackoff, $prevAttempts
+        ) {
+            $orderWriteOk   = true;
+            $targetOcStatus = $mapOrderStatus($newStatus);
+            if ($orderId <= 0) return false;
             // Stale-attempt guard: never downgrade an order that already has another paid transaction
             $skipOrderStatusOverwrite = false;
             if (in_array($newStatus, ['REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'ATTEMPTS_EXPIRED'], true)) {
@@ -717,6 +735,7 @@ foreach ($pending as $tx) {
                     "AND `payment_id` != '" . $db->real_escape_string($paymentId) . "' " .
                     "AND `status` IN ('AUTHORIZED', 'CONFIRMED', 'PARTIAL_REFUNDED', 'PARTIAL_REVERSED') LIMIT 1"
                 );
+                if (!$resPaid) return false;
                 if ($resPaid instanceof mysqli_result) {
                     $skipOrderStatusOverwrite = ($resPaid->num_rows > 0);
                     $resPaid->free();
@@ -743,6 +762,7 @@ foreach ($pending as $tx) {
                     $resOrder->free();
                 }
 
+                if ($currentOcStatus < 0) return false;
                 if ($holdOrderSync) {
                     // Contradictory refund response: record audit note ONCE and keep reconcile_required=1 (NEVER mark order_sync_status done!)
                     if ($currentOcStatus > 0) {
@@ -771,7 +791,7 @@ foreach ($pending as $tx) {
                     }
                 } elseif ($currentOcStatus >= 0 && ($targetOcStatus > 0 || $currentOcStatus > 0)) {
                     // Shared atomic per-product (pd) and per-option (od) Write-Ahead Plan engine (identical to HTTP recovery)
-                    $planKey = $newStatus . ':' . $targetOcStatus . ':' . $nextConfirmed . ':' . $nextRefunded;
+                    $planKey = \OpenCarter\Acquiring\Core\Settlement::planKey($newStatus, $targetOcStatus, $nextConfirmed, $nextRefunded);
                     $comment = ($targetOcStatus > 0)
                         ? ('Т-Банк CLI Cron GetState (PaymentId #' . $paymentId . '): статус обновлён на ' . $newStatus)
                         : ('Т-Банк CLI Cron GetState (PaymentId #' . $paymentId . '): статус ' . $newStatus . ' (статус заказа не изменялся по настройке модуля)');
@@ -843,21 +863,11 @@ foreach ($pending as $tx) {
                     }
                 }
             }
-        }
-
-        if (!$orderWriteOk) {
-            $errors++;
-            $logCallback('ERROR', 'CLI_CRON_ORDER_SYNC_FAILED', [
-                'payment_id' => $paymentId,
-                'order_id'   => $orderId,
-                'status'     => $newStatus,
-                'db_error'   => $db->error,
-            ], $orderId, $paymentId);
-            continue;
-        }
-
-        // Only mark order_sync_* completed when NOT held for conflict reconciliation AND all MyISAM steps finished
-        if ($hasOrderSyncCols && $isTracked && !$holdOrderSync) {
+            return $orderWriteOk;
+        }, static function ($newStatus, $nextConfirmed, $nextRefunded) use (
+            $hasOrderSyncCols, $db, $hasReconcileCol, $hasProgressCol, $hasBackoffCols, $escPrefix, $paymentId
+        ) {
+            if (!$hasOrderSyncCols) return true;
             $doneSets = [
                 "`order_sync_status` = '" . $db->real_escape_string($newStatus) . "'",
                 "`order_sync_confirmed` = '" . $nextConfirmed . "'",
@@ -874,11 +884,22 @@ foreach ($pending as $tx) {
                 $doneSets[] = "`reconcile_attempts` = '0'";
                 $doneSets[] = "`next_reconcile_at` = NULL";
             }
-            @$db->query(
+            return (bool)$db->query(
                 "UPDATE `" . $escPrefix . "tbank_transaction` SET " .
                 implode(', ', $doneSets) .
                 " WHERE `payment_id` = '" . $db->real_escape_string($paymentId) . "'"
             );
+        }, $holdOrderSync, $isTracked);
+
+        if (!$orderWriteOk) {
+            $errors++;
+            $logCallback('ERROR', 'CLI_CRON_ORDER_SYNC_FAILED', [
+                'payment_id' => $paymentId,
+                'order_id'   => $orderId,
+                'status'     => $newStatus,
+                'db_error'   => $db->error,
+            ], $orderId, $paymentId);
+            continue;
         }
 
         $logCallback('INFO', 'CLI_CRON_SYNC', [

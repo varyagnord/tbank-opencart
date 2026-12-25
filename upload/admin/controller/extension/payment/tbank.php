@@ -2346,17 +2346,21 @@ class ControllerExtensionPaymentTbank extends Controller
         $res = \TbankHoldCapture::submit($this->model_extension_payment_tbank, $api, $tx, $targetKop, $receipt, $confirmedItemsJson);
         if (!empty($res['Success'])) {
             $newStatus = 'CONFIRMED';
-            $this->syncOrderStatusFromAdmin(
-                (int)$tx['order_id'],
-                $newStatus,
-                $paymentId,
-                $targetKop,
-                ($targetKop < $txAmount) ? 'Частичное подтверждение холда (Confirm)' : 'Подтверждение списания (Confirm)',
-                $orderStoreId,
-                $newStatus . ':' . $targetKop . ':0',
-                (string)($tx['order_sync_progress'] ?? '')
+            \OpenCarter\Tbank\Platform\OrderEffects::apply(
+                $this->model_extension_payment_tbank, $paymentId, $newStatus, $targetKop, 0,
+                function () use ($tx, $newStatus, $paymentId, $targetKop, $txAmount, $orderStoreId) {
+                    $this->syncOrderStatusFromAdmin(
+                        (int)$tx['order_id'],
+                        $newStatus,
+                        $paymentId,
+                        $targetKop,
+                        ($targetKop < $txAmount) ? 'Частичное подтверждение холда (Confirm)' : 'Подтверждение списания (Confirm)',
+                        $orderStoreId,
+                        $newStatus . ':' . $targetKop . ':0',
+                        (string)($tx['order_sync_progress'] ?? '')
+                    );
+                }
             );
-            $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $targetKop, 0);
         }
         $this->sendJson($res);
         return;
@@ -2610,17 +2614,21 @@ class ControllerExtensionPaymentTbank extends Controller
                 $actionLabel = ($newStatus === 'CANCELED')
                     ? 'Отмена неоплаченного платежа (Cancel)'
                     : ($isHoldOrPreAuth ? 'Отмена холда (Cancel)' : 'Возврат средств (Cancel)');
-                $this->syncOrderStatusFromAdmin(
-                    (int)$tx['order_id'],
-                    $newStatus,
-                    $paymentId,
-                    $newStatus === 'CANCELED' ? $txAmount : ($addedNow > 0 ? $addedNow : $targetKop),
-                    $actionLabel,
-                    $orderStoreId,
-                    $newStatus . ':' . $freshConfKop . ':' . $finalRefunded,
-                    (string)($tx['order_sync_progress'] ?? '')
+                \OpenCarter\Tbank\Platform\OrderEffects::apply(
+                    $this->model_extension_payment_tbank, $paymentId, $newStatus, $freshConfKop, $finalRefunded,
+                    function () use ($tx, $newStatus, $paymentId, $txAmount, $addedNow, $targetKop, $actionLabel, $orderStoreId, $freshConfKop, $finalRefunded) {
+                        $this->syncOrderStatusFromAdmin(
+                            (int)$tx['order_id'],
+                            $newStatus,
+                            $paymentId,
+                            $newStatus === 'CANCELED' ? $txAmount : ($addedNow > 0 ? $addedNow : $targetKop),
+                            $actionLabel,
+                            $orderStoreId,
+                            $newStatus . ':' . $freshConfKop . ':' . $finalRefunded,
+                            (string)($tx['order_sync_progress'] ?? '')
+                        );
+                    }
                 );
-                $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $freshConfKop, $finalRefunded);
             }
         }
         $this->sendJson($res);
@@ -2757,17 +2765,21 @@ class ControllerExtensionPaymentTbank extends Controller
                         );
                     }
                 } else {
-                    $this->syncOrderStatusFromAdmin(
-                        (int)$tx['order_id'],
-                        $newStatus,
-                        $paymentId,
-                        ($stateAmount !== null && $stateAmount > 0) ? $stateAmount : $txAmount,
-                        'Сверка статуса (GetState)',
-                        $orderStoreId,
-                        $newStatus . ':' . $nextConfirmed . ':' . $nextRefunded,
-                        (string)($tx['order_sync_progress'] ?? '')
+                    \OpenCarter\Tbank\Platform\OrderEffects::apply(
+                        $this->model_extension_payment_tbank, $paymentId, $newStatus, $nextConfirmed, $nextRefunded,
+                        function () use ($tx, $newStatus, $paymentId, $stateAmount, $txAmount, $orderStoreId, $nextConfirmed, $nextRefunded) {
+                            $this->syncOrderStatusFromAdmin(
+                                (int)$tx['order_id'],
+                                $newStatus,
+                                $paymentId,
+                                ($stateAmount !== null && $stateAmount > 0) ? $stateAmount : $txAmount,
+                                'Сверка статуса (GetState)',
+                                $orderStoreId,
+                                $newStatus . ':' . $nextConfirmed . ':' . $nextRefunded,
+                                (string)($tx['order_sync_progress'] ?? '')
+                            );
+                        }
                     );
-                    $this->model_extension_payment_tbank->markOrderSyncCompleted($paymentId, $newStatus, $nextConfirmed, $nextRefunded);
                 }
             }
         }
@@ -2969,7 +2981,7 @@ class ControllerExtensionPaymentTbank extends Controller
             $recCurrSym,
             $paymentId
         );
-        $recPlanKey = $txStatus . ':' . $recTargetOcId . ':' . $confirmedKop . ':' . $alreadyRefunded;
+        $recPlanKey = \OpenCarter\Acquiring\Core\Settlement::planKey($txStatus, $recTargetOcId, $confirmedKop, $alreadyRefunded);
 
         $recRes = $this->model_extension_payment_tbank->confirmReconciledOrderSync(
             $paymentId,
@@ -3138,6 +3150,11 @@ class ControllerExtensionPaymentTbank extends Controller
         $affiliateAuto = (bool)$this->getStoreConfigValue($storeId, 'config_affiliate_auto', false);
 
         if ($paymentId !== '') {
+            // Older admin callers supply state:confirmed:returned. All channels now use the same ledger key.
+            $parts = explode(':', $planKey);
+            if (count($parts) === 3 && $parts[0] === $tbankStatus) {
+                $planKey = \OpenCarter\Acquiring\Core\Settlement::planKey($tbankStatus, $ocStatusId, $parts[1], $parts[2]);
+            }
             $this->model_extension_payment_tbank->executeOrderSyncWithPlan(
                 $paymentId,
                 $orderId,
