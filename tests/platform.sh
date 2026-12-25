@@ -20,6 +20,7 @@ docker run --rm --network "container:$QA_DATABASE_CONTAINER" -e TBANK_TEST_HOST=
   -e OC3_ROOT=/oc -v "$PWD:/qa:ro" -v "$OC3_ROOT:/oc:ro" -w /qa --entrypoint bash \
   "$(docker inspect oc3_apache --format '{{.Image}}')" tests/integration.sh
 bash tests/browser.sh
+"${PYTHON:-python3}" tests/payment-panel.py "$out"
 while read -r host version id archive; do
     target="$work/$id"
     mkdir "$target"

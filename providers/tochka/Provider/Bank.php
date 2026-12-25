@@ -2,6 +2,7 @@
 namespace OpenCarter\Acquiring\Core;
 require_once __DIR__.'/Webhook.php';
 require_once dirname(__DIR__).'/Application/FiscalGateway.php';
+require_once dirname(__DIR__).'/Application/BankTrust.php';
 
 final class Bank implements ProviderFactory
 {
@@ -15,10 +16,13 @@ final class Bank implements ProviderFactory
         if (getenv('DK_GROUP') && getenv('DK_LOGIN') && getenv('DK_PASSWORD')) {
             $dk = new DigitalKassa($http,getenv('DK_GROUP'),getenv('DK_LOGIN'),getenv('DK_PASSWORD'));
         }
+        $station = $client->get($prefix.'marked_register');
+        if (!($station instanceof PrecheckedRegister)) $station = new DigitalKassaRegistration();
+        if (!$dk || !($station instanceof MarkedRegister) || $station->handlesIndustryDetails(getenv('DK_GROUP'))!==true) $station = null;
         return new Provider($api,$api,$ports,[
             'capture'=>['phases'=>['held'],'partial'=>false],
             'refund'=>['phases'=>['paid'],'partial'=>true]
-        ],new CommerceServices($api,$api,$dk,$dk));
+        ],new CommerceServices($api,$api,$dk,$dk,$station));
     }
 }
 
@@ -35,7 +39,8 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
     public static function transport()
     {
         $path = defined('DIR_STORAGE') ? DIR_STORAGE.'tochka/ca.pem' : '';
-        return new SecureJson($path !== '' && is_file($path) ? $path : null);
+        $directory = $path ? dirname($path) : (defined('DIR_CACHE') ? DIR_CACHE.'tochka-trust' : null);
+        return new SecureJson($path !== '' && is_file($path) ? $path : BankTrust::bundle($directory));
     }
 
     public function __construct(callable $http,$client,$merchant,$token)
@@ -116,6 +121,7 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
             $data['Client'] = ['email'=>$intent['email']];
             $data['taxSystemCode'] = $intent['tax'];
             foreach ($intent['items'] as $line) {
+                if (!in_array($line['type'],['goods','service','work'],true) || isset($line['codes'])) throw new \DomainException('Проверьте тип товара');
                 $data['Items'][] = ['name'=>$line['name'],'quantity'=>$line['quantity'],'amount'=>$line['price']/100,
                     'vatType'=>$line['vat'],'paymentObject'=>$line['type'],'paymentMethod'=>'full_payment','measure'=>'шт.'];
             }

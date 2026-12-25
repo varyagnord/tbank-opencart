@@ -57,6 +57,7 @@ class @class@ extends @base@
                     if ($app->value('fiscal')!=='bank' && !isset($post[$app->prefix.'fiscal'])) {
                         throw new \DomainException('Проверьте выбранную кассу');
                     }
+                    if ($app->provider->services()->supports('marking')) $journal->installUnits();
                     $original = $app->identity();
                     $app->values = $app->module->normalize($post,$app->prefix);
                     if ($original!==$app->identity() && $journal->hasOpenProfile($original)) {
@@ -121,7 +122,13 @@ class @class@ extends @base@
                         if (!is_string($qty) || !ctype_digit($qty)) throw new \DomainException('Количество');
                         if ((int)$qty) $selection[$key] = (int)$qty;
                     }
-                    $row = $service->sync($id,$command,$selection,$row['rev'] ?? null,$post['scope'] ?? 'auto');
+                    $scans = [];
+                    if (isset($post['scans']) && !is_array($post['scans'])) throw new \DomainException('Коды маркировки');
+                    foreach (($post['scans'] ?? []) as $line=>$scan) {
+                        if (!is_string($scan) || strlen($scan)>65536) throw new \DomainException('Коды маркировки');
+                        $scans[$line] = html_entity_decode($scan,ENT_QUOTES,'UTF-8');
+                    }
+                    $row = $service->sync($id,$command,$selection,$row['rev'] ?? null,$post['scope'] ?? 'auto',$scans);
                     $message = $row['busy'] ? 'Запрос отправлен. Обновите статус.' : 'Сверка завершена';
                 } else throw new \DomainException('Недоступное действие');
             } catch (\InvalidArgumentException $e) {
@@ -170,8 +177,11 @@ class @class@ extends @base@
     private function restriction($app,array $row)
     {
         if ($row['owner']!==$app->identity()) return 'Архив другой торговой точки. Доступен только просмотр.';
+        foreach ($row['items'] as $item) {
+            if (($item['type'] ?? '')==='marked' && !$app->provider->services()->supports('marking')) return 'Подключите проверку маркировки исходной кассы.';
+        }
         if (!getenv('TOCHKA_TOKEN')) return 'Для операций подключите исходную торговую точку.';
-        if ($row['route']!=='bank' && (!$app->provider->services()->supports('fiscalSubmit') || $row['group']!==getenv('DK_GROUP'))) {
+        if ($row['route']!=='bank' && (!$app->provider->services()->supports('receiptComposer') || $row['group']!==$app->provider->services()->port('receiptComposer')->group())) {
             return 'Проверьте подключение исходной кассы.';
         }
         return '';

@@ -15,9 +15,9 @@ final class PaymentCard
         $amount = $row['amount'];
         $returned = $row['returned'];
         $paid = in_array($row['phase'],['paid','refunding','refunded','part_refunded'],true);
-        $html = '<h3>Заказ № '.(int)$row['order'].' · '.$names[$row['phase']].'</h3><dl class="acq-amounts">';
+        $html = '<h3>Заказ № '.(int)$row['order'].' <span class="acq-phase" data-state="'.Controls::escape($row['phase']).'">'.$names[$row['phase']].'</span></h3><dl class="acq-amounts">';
         foreach (['Сумма заказа'=>$amount,'Получено'=>$paid ? $amount : 0,'Возвращено'=>$returned,
-            'Остаток оплаты'=>$paid ? $amount-$returned : 0] as $label=>$value) {
+            'Остаток'=>$paid ? $amount-$returned : 0] as $label=>$value) {
             $html .= '<div><dt>'.$label.'</dt><dd>'.self::money($value).'</dd></div>';
         }
         $html .= '</dl>';
@@ -37,7 +37,7 @@ final class PaymentCard
     {
         if (!in_array(true,$actions,true)) return '';
         $html = '<input type="hidden" name="claim" value="'.$row['order'].'-'.$row['rev'].'">';
-        $confirm = '<label><input type="checkbox" name="confirmed" value="1"> Подтверждаю действие с заказом № '.$row['order'].'</label>';
+        $confirm = '<label class="acq-confirm"><input type="checkbox" name="confirmed" value="1"> Подтверждаю действие с заказом № '.$row['order'].'</label>';
         if ($actions['capture']) return $html.$confirm.'<button class="acq-btn" name="command" value="capture">Списать '.self::money($row['amount']).'</button><span data-mark-help="capture"></span>';
         if ($row['route']==='bank' && $actions['refund']) {
             foreach ($row['items'] as $i=>$item) {
@@ -53,6 +53,11 @@ final class PaymentCard
             $html .= '<label>'.Controls::escape($item['name']).' · '.self::money($item['price']).' × '.$item['quantity'];
             if ($row['route']==='advance') $html .= '<small>Передано '.($row['delivered'][$i] ?? 0).' · осталось '.$left[$i].'</small>';
             $html .= '<input class="form-control" type="number" min="0" max="'.$limit.'" data-price="'.$item['price'].'" name="qty['.(int)$i.']" value="0"></label>';
+            if (($item['type'] ?? '')==='marked') {
+                $html .= '<div class="acq-scan" data-gtin="'.Controls::escape($item['gtin']).'"><label for="scan-'.(int)$i.'">Data Matrix · GTIN '.Controls::escape($item['gtin']).'</label>'
+                    .'<span data-mark-help="scan"></span><textarea class="form-control" rows="3" autocomplete="off" spellcheck="false" id="scan-'.(int)$i
+                    .'" name="scans['.(int)$i.']" placeholder="Один код в строке"></textarea><small role="status">Нет кодов</small><p>Передайте товар после регистрации чека кассой.</p></div>';
+            }
         }
         $html .= '<p>Выбрано на <strong aria-live="polite" data-selected>0 ₽</strong></p>';
         if ($row['route']==='advance' && $actions['refund']) {

@@ -1,6 +1,7 @@
 <?php
 namespace OpenCarter\Acquiring\Core;
 require_once __DIR__.'/Ports.php';
+require_once __DIR__.'/MarkedUnits.php';
 
 final class Money
 {
@@ -36,7 +37,7 @@ final class ReceiptPlan
         return $result;
     }
 
-    public static function total(array $items, ?MarkPermission $permission = null)
+    public static function total(array $items, ?MarkPermission $permission = null, $returning = false)
     {
         $amount = 0;
         $seen = [];
@@ -46,7 +47,8 @@ final class ReceiptPlan
             if (!empty($item['marked']) || isset($item['code'])) {
                 $code = $item['code'] ?? '';
                 if (!$permission || !is_string($code) || $code==='' || isset($seen[$code]) || $item['quantity']!==1
-                    || $permission->verifySale($item, $code)!==true) throw new \DomainException('Нет разрешения на продажу');
+                    || ($returning ? !($permission instanceof PrecheckedRegister) || $permission->verifyReturn($item,$code)!==true
+                        : $permission->verifySale($item,$code)!==true)) throw new \DomainException('Нет разрешения на продажу');
                 $seen[$code] = true;
             }
             $amount += $item['price']*$item['quantity'];

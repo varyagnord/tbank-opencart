@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/Application/BankTrust.php';
 require_once __DIR__ . '/Provider/TbankTransport.php';
 require_once __DIR__ . '/Provider/TbankDiagnostics.php';
 require_once __DIR__ . '/Provider/Bank.php';
@@ -324,7 +325,9 @@ class TbankApi
             }
         }
 
-        return $bestPath !== null ? $bestPath : $writablePath;
+        return $bestPath !== null ? $bestPath : \OpenCarter\Acquiring\Core\BankTrust::bundle(
+            defined('DIR_STORAGE') ? DIR_STORAGE.'tbank_certs' : null
+        );
     }
 
     public static function getCertStatusPath(): string
@@ -688,6 +691,13 @@ class TbankApi
             }
         }
 
+        if ($source==='auto_gu_st') {
+            $verified = \OpenCarter\Acquiring\Core\BankTrust::validate(implode("\n",$validPems));
+            if (!$verified || $verified[1]<=time()) {
+                return ['success'=>false,'error'=>'Не удалось подтвердить цепочку НУЦ. Сохранены прежние сертификаты.',
+                    'info'=>self::inspectMincifryBundle(true)];
+            }
+        }
         if (empty($validPems)) {
             $err = 'Загруженный файл не содержит валидных X.509 сертификатов (PEM / CRT / CER).';
             self::writeCertStatusMeta(['last_error' => $err, 'source' => $source]);
@@ -695,12 +705,11 @@ class TbankApi
             return ['success' => false, 'error' => $err, 'info' => self::inspectMincifryBundle(true)];
         }
 
-        // On background proactive renewal (non-forced), never overwrite an existing healthy Root+Sub bundle with an older or identical-expiry one.
-        // When $force === true (manual refresh / TLS_CERT_AUTO_RECOVERY) or existing bundle has fewer than 2 Mincifry certs, always rewrite atomically.
-        if (!$force && $source === 'auto_gu_st' && $candidateMinValid !== null) {
+        // A forced automatic repair may rewrite a damaged copy but must never lower its expiry.
+        if ($source === 'auto_gu_st' && $candidateMinValid !== null) {
             $existingInfo = self::inspectMincifryBundle(false);
             $existingCertCount = is_array($existingInfo['mincifry_certs'] ?? null) ? count($existingInfo['mincifry_certs']) : 0;
-            if ($existingInfo['valid'] && $existingCertCount >= 2 && (int)$existingInfo['valid_to_ts'] >= $candidateMinValid) {
+            if ($existingInfo['valid'] && $existingCertCount >= 2 && ((int)$existingInfo['valid_to_ts'] > $candidateMinValid || (!$force && (int)$existingInfo['valid_to_ts'] === $candidateMinValid))) {
                 self::writeCertStatusMeta(['last_error' => '', 'source' => $source]);
                 return [
                     'success' => true,

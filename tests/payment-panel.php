@@ -1,0 +1,29 @@
+<?php
+use OpenCarter\Tochka\Core as C;
+define('VERSION','3.0.3.7');
+if (PHP_SAPI!=="cli") exit(2);
+$lib=$argv[1];
+require $lib.'/Module.php';
+class Config {
+    public function get($name) {return null;}
+}
+putenv('DK_GROUP=demo');putenv('DK_LOGIN=demo');putenv('DK_PASSWORD=demo');
+if (isset($argv[2])) putenv("DK_MARKING_AT_REGISTRATION_GROUP=demo");
+$app=new C\Module(new Config());
+$profile=$app->profile;
+$profile['active']='transactions';
+$profile['fixed']=true;
+$profile['notice']='';
+$scan=isset($argv[2]);
+$row=['order'=>42012,'amount'=>122000,'returned'=>0,'phase'=>'paid','fingerprint'=>'ok','rev'=>4,'route'=>$scan?'advance':'bank',
+'items'=>[['type'=>$scan?'marked':'goods','price'=>61000,'quantity'=>2,'name'=>'Крем для рук','gtin'=>'00036000291452']]];
+if ($scan) $row['docs']=['advance'=>['state'=>'registered','number'=>'524']];
+$panels=C\Workspace::panels($app->module,[
+'checks'=>[],'connection'=>'','commands'=>['registry'=>1,'sync'=>1],
+'guide'=>$profile['guide'],'orders'=>1,'id'=>42012,'row'=>$row,'recent'=>[$row,['order'=>42011,'amount'=>268000],['order'=>42010,'amount'=>79400]],'reason'=>'',
+'day'=>'2026-12-24','report'=>[],'events'=>[],'actions'=>['refund'=>true,'close'=>$scan,'capture'=>false],'log'=>[]],'/admin');
+$dir=getenv('OC3_ROOT').'/admin/view';
+echo '<!doctype html><html lang="ru"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
+foreach (['bootstrap','stylesheet','fork-awesome'] as $name) echo '<link rel="stylesheet" href="file://'.$dir.'/stylesheet/'.$name.'.css">';
+echo '<script src="file://'.$dir.'/javascript/jquery/jquery-2.1.1.min.js"></script><body>';
+echo C\Panel::render($lib,$profile,$app->module,$app->prefix,$app->values,'/admin','','',true,$panels);

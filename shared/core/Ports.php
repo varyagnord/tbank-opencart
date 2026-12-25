@@ -69,6 +69,11 @@ final class Observation
     public function evidence() { return $this->evidence; }
 }
 
+interface ReceiptComposer
+{
+    public function group();
+    public function compose(array $sale,$kind,$permission);
+}
 interface FiscalSubmitter { public function submit($key, array $document); }
 interface FiscalReader { public function status($key); }
 interface MarkPermission { public function verifySale(array $item, $code); }

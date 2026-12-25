@@ -40,3 +40,39 @@
         refresh();
     });
 })();
+
+;(function () {
+    var day = document.querySelector('.acq-day input');
+    if (day && day.type === 'date') {
+        var dateText = function () {
+            day.nextElementSibling.textContent = day.value ? day.value.split('-').reverse().join('.') : '';
+        };
+        day.addEventListener('input',dateText);
+        dateText();
+    }
+    var box = document.querySelector('.acq-selection');
+    if (!box) return;
+    function updateScans() {
+        var seen = Object.create(null);
+        Array.prototype.forEach.call(box.querySelectorAll('.acq-scan'),function (block) {
+            var raw = block.querySelector('textarea').value.replace(/[\r\n]+$/,'');
+            var codes = raw ? raw.split(/\r?\n/) : [];
+            var status = block.querySelector('small');
+            var quantity = Number(block.previousElementSibling.querySelector('input').value);
+            var issue = '';
+            codes.forEach(function (value) {
+                var code = value.replace(/^(?:\]d2)?\x1d?/,'').replace(/^(01\d{14})\x1d21/,'$121');
+                var identity = code.split('\x1d')[0];
+                if (seen[identity]) issue = 'Повтор кода';
+                else if (code.slice(2,16) !== block.dataset.gtin) issue = 'Сверьте GTIN товара';
+                else if (code.indexOf('\x1d') < 0) issue = 'Проверьте разделитель GS';
+                seen[identity] = true;
+            });
+            if (issue || codes.length > quantity) status.setAttribute('data-issue','1');
+            else status.removeAttribute('data-issue');
+            status.textContent = issue || ('Отсканировано ' + codes.length + ' из ' + quantity);
+        });
+    }
+    box.addEventListener('input',updateScans);
+    updateScans();
+})();

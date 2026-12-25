@@ -1,0 +1,68 @@
+<?php
+use OpenCarter\Tochka\Core as C;
+if (PHP_SAPI!=='cli' || getenv('TOCHKA_DISPOSABLE')!=='yes') exit(2);
+$db->query('DELETE FROM test_acquiring_tochka_operations_units');
+$db->query('INSERT INTO test_acquiring_order VALUES(4,0,"RUB","tochka",1220,1),(5,0,"RUB","tochka",1220,1)');
+$db->query('INSERT INTO test_acquiring_order_product VALUES(4,5,1,2,1220,0,"MK"),(5,6,1,2,1220,0,"MK")');
+$db->query('ALTER TABLE test_acquiring_product ADD ean VARCHAR(14)');
+$db->query('UPDATE test_acquiring_product SET ean="036000291452"');
+$db->rules = ['class_1_object'=>'marked'];
+$order['order_id'] = 4;
+blocked410(function () use ($service,$order) { $service->basket($order,122000); });
+putenv('DK_MARKING_AT_REGISTRATION_GROUP=qa');
+$app = new C\Module($db);
+check410(isset($app->module->fields()['object']['choices']['marked']),'configured group');
+$app->provider = new C\Provider($api,$api,['diagnose'=>$api,'lookup'=>$api,'refund'=>$api],
+    ['refund'=>['phases'=>['paid'],'partial'=>true]],new C\CommerceServices($api,$api,$dk,$dk,new C\DigitalKassaRegistration()));
+$service = new C\Payments($app,$db);
+$payment['operationId']='op4';
+$payment['status']='APPROVED';
+$payment['Order']=[];
+$service->start($order,122000,'https://shop.example.org','https://shop.example.org/return');
+$service->sync(4);
+$advance = end($docs);
+check410($advance['items'][0]['type']===32 && !isset($advance['items'][0]['marking']),'advance without code');
+$a = "010003600029145221Unit01\x1d93Crypto";
+$b = str_replace('Unit01','Unit02',$a);
+$demo = $journal->get(4);
+$delivery = C\MarkedUnits::bind($demo['items'],[$a."\n".$b],[],'close');
+$demo['items'] = $delivery;
+class DeniedStation implements C\PrecheckedRegister {
+    public function productGtin($id,$code) { return $code; }
+    public function handlesIndustryDetails($group) { return true; }
+    public function verifySale(array $item,$code) { return false; }
+    public function verifyReturn(array $item,$code) { return false; }
+}
+blocked410(function () use ($demo,$dk) { $dk->compose($demo,'close',new DeniedStation()); });
+blocked410(function () use ($demo,$dk) { $dk->compose($demo,'close',null); });
+blocked410(function () use ($demo,$dk) { $dk->compose(array_replace($demo,['group'=>'foreign']),'close',new C\DigitalKassaRegistration()); });
+$count = count($docs);
+foreach (['',$a,$a."\n]d2".$a,$a."\n".str_replace('Crypto','Other',$a),$a."\n".str_replace('1452','2452',$b)] as $bad) {
+    blocked410(function () use ($service,$bad) { $service->sync(4,'close',[0=>2],null,'auto',[$bad]); });
+}
+check410(count($docs)===$count,'invalid scans blocked before submission');
+$timeout=true;
+blocked410(function () use ($service,$a,$b) { $service->sync(4,'close',[0=>2],null,'auto',[$a."\n".$b]); });
+$service->sync(4);
+$closed=end($docs);
+check410(count($docs)===$count+1 && count($closed['items'])===2 && $closed['items'][1]['marking']===['code'=>$b,'item_status'=>1],'registered units after lost reply');
+blocked410(function () use ($service,$b) { $service->sync(4,'refund',[0=>1],null,'delivered',[str_replace('Crypto','Other',$b)]); });
+$service->sync(4,'refund',[0=>1],null,'delivered',[$b]);
+$payment['status']='REFUNDED_PARTIALLY';
+$payment['Order']=[['type'=>'refund','amount'=>610,'orderId'=>'refund4']];
+$service->sync(4);
+$back=end($docs);
+check410($back['type']===2 && $back['items'][0]['marking']===['code'=>$b,'item_status'=>3],'return original code');
+check410(strpos(json_encode($journal->get(4)),'Unit02')===false,'redacted completed snapshot');
+check410(strpos(json_encode($journal->timeline(4)),'Unit02')===false,'redacted units');
+$order['order_id']=5;
+$payment['operationId']='op5';
+$payment['status']='APPROVED';
+$payment['Order']=[];
+$service->start($order,122000,'https://shop.example.org','https://shop.example.org/return');
+$service->sync(5);
+$count=count($docs);
+blocked410(function () use ($service,$a) { $service->sync(5,'close',[0=>1],null,'auto',[$a]); });
+check410(count($docs)===$count && empty($journal->get(5)['deliveries']),'cross-order replay rollback');
+putenv('DK_MARKING_AT_REGISTRATION_GROUP');
+blocked410(function () use ($service,$b) { $service->sync(5,'close',[0=>1],null,'auto',[str_replace('Unit02','Unit03',$b)]); });

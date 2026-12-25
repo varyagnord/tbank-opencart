@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/TbankMarkingProviders.php';
+require_once __DIR__ . '/Core/Gtin.php';
 
 class TbankMarkingCheck
 {
@@ -41,6 +42,7 @@ class TbankMarkingCheck
         // A delegated receipt still has to contain exactly the codes scanned for the selected items.
         $atRegistration = $mode === 'registration';
         $verified = [];
+        $identities = [];
         foreach ($marking as $line => $entry) {
             foreach ($entry['codes'] as $code) {
                 $key = $this->key($payment, $line, $code);
@@ -48,6 +50,9 @@ class TbankMarkingCheck
                 if (!self::validCode($code) || isset($verified[$code]) || (!$atRegistration && (empty($saved['sector']) || $saved['expires'] <= time()))) {
                     throw new RuntimeException('Для каждого кода нужна действующая проверка кассы. Проверьте коды ещё раз.');
                 }
+                $identity = \OpenCarter\Acquiring\Core\Gtin::markIdentity($code);
+                if (isset($identities[$identity])) throw new RuntimeException('Код отсканирован дважды.');
+                $identities[$identity] = true;
                 $verified[$code] = $saved;
             }
         }

@@ -33,6 +33,9 @@ final class Module
         $this->profile = require __DIR__.'/Provider/profile.php';
         if ($this->profile['code'] !== self::CODE) throw new \LogicException('Product mismatch');
         $this->provider = (new Registry([self::CODE=>$factory]))->connect(self::CODE, $config);
+        $this->profile['fields']['object']['note'] = $this->provider->services()->supports('marking')
+            ? 'Для маркировки выберите предоплату с зачётом. Проверьте EAN товара и сканируйте Data Matrix при выдаче.'
+            : 'Встроенные чеки не поддерживают маркировку. До подключения отдельной кассы с проверкой выберите «Не принимать оплату» в правилах соответствующего налогового класса.';
         $this->module = new PaymentModule($this->provider, $this->profile);
         $this->prefix = (version_compare(VERSION, '3', '<') ? '' : 'payment_').self::CODE.'_';
         $this->values = Storefront::settings($this->module, $config, $this->prefix);
@@ -55,7 +58,7 @@ final class Module
     public function available($amount,$verifyLive=false)
     {
         if (!$this->value('status') || !$this->value('checked') || !$this->value('paid') || !getenv('TOCHKA_TOKEN')
-            || ($this->value('fiscal')!=='bank' && !$this->provider->services()->supports('fiscalSubmit'))
+            || ($this->value('fiscal')!=='bank' && !$this->provider->services()->supports('receiptComposer'))
             || ($this->value('flow')==='hold' && $this->value('channel')!=='card')) return false;
         // An obsolete scenario or malformed option must never surface as a checkout exception.
         try {
@@ -92,6 +95,9 @@ final class Module
             }
             $base[$key] = $saved;
         }
+        if ($base['object']==='marked' && ($this->value('fiscal')!=='advance' || !$this->provider->services()->supports('marking'))) {
+            throw new \DomainException('Для маркировки нужна отдельная касса с проверкой и предоплатой');
+        }
         return $base;
     }
 
@@ -101,6 +107,7 @@ final class Module
             foreach (['vat','object'] as $key) {
                 $name = 'class_'.(int)$row['tax_class_id'].'_'.$key;
                 $spec = $this->profile['fields'][$key];
+                unset($spec['note']);
                 $spec['default'] = 'inherit';
                 $spec['choices'] = ['inherit'=>'Как в общих настройках','blocked'=>'Не принимать оплату']+$spec['choices'];
                 $spec['label'] = $row['title'].' · '.$spec['label'];

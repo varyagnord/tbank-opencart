@@ -48,22 +48,22 @@ final class Workspace
         }
         if (!$view['orders']) return $panels;
         $row = $view['row'];
-        $tools = '<aside class="acq-tools"><section id="acq-order"><h2>Платёж</h2>'
+        $tools = '<aside class="acq-tools acq-payments"><section id="acq-order"><h2>Платёж</h2><div class="acq-lookup">'
             .'<label>Номер заказа<input form="acq-find" class="form-control" type="number" min="1" required name="order_id" value="'
             .($view['id'] ?: '').'"></label><button form="acq-find" class="btn btn-default acq-btn">Открыть платёж</button>'
-            .'<span data-mark-help="find"></span>';
+            .'<span data-mark-help="find"></span></div>';
         if ($row) {
             $tools .= PaymentCard::overview($row);
             if ($view['reason']) $tools .= '<p role="status">'.Controls::escape($view['reason']).'</p>';
             if ($allowed('sync')) {
                 $tools .= '<input type="hidden" name="order_id" value="'.(int)$row['order'].'">'.self::button('sync','Обновить статус');
             }
-            $tools .= PaymentCard::controls($row,$view['actions']).PaymentCard::history($view['events']);
+            $tools .= '<div class="acq-actions">'.PaymentCard::controls($row,$view['actions']).'</div>'.PaymentCard::history($view['events']);
         } elseif ($view['id']) $tools .= '<p>Платёж не найден в этом магазине.</p>';
-        $tools .= '</section>';
+        $tools .= '</section><div class="acq-side">';
         if ($allowed('registry')) {
-            $tools .= '<section><h2>Сверка с реестром</h2><label>Дата<input class="form-control" type="date" name="day" value="'
-                .Controls::escape($view['day']).'"></label>'.self::button('registry','Сверить суммы').self::report($view['report']).'</section>';
+            $tools .= '<section><h2>Сверка с реестром</h2><label>Дата<span class="acq-day"><input class="form-control" type="date" name="day" value="'
+                .Controls::escape($view['day']).'"><span aria-hidden="true"></span></span></label>'.self::button('registry','Сверить суммы').self::report($view['report']).'</section>';
         }
         $history = '';
         foreach ($view['recent'] as $record) {
@@ -72,7 +72,7 @@ final class Workspace
                 .(!empty($record['failure']) ? ' · нужна сверка' : '').'</a></p>';
         }
         if ($history) $tools .= '<section><h2>Последние операции</h2>'.$history.'</section>';
-        $panels['transactions'] = $tools.'</aside>';
+        $panels['transactions'] = $tools.'</div></aside>';
         $log = '';
         foreach ($view['log'] as $entry) {
             $log .= '<p><a href="'.Controls::escape($url.'&order_id='.(int)$entry['order_id'].'#acq-order').'">№ '

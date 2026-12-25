@@ -66,3 +66,42 @@
 .acq-page .acq-field .control-label label{margin:0;white-space:normal;overflow-wrap:anywhere}
 @media(max-width:767px){.acq-page .acq-field .control-label{justify-content:flex-start}}
 @media(max-width:767px){.acq-page{padding:0 10px}.acq-page .panel-body{padding:10px}.acq-page .form-control,.acq-page .acq-btn{min-height:44px}}
+
+/* Payment workspace. Constrain the reading width independently of the OC sidebar. */
+.acq-page .acq-payments{max-width:1180px;width:100%;margin:auto;align-items:start;grid-template-columns:minmax(0,1.9fr) minmax(255px,1fr)}
+.acq-page .acq-payments section{border-radius:14px;padding:22px;border-color:#dbe4ed;box-shadow:0 3px 10px #17365308}
+.acq-page .acq-side{display:grid;gap:18px;min-width:0}
+.acq-page .acq-side p:last-child{margin-bottom:0}
+.acq-page .acq-side a{display:block;border-top:1px solid #e6ecf3;padding:12px 0;font-weight:600}
+.acq-page .acq-lookup{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
+.acq-page .acq-lookup label{flex:1 1 125px;margin:0}
+.acq-page .acq-payments .form-control,.acq-page .acq-payments .acq-btn{border-radius:8px;min-height:42px;width:auto;font-weight:600;box-shadow:none}
+.acq-page .acq-payments .form-control{width:100%;border:1px solid #becddd}
+.acq-page .acq-lookup .acq-btn{background:#185ac5;color:white;border-color:#185ac5}
+.acq-page .acq-lookup .acq-btn:hover{background:#124793}
+.acq-page .acq-lookup>:last-child{align-self:flex-end;margin-bottom:11px}
+.acq-page .acq-payments h3{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:19px;color:#18324b;border-top:1px solid #e6ecf3;padding-top:22px}
+.acq-phase{display:inline-block;font-size:13px;font-weight:600;padding:6px 11px;border-radius:20px;background:#edf3fd;color:#234877}
+.acq-phase[data-state=paid]{background:#e0f7ef;color:#076447}
+.acq-page .acq-payments .acq-amounts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;background:#fff;margin:16px 0;border-radius:12px;overflow:hidden}
+.acq-page .acq-payments .acq-amounts>div{display:block;margin:0;padding:16px;background:#f2f6fb;overflow-wrap:anywhere}
+.acq-page .acq-payments dt{color:#516780;font-size:13px;font-weight:500}
+.acq-page .acq-payments dd{font-size:clamp(16px,1.6vw,22px);color:#152f4c;letter-spacing:-.02em;margin-top:3px}
+.acq-page .acq-actions:not(:empty){border-top:1px solid #e6ecf3;padding-top:18px;margin-top:18px}
+.acq-page .acq-actions p{margin:0 0 10px}
+.acq-page .acq-actions .acq-confirm{display:flex;align-items:center;gap:10px;cursor:pointer;min-height:40px;margin-bottom:10px}
+.acq-page .acq-confirm input{flex:none;margin:0;width:17px;height:17px}
+.acq-page .acq-actions [value=refund]{color:#a53631;border-color:#edb8b2;background:#fff9f8}
+.acq-page .acq-actions [value=refund]:hover{color:white;background:#9c312b}
+@media(max-width:1050px){.acq-page .acq-payments{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:540px){.acq-page .acq-payments section{padding:14px}.acq-page .acq-lookup label{flex-basis:100%}.acq-page .acq-payments .acq-amounts>div{padding:10px}.acq-page .acq-payments .acq-btn{min-height:44px}}
+.acq-page .acq-day{display:block;position:relative}
+.acq-page .acq-day span{position:absolute;inset:1px 36px 1px 2px;background:white;align-items:center;padding-left:10px;display:none;pointer-events:none}
+.acq-page .acq-day input:not(:focus)+span:not(:empty){display:flex}
+.acq-page .acq-selection .acq-scan{background:#f2f6fb;padding:16px;border-radius:10px;margin-bottom:14px}
+.acq-page .acq-selection .acq-scan label{display:inline;overflow-wrap:anywhere}
+.acq-page .acq-selection .acq-scan small{margin:8px 0;color:#31527a;font-size:13px}
+.acq-page .acq-selection .acq-scan p{margin:0}
+.acq-page .acq-selection .acq-scan [data-issue]{color:#a53631}
+.acq-page .acq-selection button[value=close]{background:#185ac5;color:white}
+.acq-page .acq-field .acq-note{font-weight:400;margin:8px 0 0;line-height:1.55}

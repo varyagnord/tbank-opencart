@@ -41,6 +41,7 @@ final class Panel
             $hint = '<span data-mark-help="'.$key.'" data-control="[name='.$prefix.$key.']"></span>';
             $depends = isset($field['visible_if']) ? ' data-when="'.Controls::escape(json_encode($field['visible_if'])).'"' : '';
             if (isset($field['choice_when'])) $depends .= ' data-choices="'.Controls::escape(json_encode($field['choice_when'])).'"';
+            if (!empty($field['note'])) $inputs[$key] .= '<p class="acq-note">'.Controls::escape($field['note']).'</p>';
             $controls .= $field['type']==='checkbox'
                 ? '<div class="acq-field"'.$depends.'><div class="checkbox">'.$inputs[$key].$hint.'</div></div>'
                 : Controls::settingsRow('acq-'.$key,$field['label'],$inputs[$key],$key,$prefix.$key,$depends);

@@ -42,7 +42,20 @@ final class SecureJson
     }
 }
 
-final class DigitalKassa implements FiscalSubmitter, FiscalReader
+/** Explicit opt-in for a group contracted to enforce permission and industry tags on the register.
+ * This is not a local approval. Only a registered fiscal document completes a delivery.
+ */
+final class DigitalKassaRegistration implements MarkedRegister
+{
+    public function handlesIndustryDetails($group)
+    {
+        return is_string($group) && $group!=='' && $group===getenv('DK_GROUP')
+            && $group===getenv('DK_MARKING_AT_REGISTRATION_GROUP');
+    }
+    public function productGtin($productId,$catalogCode) { return $catalogCode; }
+}
+
+final class DigitalKassa implements FiscalSubmitter, FiscalReader, ReceiptComposer
 {
     private $transport;
     private $group;
@@ -56,27 +69,50 @@ final class DigitalKassa implements FiscalSubmitter, FiscalReader
         $this->transport = $transport;
     }
 
-    public static function document(array $sale, $kind, ?MarkPermission $permission = null)
+    public function group() { return $this->group; }
+
+    public function compose(array $sale,$kind,$permission)
+    {
+        if (($sale['group'] ?? null)!==$this->group) throw new \DomainException('Проверьте группу касс');
+        return self::document($sale,$kind,$permission);
+    }
+
+    public static function document(array $sale, $kind, $permission = null)
     {
         $methods = ['sale'=>4,'advance'=>1,'close'=>4,'return'=>4,'returnAdvance'=>1];
         $tax = ['osn'=>1,'usn_income'=>2,'usn_income_outcome'=>4,'esn'=>16,'patent'=>32];
         $vat = ['none'=>[6,6],'vat0'=>[5,5],'vat5'=>[7,9],'vat7'=>[8,10],'vat10'=>[2,4],'vat22'=>[11,12]];
-        $types = ['service'=>4,'work'=>3,'goods'=>1];
+        $types = ['service'=>4,'work'=>3,'goods'=>1,'marked'=>32];
         if (!isset($methods[$kind],$tax[$sale['tax']]) || !filter_var($sale['email'], FILTER_VALIDATE_EMAIL)
             || !filter_var($sale['site'],FILTER_VALIDATE_URL) || strpos($sale['site'],'https://')!==0) throw new \DomainException('Реквизиты чека');
-        $total = ReceiptPlan::total($sale['items'],$permission);
+        $items = MarkedUnits::lines($sale['items'],$kind);
+        foreach ($items as $item) {
+            if ($item['type']==='marked' && (!($permission instanceof MarkedRegister)
+                || $permission->handlesIndustryDetails($sale['group'] ?? '')!==true)) throw new \DomainException('Не подключена проверка маркировки');
+        }
+        if ($permission instanceof DigitalKassaRegistration) {
+            // Validate unit codes in lines() before projecting amounts for deferred verification.
+            $amounts = $items;
+            foreach ($amounts as $index=>$unit) {
+                if ($unit['type']==='marked') unset($amounts[$index]['code']);
+            }
+            $total = ReceiptPlan::total($amounts);
+        } else {
+            if ($permission!==null && !($permission instanceof MarkPermission)) throw new \DomainException('Проверка маркировки недоступна');
+            $total = ReceiptPlan::total($items,$permission,$kind==='return');
+        }
         if ($total!==$sale['amount']) throw new \DomainException('Состав чека');
         $split = ReceiptPlan::payments($total,$kind==='close');
         $lines = [];
-        foreach ($sale['items'] as $item) {
+        foreach ($items as $item) {
             if (!isset($types[$item['type']], $vat[$item['vat']])) throw new \DomainException('Тип позиции или НДС');
             $line = ['name'=>$item['name'],'type'=>$types[$item['type']],'quantity'=>$item['quantity'],'unit'=>0,
                 'price'=>$item['price']/100,'amount'=>$item['price']*$item['quantity']/100,
                 'payment_method'=>$methods[$kind],'vat'=>$vat[$item['vat']][$methods[$kind]===1 ? 1 : 0]];
             if (isset($item['code'])) {
-                if ($kind!=='close' && $kind!=='sale') throw new \DomainException('Проверьте маркировку');
+                if ($kind!=='close' && $kind!=='sale' && ($kind!=='return' || $item['type']!=='marked')) throw new \DomainException('Проверьте маркировку');
                 $line['type'] = 33;
-                $line['marking'] = ['code'=>$item['code'],'item_status'=>1];
+                $line['marking'] = ['code'=>$item['code'],'item_status'=>$kind==='return' ? 3 : 1];
             }
             $lines[] = $line;
         }

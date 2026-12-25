@@ -24,6 +24,8 @@ final class Controls
             'transactions'=>['list-alt','Транзакции'], 'logs'=>['bug','Журнал отладки'],
             'guide'=>['book','Инструкция']
         ];
+        $short = ['connection'=>'Связь','payment'=>'Оплата','statuses'=>'Статусы','fiscal'=>'Чеки',
+            'transactions'=>'Платежи','logs'=>'Журнал','guide'=>'Инструкция'];
         $tabs = array_intersect_key($catalog,$module->sections(),$visible);
         if (!isset($tabs[$active])) throw new \LogicException('Unavailable section');
         $code = self::escape($code);
@@ -33,7 +35,7 @@ final class Controls
             $badge = $id==='transactions' && $count!==null
                 ? ' <span class="'.$code.'-tab-count" id="'.$code.'-tx-tab-count">'.(int)$count.'</span>' : '';
             $html .= '<li'.($active===$id ? ' class="active"' : '').'><a href="#tab-'.$id.'" data-toggle="tab"'
-                .' role="tab" aria-controls="tab-'.$id.'" id="acq-link-'.$id.'"><i class="fa fa-'.$spec[0].'" aria-hidden="true"></i> '
+                .' role="tab" data-short="'.$short[$id].'" aria-label="'.$label.'" aria-controls="tab-'.$id.'" id="acq-link-'.$id.'"><i class="fa fa-'.$spec[0].'" aria-hidden="true"></i> '
                 .$label.$badge.'</a></li>';
         }
         return $html.'</ul>';

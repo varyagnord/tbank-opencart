@@ -33,7 +33,16 @@ final class Payments
             if ($qty<1 || $qty!=(float)$item['quantity']) throw new \DomainException('Количество товара');
             if (!isset($item['tax_class_id'])) throw new \DomainException('Не найден налоговый класс товара');
             $rule = $this->app->productRule((int)$item['tax_class_id']);
-            $rows[] = ['name'=>$item['name'],'quantity'=>$qty,'type'=>$rule['object'],'vat'=>$rule['vat'],
+            $extra = [];
+            if ($rule['object']==='marked') {
+                $this->journal->requireUnitIndex();
+                $productId = (int)$item['product_id'];
+                $catalog = $this->db->query("SELECT ean FROM ".DB_PREFIX."product WHERE product_id=".$productId)->row;
+                $gtin = $this->bank->services()->port('marking')->productGtin($productId,$catalog['ean'] ?? '');
+                if (!is_string($gtin) || !Gtin::normalize($gtin)) throw new \DomainException('Укажите GTIN товара');
+                $extra['gtin'] = Gtin::normalize($gtin);
+            }
+            $rows[] = $extra+['name'=>$item['name'],'quantity'=>$qty,'type'=>$rule['object'],'vat'=>$rule['vat'],
                 'weight'=>(int)round(100*$rate*($item['total']+$qty*$item['tax']))];
         }
         foreach ($this->db->query("SELECT * FROM ".DB_PREFIX."order_total WHERE order_id=".$id)->rows as $row) {
@@ -52,7 +61,7 @@ final class Payments
             $extra = $costs[$i]%$qty;
             $price = (int)floor($costs[$i]/$qty);
             foreach ([$qty-$extra,$extra] as $inc=>$count) if ($count) {
-                $items[] = ['name'=>$row['name'],'quantity'=>$count,'price'=>$price+$inc,'vat'=>$row['vat'] ?? $this->app->value('vat'),'type'=>$row['type']];
+                $items[] = array_intersect_key($row,['gtin'=>true])+['name'=>$row['name'],'quantity'=>$count,'price'=>$price+$inc,'vat'=>$row['vat'] ?? $this->app->value('vat'),'type'=>$row['type']];
             }
         }
         if (ReceiptPlan::total($items)!==$amount) throw new \DomainException('Проверьте сумму');
@@ -114,9 +123,9 @@ final class Payments
             'route'=>$app->value('fiscal'),'mode'=>$app->value('channel'),'hold'=>$app->value('flow')==='hold',
             'ref'=>bin2hex(random_bytes(16)),'phase'=>'pending','busy'=>'create','returned'=>0,
             'tax'=>$app->value('tax'),'timezone'=>(int)$app->value('timezone'),'email'=>$order['email'],'site'=>$site,'paid'=>(int)$app->value('paid'),
-            'group'=>$app->value('fiscal')==='bank' ? '' : getenv('DK_GROUP'),'items'=>$this->basket($order,$amount)];
+            'group'=>$app->value('fiscal')==='bank' ? '' : $this->composer()->group(),'items'=>$this->basket($order,$amount)];
         if (!filter_var($order['email'],FILTER_VALIDATE_EMAIL) || strpos($return,'https://')!==0) throw new \DomainException('Проверьте email и HTTPS');
-        if ($row['route']!=='bank') DigitalKassa::document($row,$row['route']);
+        if ($row['route']!=='bank') $this->composer()->compose($row,$row['route'],$this->station());
         $this->unchanged($row);
         if (!OrderOwner::acquire($this->db,$row['store'],$id,Module::CODE)) throw new \DomainException('Платёж уже начат через другой банк');
         if ($previous) $row['rev'] = $previous['rev'];
@@ -128,16 +137,27 @@ final class Payments
         return $created['url'];
     }
 
+    private function composer()
+    {
+        return $this->bank->services()->port('receiptComposer');
+    }
+
+    private function station()
+    {
+        $services = $this->bank->services();
+        return $services->supports('marking') ? $services->port('marking') : null;
+    }
+
     private function fiscal(array &$row,$kind,array $sale,$slot=null)
     {
-        if ($row['group']!==getenv('DK_GROUP')) throw new \DomainException('Проверьте группу касс');
+        if ($row['group']!==$this->composer()->group()) throw new \DomainException('Проверьте группу касс');
         if ($slot===null) $slot = $kind;
         $old = $row['docs'][$slot] ?? [];
         if (($old['state'] ?? '')==='registered') return;
         $key = $row['ref'].$slot;
         if (!$old) {
             $this->unchanged($row);
-            $body = DigitalKassa::document($sale,$kind);
+            $body = $this->composer()->compose($sale,$kind,$this->station());
             $row['settled'] = false;
             $row['docs'][$slot] = ['state'=>'pending'];
             $this->journal->save($row,'receipt_queued');
@@ -150,7 +170,7 @@ final class Payments
         if ($proof['state']!=='registered') throw new \DomainException('Ожидаем подтверждение кассы');
     }
 
-    public function sync($order,$action='sync',$selection=[],$expected=null,$scope='auto')
+    public function sync($order,$action='sync',$selection=[],$expected=null,$scope='auto',array $scans=[])
     {
         $row = $this->journal->get($order);
         if (!$row || $row['owner']!==$this->app->identity()) throw new \DomainException('Заказ не найден для этой точки');
@@ -203,6 +223,7 @@ final class Payments
                     foreach ($row['refund']['items'] as $key=>$item) $used[$key] = ($used[$key] ?? 0)+$item['quantity'];
                 }
                 $items = ReceiptPlan::select($row['items'],$used,$selection);
+                $items = MarkedUnits::bind($items,$scans,$row['deliveries'] ?? [],'close');
                 $slot = 'close'.count($row['deliveries'] ?? []);
                 $delivery = ['amount'=>ReceiptPlan::total($items),'items'=>$items];
                 $row['deliveries'][$slot] = $delivery;
@@ -218,6 +239,11 @@ final class Payments
                 $amount = ReceiptPlan::total($items);
                 if ($row['route']==='bank' && $amount!==$row['amount']) throw new \DomainException('Нужна сверка состава чека с банком');
                 $kind = Fulfilment::refundKind($row,$selection,$scope);
+                $items = MarkedUnits::bind($items,$scans,$row['deliveries'] ?? [],$kind);
+                if ($row['route']!=='bank') {
+                    if ($row['group']!==$this->composer()->group()) throw new \DomainException('Проверьте группу касс');
+                    $this->composer()->compose(array_replace($row,['items'=>$items,'amount'=>$amount]),$kind,$this->station());
+                }
                 $row['refund'] = ['items'=>$items,'amount'=>$amount,'kind'=>$kind];
             }
             $this->unchanged($row);

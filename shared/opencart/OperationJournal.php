@@ -13,9 +13,31 @@ final class OperationJournal
         $this->db = $db;
         $this->table = DB_PREFIX.$code.'_operations';
     }
+    private $unitsReady = false;
+
+    public function requireUnitIndex()
+    {
+        if (!$this->unitsReady) {
+            $name = $this->db->escape($this->table.'_units');
+            if (!$this->db->query("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='".$name."'")->num_rows) {
+                throw new \DomainException('Сохраните настройки кассы перед приёмом оплаты за маркированные товары');
+            }
+            $this->unitsReady = true;
+        }
+    }
+
+    public function installUnits()
+    {
+        $this->db->query("CREATE TABLE IF NOT EXISTS ".$this->table."_units (
+            unit_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+            order_id INT UNSIGNED NOT NULL, INDEX (order_id)
+        ) ENGINE=InnoDB");
+    }
+
     public function install()
     {
         OrderOwner::install($this->db);
+        $this->installUnits();
         $this->db->query("CREATE TABLE IF NOT EXISTS ".$this->table."_movements (
             external_id VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
             kind VARCHAR(16) NOT NULL, owner VARCHAR(80) NOT NULL, order_id INT UNSIGNED NOT NULL,
@@ -101,6 +123,14 @@ final class OperationJournal
         $id = (int)$data['order'];
         $rev = $data['rev'] ?? 0;
         $next = $data;
+        if ($event==='receipt_queued') {
+            foreach (($next['deliveries'] ?? []) as $slot=>$delivery) {
+                $next['deliveries'][$slot]['items'] = MarkedUnits::redacted($delivery['items']);
+            }
+            if (isset($next['docs']['return'],$next['refund']['items'])) {
+                $next['refund']['items'] = MarkedUnits::redacted($next['refund']['items']);
+            }
+        }
         $next['rev'] = $rev+1;
         $json = json_encode($next);
         if (!$json || $id<=0) throw new \DomainException('Проверьте данные заказа');
@@ -121,6 +151,18 @@ final class OperationJournal
             $this->db->query($rev ? "UPDATE ".$this->table." SET ".$fields." WHERE order_id=".$id." AND rev=".(int)$rev :
                 "INSERT IGNORE INTO ".$this->table." SET order_id=".$id.", ".$fields);
             if ($this->db->countAffected()!==1) throw new \DomainException('Операция уже обрабатывается. Обновите данные.');
+            if ($event==='receipt_queued') {
+                foreach (($data['deliveries'] ?? []) as $slot=>$delivery) {
+                    if (($data['docs'][$slot]['state'] ?? '')!=='pending') continue;
+                    foreach ($delivery['items'] as $item) {
+                        foreach (($item['codes'] ?? []) as $code) {
+                            $hash = MarkedUnits::fingerprint($code);
+                            $this->db->query("INSERT IGNORE INTO ".$this->table."_units SET unit_hash='".$hash."', order_id=".$id);
+                            if ($this->db->countAffected()!==1) throw new \DomainException('Этот код уже использован для выдачи');
+                        }
+                    }
+                }
+            }
             $this->recordMovement($data);
             $this->db->query("INSERT INTO ".$this->table."_events SET order_id=".$id.",rev=".($rev+1)
                 .",happened=UTC_TIMESTAMP(),event='".$this->db->escape($event)."',details='".$this->db->escape(json_encode($audit))."'");

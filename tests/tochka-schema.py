@@ -14,7 +14,7 @@ def validate(spec, path, body, validator):
 for path in sys.argv[3:]:
     flow = json.loads(Path(path).read_bytes())
     for uri, request in flow['requests']:
-        route = re.sub('/(op1|op2|subbank|submerchant)/', '/{operationId}/', uri)
+        route = re.sub('/(op1|op2|op4|op5|subbank|submerchant)/', '/{operationId}/', uri)
         if route.endswith('/capture'):
             assert request is None and 'requestBody' not in bank['paths'][route]['post']
         else:

@@ -106,10 +106,12 @@ final class CommerceServices
 {
     private $map = [];
     public function __construct(?SettlementReader $reports = null, ?SubscriptionProvider $billing = null,
-        ?FiscalSubmitter $submit = null, ?FiscalReader $read = null)
+        ?FiscalSubmitter $submit = null, ?FiscalReader $read = null, ?MarkedRegister $register = null)
     {
         if (($submit===null)!==($read===null)) throw new \LogicException('Incomplete fiscal route');
-        $this->map = ['settlements'=>$reports,'subscriptions'=>$billing,'fiscalSubmit'=>$submit,'fiscalStatus'=>$read];
+        $this->map = ['settlements'=>$reports,'subscriptions'=>$billing,'fiscalSubmit'=>$submit,'fiscalStatus'=>$read,
+            'receiptComposer'=>$submit instanceof ReceiptComposer ? $submit : null,
+            'marking'=>$submit instanceof ReceiptComposer ? $register : null];
     }
     public function supports($name) { return isset($this->map[$name]); }
     public function port($name)
