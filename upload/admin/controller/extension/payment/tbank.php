@@ -715,7 +715,6 @@ class ControllerExtensionPaymentTbank extends Controller
         }
 
         $data = \OpenCarter\Tbank\Provider\Settings::currentRates($data, 'payment_tbank_');
-        $data += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $data);
         if (!is_array($data['payment_tbank_allowed_pay_statuses'])) {
             $data['payment_tbank_allowed_pay_statuses'] = [];
         } else {
@@ -779,6 +778,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['payment_state_css'] = file_get_contents(DIR_SYSTEM . 'library/tbank/payment-state.css');
         $data['transactions']    = $this->enrichTransactionsForUi($rawTransactions, $canSendClosing);
         $data['tx_total']        = $txTotal;
+        $data += \OpenCarter\Tbank\Provider\Bank::form('payment_tbank_', $data);
         $data['tx_page']         = $txPage;
         $data['tx_limit']        = $txLimit;
         $data['tx_total_pages']  = max(1, (int)ceil($txTotal / $txLimit));

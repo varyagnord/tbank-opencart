@@ -47,7 +47,38 @@ class Fixture410
     }
 }
 $db = new Fixture410($argv[1]);
+class EmptySettings {
+    public function has($key) { return false; }
+    public function get($key) { return ''; }
+}
+$empty = new C\Module(new EmptySettings());
+check410($empty->value('fiscal')==='bank' && $empty->value('channel')==='card','fresh settings');
+putenv('DK_LOGIN');
+putenv('DK_PASSWORD');
 $app = new C\Module($db);
+$fields = $app->module->fields();
+check410(!isset($fields['timezone']) && array_keys($fields['fiscal']['choices'])===['bank'], 'missing cash register');
+check410(!$app->module->allows('close') && !$app->available(122000), 'disabled fiscal route');
+try {
+    $app->module->normalize($app->values,$app->prefix);
+    throw new Exception('forged fiscal route accepted');
+} catch (InvalidArgumentException $expected) {
+    check410($expected->getMessage()==='Чеки','unexpected validation error');
+}
+putenv('DK_LOGIN=fixture');
+putenv('DK_PASSWORD=fixture');
+$app = new C\Module($db);
+check410($app->module->allows('close') && isset($app->module->fields()['timezone']), 'connected register');
+check410(!$app->module->allows('unknown') && $app->module->allows('registry'), 'admin commands');
+$invalid = $app->values;
+$invalid[$app->prefix.'channel'] = 'sbp';
+$invalid[$app->prefix.'flow'] = 'hold';
+try {
+    $app->module->normalize($invalid,$app->prefix);
+    throw new Exception('invalid hold');
+} catch (InvalidArgumentException $expected) {
+    check410($expected->getMessage()==='Списание','expected channel rule');
+}
 $journal = new C\OperationJournal($db,'tochka');
 $journal->install();
 $journal->install();

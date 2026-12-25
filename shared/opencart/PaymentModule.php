@@ -20,9 +20,20 @@ final class PaymentModule
     private function supported(array $item)
     {
         foreach (($item['requires'] ?? []) as $port) {
-            if (!$this->provider->supports($port)) return false;
+            if (strpos($port,'service.')===0) {
+                if (!$this->provider->services()->supports(substr($port,8))) return false;
+            } elseif (!$this->provider->supports($port)) return false;
         }
         return true;
+    }
+
+    public function sections()
+    {
+        $sections = [];
+        foreach (($this->profile['sections'] ?? ['connection'=>[]]) as $id=>$requires) {
+            if ($this->supported(['requires'=>$requires])) $sections[$id] = true;
+        }
+        return $sections;
     }
 
     public function channels()
@@ -56,7 +67,13 @@ final class PaymentModule
             $fields['enable_'.$code] = ['type'=>'checkbox','default'=>1,'label'=>$channel['label'],
                 'help'=>'Показывает способ оплаты при оформлении заказа.', 'example'=>'Отключите, чтобы временно скрыть этот способ.'];
         }
+        $sections = $this->sections();
         foreach ($fields as $key=>$field) {
+            $section = $this->profile['field_sections'][$key] ?? 'connection';
+            if (!isset($sections[$section])) {
+                unset($fields[$key]);
+                continue;
+            }
             if (!$this->supported($field)) {
                 unset($fields[$key]);
                 continue;
@@ -114,6 +131,12 @@ final class PaymentModule
                 default: throw new \LogicException('Unknown field type');
             }
             $values[$name] = $value;
+        }
+        foreach ($this->fields() as $key=>$field) {
+            $selected = $values[$prefix.$key];
+            foreach (($field['choice_when'][$selected] ?? []) as $source=>$allowed) {
+                if (!in_array($values[$prefix.$source] ?? null,$allowed,true)) throw new \InvalidArgumentException($field['label']);
+            }
         }
         return $values;
     }

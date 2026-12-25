@@ -39,24 +39,46 @@ def verify(browser, version, host, out):
     assert card.locator('button[value=refund]').count() == 1
     assert 'полный возврат' in card.inner_text()
     assert os.environ['QA_TOKEN_MARKER'] not in page.content()
+    assert 'задайте TOCHKA_TOKEN' not in page.locator('body').inner_text()
+    tabs = page.locator('.acq-tabs a')
+    assert tabs.evaluate_all('(links) => links.map(a=>a.hash)') == [
+        '#tab-connection', '#tab-payment', '#tab-statuses', '#tab-fiscal', '#tab-transactions']
+    assert card.is_visible() and not page.locator('.acq-save').is_visible()
+    card.screenshot(path=str(out / f'{version}-card.png'))
+    tabs.last.press('ArrowLeft')
+    assert page.locator('#tab-fiscal').is_visible()
+    assert page.get_by_role('heading', name='Фискализация', exact=True).count() == 1
     page.locator('#acq-fiscal').select_option('advance')
     assert page.locator('#acq-timezone').is_visible()
     page.locator('#acq-fiscal').select_option('bank')
     assert not page.locator('#acq-timezone').is_visible()
     assert not re.search(r'(?:Warning|Notice|Deprecated|Fatal error):', page.locator('body').inner_text())
-    card.screenshot(path=str(out / f'{version}-card.png'))
     for width in (1366, 390):
         page.mouse.move(2, 2)
         page.evaluate('document.activeElement.blur()')
         page.set_viewport_size({'width': width, 'height': 900})
         page.wait_for_timeout(400)
+        for index, name in enumerate(('connection', 'payment', 'statuses', 'fiscal', 'transactions')):
+            tabs.nth(index).click()
+            assert page.locator('.acq-pane:visible').count() == 1
+            assert page.locator('#tab-' + name).is_visible()
+            assert page.evaluate('document.body.scrollWidth') <= width, (width, name)
+            page.evaluate('document.activeElement.blur()')
+            page.mouse.move(2, 2)
+            if name != 'transactions':
+                save = page.locator('.acq-save button[value=save]').bounding_box()
+                hint = page.locator('.acq-save button[data-help-id=save]').bounding_box()
+                assert save['y'] <= hint['y'] <= save['y'] + save['height']
+            if version == '3':
+                page.screenshot(path=str(out / f'{version}-{name}-{width}.png'), full_page=True)
+        tabs.first.click()
         if width > 1000:
             menu = page.locator('#column-left').first.bounding_box()
             title = page.locator('.acq-page h1').bounding_box()
             assert not menu or menu['x'] + menu['width'] <= title['x']
         assert page.evaluate('document.body.scrollWidth') <= width
-        assert page.get_by_role('heading', name='Фискализация', exact=True).count() == 1
         page.screenshot(path=str(out / f'{version}-tochka-{width}.png'), full_page=True)
+        tabs.nth(1).click()
         help_button = page.locator('.tochka-help-btn[data-help-id=channel]')
         help_button.focus()
         tip = help_button.locator('..').locator('[role=tooltip]').bounding_box()
@@ -66,11 +88,13 @@ def verify(browser, version, host, out):
         page.get_by_role('tab', name=re.compile('ример|ейс')).first.click()
         page.keyboard.press('Escape')
         page.locator('#acq-channel').select_option('sbp')
+        assert page.locator('#acq-flow option[value=hold]').is_disabled()
         help_button.click()
         page.locator('#tochka-help-portal.is-open').wait_for()
         assert 'СБП' in page.locator('#tochka-help-portal').inner_text()
         page.keyboard.press('Escape')
         page.locator('#acq-channel').select_option('card')
+        assert page.locator('#acq-flow option[value=hold]').is_enabled()
     route = 'sale/order.info' if version == '4' else 'sale/order/info'
     page.goto(base + '?route=' + route + suffix, wait_until='domcontentloaded', timeout=40000)
     assert page.get_by_text('Открыть платёж', exact=True).count() == 1

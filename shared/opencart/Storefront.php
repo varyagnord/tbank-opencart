@@ -8,6 +8,8 @@ final class Storefront
     {
         $values = $module->defaults($prefix);
         foreach ($values as $key=>$fallback) {
+            // OpenCart 4 returns an empty string even when the setting has never existed.
+            if (method_exists($config,'has') && !$config->has($key)) continue;
             $saved = $config->get($key);
             if (is_scalar($saved)) $values[$key] = $saved;
         }

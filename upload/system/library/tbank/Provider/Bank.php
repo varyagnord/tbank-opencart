@@ -43,7 +43,9 @@ final class Bank implements Core\ProviderFactory
         $channels = [];
         foreach ($module->channels() as $code=>$spec) $channels[] = $inputs['enable_'.$code];
         $rates = Settings::vatOptions();
-        return ['acquiring_vat'=>$rates, 'acquiring_vat_json'=>json_encode($rates, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG),
+        $nav = Core\Controls::navigation($module,'tbank',$data,$module->sections(),'connection',
+            $data['tx_total'] ?? count($data['transactions'] ?? []));
+        return ['acquiring_navigation'=>$nav,'acquiring_vat'=>$rates, 'acquiring_vat_json'=>json_encode($rates, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG),
             'acquiring_inputs'=>$inputs, 'acquiring_channels'=>implode("\n                  ", $channels)];
     }
 

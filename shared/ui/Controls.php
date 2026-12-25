@@ -8,6 +8,30 @@ final class Controls
         return htmlspecialchars((string)$text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
+    /** One ordered catalogue for both the legacy form and the shared settings panel. */
+    public static function navigation(PaymentModule $module, $code, array $labels, array $visible, $active, $count = null)
+    {
+        $catalog = [
+            'connection'=>['plug','Подключение'], 'payment'=>['sliders','Детали и способы оплаты'],
+            'statuses'=>['exchange','Статусы заказов'], 'fiscal'=>['file-text-o','54-ФЗ и Чеки'],
+            'transactions'=>['list-alt','Транзакции'], 'logs'=>['bug','Журнал отладки'],
+            'guide'=>['book','Инструкция']
+        ];
+        $tabs = array_intersect_key($catalog,$module->sections(),$visible);
+        if (!isset($tabs[$active])) throw new \LogicException('Unavailable section');
+        $code = self::escape($code);
+        $html = '<ul class="nav nav-tabs '.$code.'-admin-nav acq-tabs" role="tablist">';
+        foreach ($tabs as $id=>$spec) {
+            $label = self::escape($labels['tab_'.$id] ?? $spec[1]);
+            $badge = $id==='transactions' && $count!==null
+                ? ' <span class="'.$code.'-tab-count" id="'.$code.'-tx-tab-count">'.(int)$count.'</span>' : '';
+            $html .= '<li'.($active===$id ? ' class="active"' : '').'><a href="#tab-'.$id.'" data-toggle="tab"'
+                .' role="tab" aria-controls="tab-'.$id.'" id="acq-link-'.$id.'"><i class="fa fa-'.$spec[0].'" aria-hidden="true"></i> '
+                .$label.$badge.'</a></li>';
+        }
+        return $html.'</ul>';
+    }
+
     public static function field(array $spec, $name, $value)
     {
         $name = self::escape($name);

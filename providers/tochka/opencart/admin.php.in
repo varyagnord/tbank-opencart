@@ -35,6 +35,8 @@ class @class@ extends @base@
         $id = (int)($this->request->get['order_id'] ?? 0);
         $grants = $this->grants();
         $output = '';
+        $command = '';
+        foreach ($grants as $key=>$allowed) $grants[$key] = $allowed && $app->module->allows($key);
         if ($this->request->server['REQUEST_METHOD']==='POST') {
             if (!$editable || empty($this->session->data[$token]) ||
                 $this->session->data[$token]!==($this->request->get[$token] ?? '')) {
@@ -45,7 +47,14 @@ class @class@ extends @base@
             $post = $this->request->post;
             $command = $post['command'] ?? '';
             try {
+                if (!is_string($command) || !$app->module->allows($command)) throw new \DomainException('Недоступное действие');
                 if ($command==='save') {
+                    if ($app->value('flow')==='hold' && !isset($post[$app->prefix.'flow'])) {
+                        throw new \DomainException('Проверьте схему списания');
+                    }
+                    if ($app->value('fiscal')!=='bank' && !isset($post[$app->prefix.'fiscal'])) {
+                        throw new \DomainException('Проверьте выбранную кассу');
+                    }
                     $original = $app->identity();
                     $app->values = $app->module->normalize($post,$app->prefix);
                     if ($original!==$app->identity() && $journal->hasOpenProfile($original)) {
@@ -117,6 +126,7 @@ class @class@ extends @base@
             }
         }
         $profile = $app->profile;
+        if (getenv('TOCHKA_TOKEN')) $profile['notice'] = '';
         $profile['help'] = [
             'discover'=>['Поиск точек','Запрашивает активные торговые точки указанной компании.','Введите код клиента, найдите точку и выберите её из списка. Настройки не сохраняются автоматически.'],
             'diagnose'=>['Связь с банком','Проверяет сохранённую точку, способ оплаты и кассу.','Сначала сохраните реквизиты с выключенным статусом, затем проверьте связь.'],
@@ -134,12 +144,15 @@ class @class@ extends @base@
             $tools .= '<div class="acq-check"><span>'.$name.'</span><strong>'.($ok ? 'Задано' : 'Не задано').'</strong></div>';
         }
         $tools .= '<p>'.(getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан').'</p>';
-        if ($editable && getenv('TOCHKA_TOKEN')) {
+        if ($editable && $app->module->allows('discover') && getenv('TOCHKA_TOKEN')) {
             $tools .= '<button class="acq-btn" name="command" value="discover">Найти точки</button><span data-mark-help="discover"></span>';
         }
-        if ($editable) {
-            $tools .= '<button class="acq-btn" name="command" value="diagnose">Проверить связь</button><span data-mark-help="diagnose"></span></section>'
-                .'<section id="acq-order"><h2>Платёж</h2><label>Номер заказа<input class="form-control" type="number" min="1" name="order_id" value="'.($id ?: '').'"></label>'
+        if ($editable && $app->module->allows('diagnose')) {
+            $tools .= '<button class="acq-btn" name="command" value="diagnose">Проверить связь</button><span data-mark-help="diagnose"></span>';
+        }
+        $panels = ['connection'=>$tools.'</section></aside>'];
+        if ($editable && $app->module->allows('sync')) {
+            $tools = '<aside class="acq-tools"><section id="acq-order"><h2>Платёж</h2><label>Номер заказа<input class="form-control" type="number" min="1" name="order_id" value="'.($id ?: '').'"></label>'
                 .'<button class="acq-btn" name="command" value="sync">Обновить статус</button><span data-mark-help="sync"></span>';
             if ($id && ($row = $journal->get($id)) && $row['owner']===$app->identity()) {
                 if ($row['route']!=='bank' && (!$app->provider->services()->supports('fiscalSubmit') || $row['group']!==getenv('DK_GROUP'))) {
@@ -149,7 +162,7 @@ class @class@ extends @base@
                 $tools .= PaymentCard::overview($row).PaymentCard::controls($row,Fulfilment::actions($app->provider,$row,$grants))
                     .PaymentCard::history($journal->timeline($id));
             }
-            $tools .= '</section><section><h2>Реестр Точки</h2><label>Дата<input class="form-control" type="date" name="day" value="'.date('Y-m-d',strtotime('-1 day')).'"></label>'
+            if ($app->module->allows('registry')) $tools .= '</section><section><h2>Реестр Точки</h2><label>Дата<input class="form-control" type="date" name="day" value="'.date('Y-m-d',strtotime('-1 day')).'"></label>'
                 .'<button class="acq-btn" name="command" value="registry">Сверить суммы</button><span data-mark-help="registry"></span>'.$output;
             $recent = $journal->recent();
             if ($recent) {
@@ -161,9 +174,11 @@ class @class@ extends @base@
                     $tools .= '<p><a href="'.Controls::escape($url.'&order_id='.$record['order'].'#acq-order').'">№ '.(int)$record['order'].' · '.PaymentCard::money($record['amount']).$label.'</a></p>';
                 }
             }
+            $panels['transactions'] = $tools.'</section></aside>';
         }
-        $tools .= '</section></aside>';
-        $html = Panel::render(@library@,$profile,$app->module,$app->prefix,$app->values,$url,$message,'',$editable,$tools);
+        $profile['active'] = $id || in_array($command,['sync','capture','close','refund','registry'],true)
+            ? 'transactions' : ($this->request->post['active_section'] ?? 'connection');
+        $html = Panel::render(@library@,$profile,$app->module,$app->prefix,$app->values,$url,$message,'',$editable,$panels);
         $this->response->setOutput($this->load->controller('common/header').$this->load->controller('common/column_left')
             .$html.$this->load->controller('common/footer'));
     }

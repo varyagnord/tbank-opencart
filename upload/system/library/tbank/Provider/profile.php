@@ -3,6 +3,8 @@
 return [
     'code'=>'tbank',
     'name'=>'Т-Банк (Карта, СБП, T-Pay)',
+    'sections'=>['connection'=>[],'payment'=>['create'],'statuses'=>['read'],'fiscal'=>['create'],
+        'transactions'=>['read'],'logs'=>[],'guide'=>[]],
     'fields'=>[
         'pay_type'=>['label'=>'Схема оплаты','type'=>'select','default'=>'O','id'=>'input-tbank-pay-type','choice_requires'=>['T'=>['capture','release']],'choices'=>[
             'O'=>'Одностадийная (O) — мгновенное списание',

@@ -489,15 +489,7 @@
         <form action="{{ action }}" method="post" enctype="multipart/form-data" id="form-payment-tbank" class="form-horizontal" novalidate="novalidate">
           <input type="hidden" name="apply" id="input-tbank-apply" value="0" />
           <input type="hidden" name="store_id" value="{{ store_id|default(0) }}" />
-          <ul class="nav nav-tabs tbank-admin-nav" role="tablist">
-            <li class="active"><a href="#tab-connection" data-toggle="tab"><i class="fa fa-plug"></i> {{ tab_connection|default('Подключение') }}</a></li>
-            <li><a href="#tab-payment" data-toggle="tab"><i class="fa fa-sliders"></i> {{ tab_payment|default('Детали и способы оплаты') }}</a></li>
-            <li><a href="#tab-statuses" data-toggle="tab"><i class="fa fa-exchange"></i> {{ tab_statuses|default('Статусы заказов') }}</a></li>
-            <li><a href="#tab-fiscal" data-toggle="tab"><i class="fa fa-file-text-o"></i> {{ tab_fiscal|default('54-ФЗ и Чеки') }}</a></li>
-            <li><a href="#tab-transactions" data-toggle="tab"><i class="fa fa-list-alt"></i> {{ tab_transactions|default('Транзакции') }} <span class="tbank-tab-count" id="tbank-tx-tab-count">{{ tx_total|default(transactions|length) }}</span></a></li>
-            <li><a href="#tab-logs" data-toggle="tab"><i class="fa fa-bug"></i> {{ tab_logs|default('Журнал отладки') }}</a></li>
-            <li><a href="#tab-guide" data-toggle="tab"><i class="fa fa-book"></i> {{ tab_guide|default('Инструкция и подключение Т-Банк') }}</a></li>
-          </ul>
+          {{ acquiring_navigation|raw }}
 
           <div class="tab-content" style="padding-top: 22px;">
             <!-- TAB 1: CONNECTION -->

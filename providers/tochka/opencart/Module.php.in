@@ -67,7 +67,7 @@ final class Module
             $this->values[$this->prefix.'sort_order'], version_compare(VERSION,'4.0.2.0','>='));
     }
 
-    public function value($key) { return $this->values[$this->prefix.$key]; }
+    public function value($key) { return $this->values[$this->prefix.$key] ?? null; }
     public function productRule($taxClass)
     {
         $base = ['vat'=>$this->value('vat'),'object'=>$this->value('object')];
@@ -94,8 +94,9 @@ final class Module
                 $spec['help'] = 'Правило налогового класса сохраняется в составе платежа.';
                 $spec['example'] = 'Выберите «Не принимать оплату» для класса маркированной продукции.';
                 $this->profile['fields'][$name] = $spec;
+                $this->profile['field_sections'][$name] = 'fiscal';
                 $saved = $this->config->get($this->prefix.$name);
-                $this->values[$this->prefix.$name] = $saved ?? 'inherit';
+                $this->values[$this->prefix.$name] = ($saved===null || $saved==='') ? 'inherit' : $saved;
             }
         }
     }
