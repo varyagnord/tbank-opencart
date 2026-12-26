@@ -22,10 +22,10 @@ final class Controls
             'connection'=>['plug','Подключение'], 'payment'=>['sliders','Детали и способы оплаты'],
             'statuses'=>['exchange','Статусы заказов'], 'fiscal'=>['file-text-o','54-ФЗ и Чеки'],
             'transactions'=>['list-alt','Транзакции'], 'logs'=>['bug','Журнал отладки'],
-            'guide'=>['book','Инструкция']
+            'guide'=>['book','Документация']
         ];
         $short = ['connection'=>'Связь','payment'=>'Оплата','statuses'=>'Статусы','fiscal'=>'Чеки',
-            'transactions'=>'Платежи','logs'=>'Журнал','guide'=>'Инструкция'];
+            'transactions'=>'Платежи','logs'=>'Журнал','guide'=>'Справка'];
         $tabs = array_intersect_key($catalog,$module->sections(),$visible);
         if (!isset($tabs[$active])) throw new \LogicException('Unavailable section');
         $code = self::escape($code);
@@ -39,6 +39,39 @@ final class Controls
                 .$label.$badge.'</a></li>';
         }
         return $html.'</ul>';
+    }
+
+    /** Links are built from package metadata only. Never pass the admin URL or session token. */
+    public static function documentation(PaymentModule $module)
+    {
+        $docs=$module->documentation();
+        if (!$docs) return '';
+        $url='https://docs.miropencart.ru/';
+        if (!preg_match('/^[a-z0-9-]+$/D',$docs['slug'])) throw new \LogicException('Documentation path');
+        $url.=$docs['slug'].'/';
+        $external=' target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
+        $arrow='<span aria-hidden="true" class="acq-doc-arrow">↗</span>';
+        $html='<div class="acq-docs"><div class="acq-doc-head"><div>'
+            .'<span class="acq-doc-brand">Мир OpenCart · Документация</span>'
+            .'<h2>'.self::escape($docs['bank']).' для OpenCart</h2>'
+            .'<p>Выберите тему или откройте всё руководство в новой вкладке.</p></div>'
+            .'<a class="acq-doc-start" href="'.$url.'start"'.$external.'>Открыть руководство '.$arrow.'</a></div>'
+            .'<div class="acq-doc-topics">';
+        $icons=[
+            'setup'=>'M3 7h3m4 0h11M3 17h11m4 0h3 M6 4h4v6H6z M14 14h4v6h-4z',
+            'card'=>'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M2 10h20 M6 15h4',
+            'receipt'=>'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21z M9 8h6 M9 12h4',
+            'scan'=>'M3 9V4h5 M16 4h5v5 M3 15v5h5 M16 20h5v-5 M7 9v6 M11 9v6 M15 9v6 M18 9v6',
+            'refund'=>'M9 5l-6 6 6 6 M3 11h12a6 6 0 0 1 6 6v2',
+        ];
+        foreach ($docs['topics'] as $path=>$topic) {
+            list($icon,$title,$text)=$topic;
+            if (!isset($icons[$icon]) || !preg_match('/^[a-z0-9-]+$/D',$path)) throw new \LogicException('Documentation topic');
+            $html.='<a href="'.$url.$path.'"'.$external.'><span class="acq-doc-icon acq-doc-'.self::escape($icon).'">'
+                .'<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'.$icons[$icon].'"/></svg></span>'
+                .'<span><strong>'.self::escape($title).'</strong><small>'.self::escape($text).'</small></span>'.$arrow.'</a>';
+        }
+        return $html.'</div></div>';
     }
 
     public static function statusChoices(array $rows,$placeholder=null)

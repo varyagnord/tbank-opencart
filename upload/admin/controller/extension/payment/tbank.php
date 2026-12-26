@@ -492,7 +492,7 @@ class ControllerExtensionPaymentTbank extends Controller
         $data['tab_fiscal']       = $this->lang('tab_fiscal', '54-ФЗ и Чеки');
         $data['tab_transactions'] = $this->lang('tab_transactions', 'Транзакции');
         $data['tab_logs']         = $this->lang('tab_logs', 'Журнал отладки');
-        $data['tab_guide']        = $this->lang('tab_guide', 'Инструкция и подключение Т-Банк');
+        $data['tab_guide']        = $this->lang('tab_guide', 'Документация');
 
         $data['error_warning']        = $this->error['warning'] ?? $this->error['auto_status'] ?? '';
         $data['error_terminal_key']   = $this->error['terminal_key'] ?? '';

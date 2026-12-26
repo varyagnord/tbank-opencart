@@ -6,6 +6,12 @@ return [
     'code'=>'tochka','name'=>'Точка Банк',
     'notice'=>'Для подключения задайте TOCHKA_TOKEN на сервере. Сохраните реквизиты и проверьте связь перед включением.',
     'channels'=>['checkout'=>['minimum'=>1,'label'=>'Показывать на витрине','title'=>'Оплатить']],
+    'documentation'=>['bank'=>'Точка Банк','slug'=>'tochka-acquiring','topics'=>[
+        'bank'=>['setup','Подключение банка','Ключ API и реквизиты торговой точки'],
+        'transactions'=>['card','Платежи и сверка','Поиск заказа и сверка с реестром'],
+        'fiscal'=>['receipt','Касса и чеки','Выбор кассы и зачёт предоплаты'],
+        'marking'=>['scan','Маркировка','Сканирование Data Matrix при выдаче'],
+    ]],
     'sections'=>['connection'=>[],'payment'=>['create'],'statuses'=>['read'],'fiscal'=>['create'],'transactions'=>['read'],'logs'=>['read'],'guide'=>[]],
     'tab_logs'=>'Журнал операций',
     'guide'=>['Задайте TOCHKA_TOKEN и ключ планировщика на сервере.','Укажите код клиента, найдите точку и сохраните настройки с выключенным статусом.',

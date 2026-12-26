@@ -42,6 +42,11 @@ final class PaymentModule
         return true;
     }
 
+    public function documentation()
+    {
+        return isset($this->sections()['guide']) ? ($this->profile['documentation'] ?? []) : [];
+    }
+
     public function sections()
     {
         $sections = [];

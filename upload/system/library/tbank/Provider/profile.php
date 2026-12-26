@@ -3,6 +3,12 @@
 return [
     'code'=>'tbank',
     'name'=>'Т-Банк (Карта, СБП, T-Pay)',
+    'documentation'=>['bank'=>'Т-Банк','slug'=>'tbank-acquiring','topics'=>[
+        'terminal'=>['setup','Подключение терминала','Ключи, витрины и активация'],
+        'payments'=>['card','Способы оплаты','Карты, СБП и T-Pay'],
+        'receipts'=>['receipt','Чеки и маркировка','Касса, предоплата и коды товаров'],
+        'refunds'=>['refund','Возврат оплаты','Полностью или по позициям заказа'],
+    ]],
     'sections'=>['connection'=>[],'payment'=>['create'],'statuses'=>['read'],'fiscal'=>['create'],
         'transactions'=>['read'],'logs'=>[],'guide'=>[]],
     'status_fields'=>[

@@ -1,6 +1,9 @@
             <!-- TAB 7: SETUP GUIDE & T-BANK ONBOARDING -->
             {% set tbank_partner_href = 'https://www.tbank-online.com/kassa/?utm_source=partners_sme&utm_medium=prt.utl&utm_campaign=business.int_acquiring.7-3KQ6ZJ4IA&partnerId=7-3KQ6ZJ4IA&agentId=5-8WRE96RR&agentSsoId=8ad9bff6-4286-4809-bd9e-529eb1c48401' %}
             <div class="tab-pane" id="tab-guide">
+              {{ acquiring_documentation|raw }}
+              <details class="acq-doc-local">
+                <summary>Заявка на эквайринг и шаги подключения</summary>
               <div class="tbank-guide-hero">
                 <div>
                   <h3>Подключение интернет-эквайринга Т-Банк (Т-Касса)</h3>
@@ -72,4 +75,5 @@
                   </div>
                 </div>
               </div>
+              </details>
             </div>

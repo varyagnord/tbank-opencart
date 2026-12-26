@@ -43,9 +43,9 @@ final class Workspace
         if (!empty($view['register'])) $tools .= '<p>'.Controls::escape($view['register']).'</p>';
         $panels = ['connection'=>$tools.'</section></aside>'];
         if (!empty($view['guide'])) {
-            $html = '<section><h2>Как подключить оплату</h2><ol>';
+            $html = Controls::documentation($module).'<details class="acq-doc-local"><summary>Краткая инструкция по подключению</summary><ol>';
             foreach ($view['guide'] as $step) $html .= '<li>'.Controls::escape($step).'</li>';
-            $panels['guide'] = $html.'</ol></section>';
+            $panels['guide'] = $html.'</ol></details>';
         }
         if (!$view['orders']) return $panels;
         $row = $view['row'];
