@@ -16,9 +16,17 @@ require_once __DIR__.'/Provider/Payments.php';
 
 require_once __DIR__.'/Application/FiscalSettings.php';
 
+require_once __DIR__.'/Application/DomainActivation.php';
+final class ProductActivation extends DomainActivation
+{
+    const MODULE = '@activation@';
+}
+
 final class Module
 {
     use FiscalSettings;
+    use ShopActivation;
+    const VERSION = '@version@';
     const CODE = '@code@';
     const ROUTE = '@route@';
     private $config;
@@ -58,6 +66,7 @@ final class Module
 
     public function available($amount,$verifyLive=false,$hasCandidate=false)
     {
+        if (!$verifyLive && !$this->activationAllowsCheckout()) return false;
         if (!$this->receiptsReady($verifyLive) || !$this->value('status') || !$this->value('paid') || (!($verifyLive && $hasCandidate) && !BankAccess::read($this->config))
             || ($this->value('flow')==='hold' && $this->value('channel')!=='card')) return false;
         // An obsolete scenario or malformed option must never surface as a checkout exception.

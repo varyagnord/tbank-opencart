@@ -147,3 +147,10 @@
 .acq-page .acq-vault .acq-field{border-top:0}
 @media(max-width:767px){.acq-page .acq-vault{padding:0 10px}.acq-page .acq-checkline{align-items:flex-start}.acq-page .acq-checkline .checkbox label{align-items:flex-start}.acq-page .acq-checkline .checkbox input{margin-top:2px}}
 @media(min-width:768px){.acq-page .acq-field>.control-label{align-self:start;min-height:36px}}
+.acq-page .acq-discovery{margin:10px 0 0;padding:10px 14px;border-radius:8px;color:#234d78;background:#eff6ff;overflow-wrap:anywhere;font-weight:400}
+.acq-page .acq-discovery:empty{display:none}
+.acq-page .acq-discovery[data-state=ok]{background:#e8f7f1;color:#166244}
+.acq-page .acq-discovery[data-state=error]{background:#fff3ec;color:#893c11}
+.acq-page .acq-discovery[data-state=busy]::before{content:"";display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:100%;margin-right:8px;animation:acq-search 1s linear infinite}
+@keyframes acq-search{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.acq-page .acq-discovery[data-state=busy]::before{animation:none}}

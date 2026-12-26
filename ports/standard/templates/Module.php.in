@@ -10,9 +10,17 @@ require_once __DIR__.'/Presentation/Panel.php';
 
 require_once __DIR__.'/Application/FiscalSettings.php';
 
+require_once __DIR__.'/Application/DomainActivation.php';
+final class ProductActivation extends DomainActivation
+{
+    const MODULE = '@activation@';
+}
+
 final class Module
 {
     use FiscalSettings;
+    use ShopActivation;
+    const VERSION = '@version@';
     private $config;
     const CODE = '@code@';
     const ROUTE = '@route@';
@@ -44,6 +52,7 @@ final class Module
 
     public function available($amount,$verifyLive=false)
     {
+        if (!$verifyLive && !$this->activationAllowsCheckout()) return false;
         if (!$this->receiptsReady($verifyLive) || empty($this->values[$this->prefix.'status'])) return false;
         // An obsolete scenario or malformed option must never surface as a checkout exception.
         try {

@@ -37,3 +37,16 @@ checkActivation(!TbankActivation::validReceipt($old, $domain, true, $public), 'e
 checkActivation(TbankActivation::validReceipt($old, $domain, false, $public), 'already activated shop stays online');
 checkActivation(!TbankActivation::validReceipt('', $domain, false, $public), 'no grant');
 echo "Domain normalization, test terminals, signature and offline activation passed.\n";
+
+final class FixtureActivation extends \OpenCarter\Acquiring\Core\DomainActivation
+{
+    const MODULE = 'tochka_acquiring';
+}
+checkActivation(!FixtureActivation::validReceipt($receipt,$domain,true,$public),'different product');
+$claims['module']=FixtureActivation::MODULE;
+$claims['license_id']=substr(hash('sha256',$domain.'|'.$claims['module']),0,32);
+$claims['exp']=time()+100;
+$claims['iat']=time()-1;
+$second=$sign($claims);
+checkActivation(FixtureActivation::validReceipt($second,$domain,true,$public),'independent activation');
+checkActivation(!TbankActivation::validReceipt($second,$domain,true,$public),'reverse isolation');

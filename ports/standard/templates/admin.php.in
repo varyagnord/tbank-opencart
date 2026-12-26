@@ -42,6 +42,7 @@ class @class@ extends @base@
                 $app->values = $app->module->normalize($post, $app->prefix);
                 if ($command==='save') {
                     if ($app->values[$app->prefix.'status'] && !$app->available(null,true)) throw new \InvalidArgumentException('Способы оплаты');
+                    $app->prepareActivation();
                     $this->load->model('setting/setting');
                     if ($app->cashboxes) $app->values[$app->prefix.'register_binding']=$app->registerBinding();
                     $this->model_setting_setting->editSetting(rtrim($app->prefix, '_'), $app->values);

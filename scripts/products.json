@@ -1,6 +1,7 @@
 {
   "tbank": {
     "source": "upload",
+    "listings": {"liveopencart": 3815, "prodelo": 3023},
     "services": ["registers"],
     "namespace": "Tbank",
     "library": "system/library/tbank",
@@ -14,6 +15,7 @@
   },
   "acqdemo": {
     "namespace": "Acqdemo",
+    "activation": false,
     "library": "system/library/acqdemo",
     "bootstrap": "Provider/Bank.php",
     "ports": "ports/standard",
@@ -27,10 +29,11 @@
   },
   "tochka": {
     "namespace": "Tochka",
+    "listings": {"liveopencart": 3859, "prodelo": 3036},
     "library": "system/library/tochka",
     "bootstrap": "Provider/Bank.php",
     "ports": "ports/standard",
-    "version": "2.3.5",
+    "version": "2.4.0",
     "name": "Точка Банк",
     "archives": {
       "oc21": "tochka_opencart21_v{version}.ocmod.zip",

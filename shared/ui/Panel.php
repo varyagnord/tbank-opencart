@@ -36,7 +36,7 @@ final class Panel
             if (isset($profile['credential']) && $key===$profile['credential']['before']) {
                 $c=$profile['credential'];
                 $placeholder=!empty($c['managed']) ? 'Ключ подключён' : (!empty($c['saved']) ? 'Ключ сохранён · вставьте новый для замены' : 'Вставьте ключ из интернет-банка');
-                $input='<input type="password" class="form-control" name="api_key" data-saved="'.(!empty($c['saved']) ? 1 : 0).'" autocomplete="new-password" spellcheck="false" maxlength="8192" placeholder="'.$placeholder.'"'.(!empty($c['managed']) ? ' disabled' : '').'>'
+                $input='<input type="password" class="form-control" name="api_key" data-discovery="'.Controls::escape(json_encode(isset($c['discovery']) ? ['company'=>$prefix.$c['discovery'][0],'outlet'=>$prefix.$c['discovery'][1]] : null)).'" data-saved="'.(!empty($c['saved']) ? 1 : 0).'" autocomplete="new-password" spellcheck="false" maxlength="8192" placeholder="'.$placeholder.'"'.(!empty($c['managed']) ? ' disabled' : '').'>'
                     .'<a class="acq-key-guide" href="'.Controls::escape($c['link']).'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Где взять ключ? ↗</a>';
                 $controls.=Controls::settingsRow('acq-api-key',$c['label'],$input,'api_key','api_key');
             }

@@ -17,11 +17,15 @@ def prepare(port, stage, upload, code, product):
     if product['library'] != 'system/library/' + code or ns != code.capitalize():
         raise ValueError('Standard products use their OpenCart code for PHP and library identity')
 
+    sku = product['activation_sku']
+    if not re.fullmatch(r'[0-9]+(?:[.][0-9]+)+',product['version']):
+        raise ValueError('Invalid product version')
+
     def emit(target, template, **params):
         custom = HERE.parents[1] / 'providers' / code / 'opencart' / (template + '.php.in')
         source = custom if custom.is_file() else HERE / 'templates' / (template + '.php.in')
         text = source.read_text()
-        for key, value in dict(code=code, route=route, library=library, **params).items():
+        for key, value in dict(code=code, activation=sku or "", version=product["version"], route=route, library=library, **params).items():
             text = text.replace('@' + key + '@', value)
         if re.search(r'@[a-z]+@', text):
             raise ValueError('Unknown platform binding')

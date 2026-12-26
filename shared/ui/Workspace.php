@@ -37,9 +37,10 @@ final class Workspace
             $tools .= '<div class="acq-check"><span>'.Controls::escape($label).'</span><strong>'
                 .($ready ? 'Задано' : 'Не задано').'</strong></div>';
         }
-        $tools .= '<p>'.Controls::escape($view['connection']).'</p>';
+        $tools .= '<p data-connection-hint>'.Controls::escape($view['connection']).'</p>';
         if ($allowed('discover')) $tools .= self::button('discover','Найти точки');
         if ($allowed('diagnose')) $tools .= self::button('diagnose','Проверить связь');
+        if (!empty($view['activation'])) $tools .= '<p>'.Controls::escape($view['activation']).'</p>';
         if (!empty($view['register'])) $tools .= '<p>'.Controls::escape($view['register']).'</p>';
         $panels = ['connection'=>$tools.'</section></aside>'];
         if (!empty($view['guide'])) {

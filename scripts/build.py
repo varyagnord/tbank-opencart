@@ -18,6 +18,15 @@ PORTS = ('oc21', 'oc23', 'oc4')
 PRODUCTS = json.loads((TOOLS / 'products.json').read_text())
 
 
+def sku_for(code, product):
+    sku = product.get('activation', code + '_acquiring')
+    if sku is False:
+        return ''
+    if not isinstance(sku, str) or not re.fullmatch('[a-z][a-z0-9_]{1,63}', sku):
+        raise ValueError('Invalid activation SKU')
+    return sku
+
+
 def load_driver(product):
     file = ROOT / product['ports'] / 'build.py'
     spec = importlib.util.spec_from_file_location(product['namespace'] + '_installer', file)
@@ -88,7 +97,7 @@ def build(port, output, twig, provider='tbank'):
             content = asset.read_text().replace('Tbank', product['namespace']).replace('TBANK', provider.upper()).replace('tbank', provider)
             (library/asset.name).write_text(content)
         if hasattr(driver, 'prepare'):
-            driver.prepare(port, stage, upload, provider, product)
+            driver.prepare(port, stage, upload, provider, dict(product, activation_sku=sku_for(provider,product)))
         if not (library / product['bootstrap']).is_file():
             raise ValueError(f'Missing provider bootstrap for {provider}')
         subprocess.run(['php', str(TOOLS / 'assemble.php'), str(upload), product['namespace']], check=True)

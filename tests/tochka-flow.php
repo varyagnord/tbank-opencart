@@ -96,6 +96,15 @@ try {
 putenv('DK_LOGIN=fixture');
 putenv('DK_PASSWORD=fixture');
 $app = new C\Module($db);
+check410(C\ProductActivation::MODULE==='tochka_acquiring' && $app->available(122000),'existing payment before first save');
+$db->rules['activation_receipt']='not-a-proof';
+check410(!(new C\Module($db))->available(122000),'invalid activation blocks new payments');
+$db->rules['activation_receipt']='';
+$disabled=new C\Module($db);
+$disabled->values[$disabled->prefix.'status']=0;
+$disabled->prepareActivation();
+check410($disabled->values[$disabled->prefix.'activation_receipt']==='' && !$disabled->activated(),'disabled without grant');
+unset($db->rules['activation_receipt']);
 check410($app->module->allows('close') && isset($app->module->fields()['timezone']), 'connected register');
 check410(!$app->module->allows('unknown') && $app->module->allows('registry'), 'admin commands');
 $invalid = $app->values;

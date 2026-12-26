@@ -106,6 +106,7 @@ class @class@ extends @base@
                     }
                     $app->values[$app->prefix.'register_binding']=$app->registerBinding();
                     $app->values[$scopeKey] = json_encode($scope);
+                    $app->prepareActivation();
                     $this->load->model('setting/setting');
                     $code = rtrim($app->prefix,'_');
                     $old = $this->model_setting_setting->getSetting($code);
@@ -223,7 +224,7 @@ class @class@ extends @base@
         $profile['credential']['saved']=(bool)BankAccess::read($this->config);
         if ($command==='discover' && ($post['lookup'] ?? '')==='inline') {
             $this->response->addHeader('Content-Type: application/json');
-            $this->response->setOutput(json_encode(['error'=>$message]));
+            $this->response->setOutput(json_encode(['error'=>$message,'client'=>isset($companies) && count($companies)===1 ? (string)key($companies) : '']));
             return;
         }
         $record = $orders && $id ? $journal->get($id) : null;
@@ -235,7 +236,8 @@ class @class@ extends @base@
             'checks'=>['Код и точка'=>(bool)($app->value('client_code') && $app->value('retailer')),
                 'Ключ планировщика'=>strlen((string)getenv('TOCHKA_SYNC_KEY'))>=32,
                 'Статус заказа'=>(int)$app->value('paid')>0],
-            'register'=>$app->registerDiagnostic(),'connection'=>BankAccess::read($this->config) ? 'Ключ API задан' : 'Вставьте ключ API и нажмите «Найти точки».',
+            'activation'=>$app->activated() ? 'Активировано для '.$app->activationDomain() : 'При включении проверим покупку для '.$app->activationDomain(),
+            'register'=>$app->registerDiagnostic(),'connection'=>BankAccess::read($this->config) ? 'Ключ API задан' : 'Вставьте ключ API. Поиск начнётся автоматически.',
             'commands'=>$grants,
             'guide'=>$profile['guide'],'orders'=>$orders,'id'=>$id,'row'=>$record,'recent'=>$recent,'reason'=>$reason,
             'day'=>$day,'report'=>$output,'events'=>$record ? $journal->timeline($id) : [],

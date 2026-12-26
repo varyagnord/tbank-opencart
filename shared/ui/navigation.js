@@ -75,6 +75,8 @@
             event.preventDefault();
             open(tab);
             var field=form.elements.namedItem(link.getAttribute('data-focus-field'));
+            var row=field.closest('.acq-field');
+            if (row) row.hidden=false;
             var details=field.closest('details');
             if (details) details.open=true;
             field.focus();
