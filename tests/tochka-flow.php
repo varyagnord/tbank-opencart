@@ -22,6 +22,7 @@ class Fixture410
 {
     public $sql;
     public $rules = [];
+    public function set($key,$value) { $this->rules[$key]=$value; }
     public $failAudit = false;
     public function __construct($database) { $this->sql = new mysqli('qadb','root','',$database); }
     public function countAffected() { return $this->sql->affected_rows; }

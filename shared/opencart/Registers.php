@@ -39,13 +39,7 @@ final class ScanStation implements IndustryProof
         } catch (\RuntimeException $error) {
             throw new \DomainException('Касса не подтвердила код. Проверьте упаковку и подключение.');
         }
-        if (empty($result['sector']) || ($result['valid_until'] ?? PHP_INT_MAX)<=time()
-            || ($result['minimum_price'] ?? 0)>$item['price'] || ($result['exact_price'] ?? $item['price'])!==$item['price']
-            || ($result['checked_price'] ?? $item['price'])!==$item['price']) return false;
-        if (preg_match('/(?:^|&)Time=(\d{13})(?:&|$)/',$result['sector']['Value'],$match)) {
-            $issued=(int)substr($match[1],0,10);
-            if ($issued>time()+60 || $issued+MarkingProviders::TTL<=time()) return false;
-        }
+        if (!MarkingProviders::accepts($result,$item['price'])) return false;
         $this->proof=[$code,$item['price'],$result['sector']];
         return true;
     }
@@ -248,6 +242,9 @@ final class CloudRegister extends RegisterClient
     }
 }
 
+require_once __DIR__.'/AdditionalRegisters.php';
+require_once __DIR__.'/CashboxProfiles.php';
+
 /** One active direct account per store. Provider IDs never resolve to merchant-supplied classes. */
 final class FiscalRegistry
 {
@@ -257,6 +254,8 @@ final class FiscalRegistry
         foreach (['atol','evotor'] as $name) {
             $this->add($name,function ($config,$http) use ($name) { return new PosV5($name,$config,$http); });
         }
+        $this->add('ferma',function ($config,$http) { return new FermaRegister('ferma',$config,$http); });
+        $this->add('komtet',function ($config,$http) { return new KomtetRegister('komtet',$config,$http); });
         $this->add('cloud',function ($config,$http) { return new CloudRegister('cloud',$config,$http); });
         $this->add('digital',function ($config,$http) {
             return new DigitalKassa($http,$config['group'],$config['login'],$config['password']);
@@ -276,6 +275,31 @@ final class FiscalRegistry
         }
         return $register;
     }
+    public static function accounts()
+    {
+        $map=[];
+        foreach (['atol','evotor','cloud','ferma','komtet','digital'] as $name) {
+            $fields=['login','password'];
+            if ($name!=='digital') $fields[]='inn';
+            if (!in_array($name,['cloud','ferma'],true)) $fields[]='group';
+            if (in_array($name,['atol','evotor'],true)) $fields[]='email';
+            $map[$name]=['label'=>$name==='digital' ? 'DigitalKassa' : MarkingProviders::NAMES[$name],
+                'fields'=>$fields,'marking'=>array_key_exists($name,MarkingProviders::ADAPTERS),
+                'probe'=>in_array($name,['atol','evotor','komtet','ferma'],true)];
+        }
+        return $map;
+    }
+    public function account(array $profile,$station=null)
+    {
+        $name=$profile['provider'];
+        $register=$this->create($name,$profile,$name==='digital' ? new SecureJson() : new RegisterHttp());
+        if ($station instanceof PrecheckedRegister && $station->handlesIndustryDetails($register->group())) return [$register,$station];
+        if (!empty($profile['marking']) && array_key_exists($name,MarkingProviders::ADAPTERS)) {
+            return [$register,new ScanStation($register->group(),$profile,new MarkingHttp())];
+        }
+        if ($name==='digital' && (new DigitalKassaRegistration())->handlesIndustryDetails($register->group())) return [$register,new DigitalKassaRegistration()];
+        return [$register,null];
+    }
     public function installed($scope,$store,$station=null)
     {
         if (!preg_match('/^[A-Z][A-Z0-9_]*$/D',$scope) || $store<0) throw new \LogicException('Настройки кассы');
@@ -284,13 +308,7 @@ final class FiscalRegistry
         if ($name===false || $name==='') return [null,null];
         $profile=['provider'=>$name];
         foreach (['group','login','password','inn','email'] as $k) $profile[$k]=getenv($prefix.'_'.strtoupper($k));
-        $http=$name==='digital' ? new SecureJson() : new RegisterHttp();
-        $register=$this->create($name,$profile,$http);
-        if ($station instanceof PrecheckedRegister && $station->handlesIndustryDetails($register->group())) return [$register,$station];
-        $scan=getenv($prefix.'_MARKING');
-        if ($scan!==false && $scan!=='' && $scan===$name && array_key_exists($name,MarkingProviders::ADAPTERS)) {
-            return [$register,new ScanStation($register->group(),$profile,new MarkingHttp())];
-        }
-        return [$register,null];
+        $profile['marking']=getenv($prefix.'_MARKING')===$name;
+        return $this->account($profile,$station);
     }
 }

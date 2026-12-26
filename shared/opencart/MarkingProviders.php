@@ -18,6 +18,19 @@ class MarkingProviders
         'business' => 'BusinessMarking', 'ferma' => 'FermaMarking', 'komtet' => 'KomtetMarking',
     ];
 
+    /** Apply the same deadline and final unit price rules at every receipt boundary. */
+    public static function accepts(array $result,$price)
+    {
+        if (empty($result['sector']['Value']) || !is_string($result['sector']['Value']) || ($result['valid_until'] ?? PHP_INT_MAX)<=time()
+            || ($result['minimum_price'] ?? 0)>$price || ($result['exact_price'] ?? $price)!==$price
+            || ($result['checked_price'] ?? $price)!==$price) return false;
+        if (preg_match('/(?:^|&)Time=(\d{13})(?:&|$)/',$result['sector']['Value'],$match)) {
+            $issued=(int)substr($match[1],0,10);
+            if ($issued>time()+60 || $issued+MarkingProviders::TTL<=time()) return false;
+        }
+        return true;
+    }
+
     public static function create(array $profile, $http)
     {
         $id = $profile['provider'] ?? '';

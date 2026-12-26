@@ -78,9 +78,7 @@ class TbankMarkingCheck
                     $auth = [];
                     $proof = $this->verify($code, [], $auth, $item['Price']);
                 }
-                if ((isset($proof['valid_until']) && $proof['valid_until'] <= time())
-                    || (isset($proof['exact_price']) && $item['Price'] !== $proof['exact_price'])
-                    || $item['Price'] < ($proof['minimum_price'] ?? 0)) {
+                if (!TbankMarkingProviders::accepts($proof,$item['Price'])) {
                     throw new RuntimeException('Проверьте срок годности и цену маркированной единицы с учётом скидок.');
                 }
                 $item['SectoralItemProps'] = [$proof['sector']];

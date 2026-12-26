@@ -21,6 +21,15 @@ final class Module
     private $config;
     public $profile;
     public $provider;
+    public $cashboxes;
+    private $baseProvider;
+    public function forOrder(array $row)
+    {
+        if (($row['route'] ?? 'bank')==='bank') return $this->provider;
+        $current=$this->provider->services();
+        if ($current->supports('receiptComposer') && $current->port('receiptComposer')->group()===$row['group']) return $this->provider;
+        return $this->cashboxes->resolve($this->baseProvider,$row['group']);
+    }
     public $module;
     public $values;
     public $prefix;
@@ -33,6 +42,10 @@ final class Module
         $this->profile = require __DIR__.'/Provider/profile.php';
         if ($this->profile['code'] !== self::CODE) throw new \LogicException('Product mismatch');
         $this->provider = (new Registry([self::CODE=>$factory]))->connect(self::CODE, $config);
+        require_once __DIR__.'/Application/CashboxProfiles.php';
+        $this->baseProvider=$this->provider;
+        $this->cashboxes=new CashboxProfiles(self::CODE,$config);
+        $this->provider=$this->cashboxes->resolve($this->baseProvider);
         $services=$this->provider->services();
         $fiscal=&$this->profile['fields']['fiscal'];
         if ($services->supports('receiptComposer')) {

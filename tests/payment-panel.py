@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
     with zipfile.ZipFile(archive) as source:
         source.extractall(work)
     browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
-    for stem in ('payment','scan','recover'):
+    for stem in ('payment','scan','recover','vault'):
         args = ['php','tests/payment-panel.php',work+'/upload/system/library/tochka']
         if stem!='payment':
             args.append(stem)
@@ -28,6 +28,23 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
             page.set_default_timeout(3000)
             page.goto(html.as_uri())
             page.evaluate('document.fonts.ready')
+            if stem=='vault':
+                page.locator('.acq-vault summary').focus()
+                page.keyboard.press('Enter')
+                for code in ('atol','digital','evotor','cloud','komtet','ferma'):
+                    page.locator('#box_provider').select_option(code)
+                    assert page.locator('#box_group').is_visible()==(code not in ('cloud','ferma'))
+                    assert page.locator('#box_marking').is_visible()==(code!='digital')
+                    page.locator('#box_password').fill('secret-test')
+                    assert page.evaluate('new FormData(document.getElementById("acq-box")).get("box[password]")')=='secret-test'
+                    assert not page.evaluate('new FormData(document.getElementById("form-payment-tochka")).has("box[password]")')
+                    assert page.evaluate('document.documentElement.scrollWidth')<=width
+                page.locator('#box_password').fill('')
+                page.locator('#box_password').blur()
+                if screens:
+                    page.locator('.acq-vault').screenshot(path=screens/f'vault-{width}.png')
+                page.close()
+                continue
             assert page.evaluate('document.documentElement.scrollWidth')<=width
             assert page.locator('.acq-day span').inner_text()=='24.12.2026'
             assert page.locator('.acq-phase').inner_text()=='Оплачен'

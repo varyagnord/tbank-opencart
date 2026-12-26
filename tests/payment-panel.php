@@ -17,6 +17,11 @@ if ($lost) {
 $app=new C\Module(new Config());
 $profile=$app->profile;
 $profile['active']='transactions';
+if (isset($argv[2]) && $argv[2]==='vault') {
+    putenv('ACQUIRING_VAULT_KEY='.str_repeat('x',40));
+    $profile['vault']=$app->cashboxes->view();
+    $profile['active']='fiscal';
+}
 $profile['fixed']=true;
 $profile['notice']='';
 $scan=isset($argv[2]) && !$lost;

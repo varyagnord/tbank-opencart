@@ -59,6 +59,16 @@ final class Provider
         }
     }
 
+    public function withCashbox($composer,$marking)
+    {
+        $copy=clone $this;
+        $copy->services=new CommerceServices(
+            $this->services->supports('settlements') ? $this->services->port('settlements') : null,
+            $this->services->supports('subscriptions') ? $this->services->port('subscriptions') : null,
+            $composer,$composer,$marking);
+        return $copy;
+    }
+
     public function services() { return $this->services; }
 
     public function supports($key) { return isset($this->ports[$key]); }

@@ -25,7 +25,8 @@ $raw = "010462930887704421DzkcYt2\x1d8005090000\x1d93dGVz";
 $uuid = '390d820e-25fb-4b9e-9865-69136ed91fab';
 $group = 'c9819680-601c-4861-bc50-49859f6982d3';
 $cfg = ['provider'=>'evotor','group'=>$group,'login'=>'demo','password'=>'secret'];
-$allowed = ['allowed'=>true, 'code'=>0, 'reqId'=>$uuid,'reqTimestamp'=>'1796500000000','isCheckedOffline'=>false];
+$issuedMs=time().'000';
+$allowed = ['allowed'=>true, 'code'=>0, 'reqId'=>$uuid,'reqTimestamp'=>$issuedMs,'isCheckedOffline'=>false];
 $pending = ['uuid'=>$uuid,'status'=>'wait'];
 $auth = [];
 $mock = new MarkingTransportFixture([['token'=>'auth'], $pending, $pending,
@@ -45,7 +46,7 @@ foreach ([array_merge($allowed,['allowed'=>false]), array_merge($allowed,['reqId
 
 $cloud = ['provider'=>'cloud','inn'=>'7708806062'] + $cfg;
 $result = ['Success'=>true,'IsValid'=>true,'IndustryRequisite'=>['Code'=>'030','DocumentDate'=>'2023-11-21T00:00:00',
-    'DocumentNumber'=>'1944','RequisiteValue'=>'UUID='.$uuid.'&Time=1796500000000']];
+    'DocumentNumber'=>'1944','RequisiteValue'=>'UUID='.$uuid.'&Time='.$issuedMs]];
 $mock = new MarkingTransportFixture([$result, array_merge($result,['IsValid'=>false])]);
 $checker = new TbankMarkingCheck($cloud,$mock);
 $proof = $checker->verify($raw, [], $auth);
@@ -54,7 +55,7 @@ refuses(function() use ($checker,$raw,&$auth) { $checker->verify($raw, [], $auth
 
 $c = ['cis'=>$raw,'can_be_sold'=>true,'found'=>true,'verified'=>true,'valid'=>true,'utilised'=>true,
     'sold'=>false,'is_blocked'=>false,'realizable'=>true, 'mrp'=>9200,'group_ids'=>[3]];
-$g = ['code'=>0,'req_id'=>$uuid,'req_timestamp'=>'1796500000000','is_checked_offline'=>false,'codes'=>[$c]];
+$g = ['code'=>0,'req_id'=>$uuid,'req_timestamp'=>$issuedMs,'is_checked_offline'=>false,'codes'=>[$c]];
 $mock = new MarkingTransportFixture([['result'=>[$g]],['result'=>[array_merge($g,['codes'=>[array_merge($c,['sold'=>true])]])]]]);
 $atol = new TbankMarkingCheck(['provider'=>'atol'] + $cfg,$mock);
 $rp = $atol->verify($raw, [], $auth);
@@ -70,6 +71,7 @@ TbankMarkingPolicy::assertBasket($items,[],[],[87=>'required']); // A fully excl
 $rkey = $atol->key('42',87,$raw);
 $receipt = ['Items'=>[['MarkCode'=>['Value'=>$raw], 'Price'=>9200, 'PaymentObject'=>'commodity']]];
 $checks = [$rkey => $rp + ['expires'=>time()+30]];
+refuses(function() use ($atol,$receipt,$codes,$checks,$rkey) { $checks[$rkey]["sector"]["Value"]="Time=".(time()-301)."000"; $atol->attach($receipt,$codes,$checks,"42"); });
 $atol->attach($receipt,$codes,$checks,'42');
 verifyThat($receipt['Items'][0]['PaymentObject'] === 'goods_with_marking_code' && $receipt['Items'][0]['SectoralItemProps'] === [$proof['sector']], 'Verified fiscal payload');
 refuses(function() use ($atol,$receipt,$codes,$checks) { $atol->attach($receipt,$codes,$checks,'43'); });

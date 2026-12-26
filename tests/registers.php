@@ -143,4 +143,58 @@ foreach (['atol','evotor','cloud'] as $name) {
     }
     mustReject(function () use ($register,$marked) { $register->compose($marked,'close',null); });
 }
-echo "Shared six scanners, three direct registers, amounts, proofs, retries and recovery passed.\n";
+foreach (['komtet','ferma'] as $name) {
+    $http=new RegisterHttpFixture();
+    $register=$registry->create($name,['group'=>'42']+$cfg,$http);
+    $sale['group']=$register->group();
+    $sale['items']=[$unit];
+    $kom=$name==='komtet';
+    $http->answers[]=$kom ? ['id'=>42,'state'=>'active'] : ['Status'=>'Success','Data'=>['AuthToken'=>$uuid]];
+    $register->authenticate();
+    $station=new C\ScanStation($register->group(),['provider'=>$name,'group'=>'42']+$cfg,$http);
+    $marked['group']=$register->group();
+    $item=['cis'=>$mark,'found'=>true,'valid'=>true,'verified'=>true,'realizable'=>true,'utilised'=>true,
+        'sold'=>false,'isBlocked'=>false,'groupIds'=>[2],'errorCode'=>0,'isCanBeSold'=>true];
+    $report=['code'=>0,'reqId'=>$uuid,'reqTimestamp'=>time().'000','codes'=>[$item]];
+    $http->answers=$kom ? [['codesResponse'=>[['isCheckedOffline'=>false]+$report],'isCanBeSold'=>true]]
+        : [['Status'=>'Success','Data'=>['AuthToken'=>$uuid]],['Status'=>'Success','Data'=>['conclusion'=>true,'details'=>$report]]];
+    $out=$register->compose($marked,'close',$station);
+    $back=$register->compose($marked,'return',$station);
+    if ($kom) {
+        registerAssert($out['positions'][0]['mark_code']['gs1m']===base64_encode($mark) &&
+            $out['positions'][0]['sectoral_item_props'][0]['federal_id']==='030' && $back['positions'][0]['planned_status']===3,'KOMTET marked sale and return');
+    } else {
+        $line=$out['CustomerReceipt']['Items'][0];
+        registerAssert($line['MarkingCodeData']['Code']===$mark && $line['IndustryItemRequisite']['FoivId']==='030' &&
+            $back['CustomerReceipt']['Items'][0]['MarkingCodeData']['PlannedStatus']==='PIECE_PRODUCT_RETURN','Ferma marked sale and return');
+    }
+    mustReject(function () use ($register,$marked) { $register->compose($marked,'close',null); });
+    foreach (['sale','advance','close','return','returnAdvance'] as $kind) {
+        $key='order-42-'.$kind;
+        $doc=$register->compose($sale,$kind,null);
+        $refund=in_array($kind,['return','returnAdvance'],true);
+        $advance=in_array($kind,['advance','returnAdvance'],true);
+        if ($kom) {
+            registerAssert($doc['positions'][0]['vat']===($advance ? '122' : '22') &&
+                $doc['payments'][0]['type']===($kind==='close' ? 'prepayment' : 'card'),'Komtet VAT or offset');
+            $ack=['external_id'=>$key,'id'=>33,'print_queue_id'=>42];
+            $done=$ack+['state'=>'done','body'=>['external_id'=>$key]+$doc,'fiscal_data'=>['t'=>'20261226T1030','s'=>'241.98','i'=>48,'fn'=>'123456','fp'=>123,'n'=>$refund ? 2 : 1]];
+            $ref='33';
+        } else {
+            registerAssert($doc['CustomerReceipt']['Items'][0]['Vat']===($advance ? 'CalculatedVat22122' : 'Vat22') &&
+                $doc['CustomerReceipt']['PaymentItems'][0]['PaymentType']===($kind==='close' ? 2 : 1),'Ferma VAT or offset');
+            $ack=['Status'=>'Success','Data'=>['ReceiptId'=>$uuid]];
+            $done=['Status'=>'Success','Data'=>[['ReceiptId'=>$uuid,'InvoiceId'=>$key,'StatusCode'=>2,'ReceiptDateUtc'=>'2026-12-26T10:30:01Z',
+                'Receipt'=>['InvoiceId'=>$key,'cashboxInfoHolder'=>['totalSum'=>241.98,'FDN'=>48,'FN'=>'123456','FPD'=>123]]+$doc]]];
+            $ref=$uuid;
+        }
+        $http->answers=[$ack,$done,$done,$done,$done];
+        $result=$register->submit($key,$doc);
+        registerAssert($result['reference']===$ref && $result['state']==='pending','registration is asynchronous');
+        registerAssert($register->lookup($key,$ref,$kind,24198)['state']==='registered','confirmed receipt');
+        mustReject(function () use ($register,$key,$ref,$kind) { $register->lookup($key,$ref,$kind,24199); });
+        mustReject(function () use ($register,$ref,$kind) { $register->lookup('another',$ref,$kind,24198); });
+        mustReject(function () use ($register,$key,$ref,$refund) { $register->lookup($key,$ref,$refund ? 'sale' : 'return',24198); });
+    }
+}
+echo "Shared six scanners, five direct registers, amounts, proofs, retries and recovery passed.\n";

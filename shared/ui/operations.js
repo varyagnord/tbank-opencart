@@ -76,3 +76,25 @@
     box.addEventListener('input',updateScans);
     updateScans();
 })();
+
+;(function () {
+    var form = document.getElementById('acq-box');
+    if (!form) return;
+    var operation = document.getElementById('box_operation');
+    var provider = document.getElementById('box_provider');
+    function update() {
+        var mode = operation.value === 'create' ? 'create-' + provider.value : operation.value;
+        document.querySelectorAll('.acq-vault [data-box]').forEach(function (row) {
+            var modes = row.getAttribute('data-box');
+            var show = !modes || modes.split(' ').indexOf(mode) >= 0;
+            if (row.contains(operation) && operation.options.length === 1) { row.style.display = 'none'; return; }
+            row.style.display = show ? '' : 'none';
+            row.querySelector('input,select').disabled = !show;
+        });
+        document.getElementById('box_password').value = '';
+        document.querySelector('.acq-vault button[type=submit]').textContent = operation.options[operation.selectedIndex].text;
+    }
+    operation.addEventListener('change', update);
+    provider.addEventListener('change', update);
+    update();
+})();

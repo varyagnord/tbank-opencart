@@ -109,3 +109,12 @@
 .acq-page .acq-lookup.acq-recovery{flex-wrap:nowrap;margin-bottom:16px}
 .acq-page .acq-recovery label{min-width:0}
 .acq-page .acq-review{background:#fff5da;color:#673e00;border-left:4px solid #d88a00;border-radius:6px;padding:12px 16px;line-height:1.55}
+.acq-page .acq-vault{border:1px solid #d6e1ea;border-radius:12px;padding:0 16px;margin:18px 0;color:#1b3046}
+.acq-page .acq-vault summary{display:flex;align-items:center;gap:12px;min-height:54px;font-size:16px;font-weight:650;cursor:pointer;overflow-wrap:anywhere}
+.acq-page .acq-vault summary:before{content:"+";color:#08679d;font-size:22px}
+.acq-page .acq-vault[open] summary:before{content:"−"}
+.acq-page .acq-vault[open]{padding-bottom:18px}
+.acq-page .acq-vault[open] summary{border-bottom:1px solid #e3eaf1;margin-bottom:16px}
+.acq-page .acq-vault .btn{min-height:44px;border-radius:8px;padding:10px 18px;font-size:14px;background:#086ca7}
+.acq-page .acq-vault :focus-visible{outline:2px solid #1877ac;outline-offset:2px}
+.acq-page .acq-vault p{overflow-wrap:anywhere}

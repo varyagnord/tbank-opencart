@@ -100,6 +100,7 @@ final class Payments
 
     public function start(array $order,$amount,$site,$return)
     {
+        $this->bank=$this->app->provider;
         $id = (int)$order['order_id'];
         $app = $this->app;
         $old = DB_PREFIX.'tochka_transaction';
@@ -163,6 +164,7 @@ final class Payments
         if (!$row || $row['owner']!==$this->app->identity()) throw new \DomainException('Заказ не найден для этой точки');
         if (!OrderOwner::acquire($this->db,$row['store'],$row['order'],Module::CODE)) throw new \DomainException('Проверьте принадлежность заказа');
         if ($expected!==null && $expected!==$row['rev']) throw new \DomainException('Обновите данные платежа');
+        $this->bank=$this->app->forOrder($row);
         $this->unchanged($row);
         $id = $row['id'] ?? $this->bank->port('lookup')->lookup($row['ref']);
         $obs = $this->bank->read($id);

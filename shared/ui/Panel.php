@@ -48,6 +48,10 @@ final class Panel
         }
         unset($controls);
         if ($rules) $blocks['fiscal'] .= '</details>';
+        $vault='';
+        if ($editable && !empty($profile['vault'])) {
+            $blocks['fiscal'] .= CashboxPanel::render($profile['vault'],$help,$url,$vault);
+        }
         $saveHelp = isset($help['save']) ? '<span data-mark-help="save"></span>' : '';
         $json = json_encode($help, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
         $assets = file_get_contents($library.'/Presentation/navigation.css').file_get_contents($library.'/Presentation/panel.css').file_get_contents($library.'/admin-help.css');
@@ -78,8 +82,56 @@ final class Panel
             .Controls::panelStart('Настройки платёжного модуля '.$profile['name'])
             .(!empty($profile['notice']) ? '<p>'.Controls::escape($profile['notice']).'</p>' : '')
             .($message!=='' ? '<div class="acq-result" role="status">'.Controls::escape($message).'</div>' : '')
-            .$warning.(isset($tools['transactions']) ? Workspace::searchForm($url) : '').'<form id="form-payment-'.$profile['code'].'"'.(!empty($profile['fixed']) ? ' data-section-fixed="1"' : '').' method="post" action="'.Controls::escape($url).'">'
+            .$warning.$vault.(isset($tools['transactions']) ? Workspace::searchForm($url) : '').'<form id="form-payment-'.$profile['code'].'"'.(!empty($profile['fixed']) ? ' data-section-fixed="1"' : '').' method="post" action="'.Controls::escape($url).'">'
             .'<input type="hidden" name="active_section" value="'.Controls::escape($active).'">'
             .$nav.$body.$save.'</form></div></div></main><script>'.$script.'</script></div>';
+    }
+}
+
+final class CashboxPanel
+{
+    public static function render(array $v,array &$help,$url,&$form)
+    {
+        $names=[''=>'Настройки сервера']+$v['items'];
+        $html='<details class="acq-vault"><summary>Профили касс · '.Controls::escape($names[$v['active']]).'</summary>';
+        if (!$v['enabled']) return $html.'<p>'.($v['valid']
+            ? 'Для управления кассами здесь задайте на сервере ACQUIRING_VAULT_KEY от 32 символов и подключите OpenSSL.'
+            : 'Не удалось прочитать профили. Восстановите исходный ключ хранилища.').'</p></details>';
+        $form='<form id="acq-box" method="post" action="'.Controls::escape($url).'"><input type="hidden" name="command" value="cashbox">'
+            .'<input type="hidden" name="active_section" value="fiscal"><input type="hidden" name="box[revision]" value="'.$v['revision'].'"></form>';
+        $ops=['create'=>'Добавить кассу'];
+        if ($v['items']) $ops=['activate'=>'Выбрать кассу','test'=>'Проверить доступ','rotate'=>'Сменить пароль']+$ops;
+        $fields=[
+            'operation'=>['Действие','Профили сохраняются отдельно от настроек оплаты.','Сначала добавьте кассу, затем выберите её при выключенном способе оплаты.',$ops],
+            'profile'=>['Профиль','Старые заказы сохраняют исходную кассу.','Для возврата к переменным окружения выберите настройки сервера.',$names],
+            'provider'=>['Оператор','Выберите сервис по договору с кассой.','Для Ferma выберите ОФД Ферма.',array_map(function ($a) { return $a['label']; },$v['accounts'])],
+            'title'=>['Название','Укажите уникальное название для сотрудников.','Склад Москва'],
+            'inn'=>['ИНН','Укажите ИНН продавца из кабинета оператора.','У организации он состоит из 10 цифр.'],
+            'group'=>['Группа или очередь','Скопируйте идентификатор из личного кабинета кассы.','Для КОМТЕТ нужен номер очереди.'],
+            'email'=>['Почта продавца','Адрес для чеков магазина.','sales@example.org'],
+            'login'=>['Логин API','Возьмите реквизиты интеграции у оператора.','Для CloudKassir укажите Public ID.'],
+            'password'=>['Пароль или ключ API','Прежнее значение не показывается.','При ротации вставьте новый секрет из кабинета кассы.'],
+            'marking'=>['Маркировка','Включайте только с подключённой проверкой кодов.','Для обычных товаров оставьте выключенной.',['0'=>'Выключена','1'=>'Проверять коды']]
+        ];
+        foreach ($fields as $key=>$f) {
+            $id='box_'.$key;
+            $help[$id]=['title'=>$f[0],'summary'=>$f[1],'cases'=>[['title'=>'Пример','text'=>$f[2]]],'options'=>[]];
+            $attr=' form="acq-box" class="form-control" name="box['.$key.']"';
+            if (isset($f[3])) {
+                $input='<select'.$attr.'>';
+                foreach ($f[3] as $k=>$label) $input.='<option value="'.Controls::escape($k).'"'.($key==='profile' && $k===$v['active'] ? ' selected' : '').'>'.Controls::escape($label).'</option>';
+                $input.='</select>';
+            } else $input='<input'.$attr.' required type="'.($key==='password' ? 'password' : ($key==='email' ? 'email' : 'text')).'" autocomplete="'.($key==='password' ? 'new-password' : 'off').'">';
+            $visibility=[];
+            foreach ($v['accounts'] as $name=>$spec) {
+                if (in_array($key,['title','provider'],true) || in_array($key,$spec['fields'],true) || ($key==='marking' && $spec['marking'])) $visibility[]='create-'.$name;
+            }
+            if ($key==='password') $visibility[]='rotate';
+            if ($key==='profile') $visibility=['test','activate','rotate'];
+            $html.=Controls::settingsRow($id,$f[0],$input,$id,$id,' data-box="'.implode(' ',$visibility).'"');
+        }
+        $help['box_apply']=$help['box_operation'];
+        return $html.'<p>Смена кассы действует для новых платежей. Сохраните изменения оплаты отдельно.</p>'
+            .'<button type="submit" class="btn btn-primary" form="acq-box">Применить</button> <span data-mark-help="box_apply"></span></details>';
     }
 }
