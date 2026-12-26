@@ -30,7 +30,7 @@
     "library": "system/library/tochka",
     "bootstrap": "Provider/Bank.php",
     "ports": "ports/standard",
-    "version": "2.3.3",
+    "version": "2.3.4",
     "name": "Точка Банк",
     "archives": {
       "oc21": "tochka_opencart21_v{version}.ocmod.zip",

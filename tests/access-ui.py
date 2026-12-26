@@ -52,6 +52,20 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
         assert p.locator('[name$=_client_code]').input_value()=='123456789'
         shot('found')
         assert 'demo.fake.key' not in p.content()
+        p.fill('[name$=_client_code]','')
+        p.evaluate("""() => {window.jQuery.ajax = o=>{
+            const id=o.data.payment_tochka_client_code;
+            return jQuery.Deferred().resolve(id==='123456789' ?
+              {items:{'123456789012345':'A'}} : id==='987654321' ?
+              {error:'Connection unavailable'} : {companies:{'123456789':'A','987654321':'B'}})
+        }}""")
+        p.locator('button[value=discover]').click()
+        companies=p.locator('select[name$=_client_code]')
+        companies.select_option('123456789')
+        assert p.locator('select[name$=_retailer]').input_value()=='123456789012345'
+        companies.select_option('987654321')
+        assert p.locator('select[name$=_retailer]').input_value()==''
+        assert 'Connection unavailable' in p.locator('#tab-connection .acq-tools').inner_text()
         p.evaluate("""() => {window.requests=[];document.addEventListener('submit',e=>{
             if(!e.defaultPrevented)requests.push(e.submitter.value);
             e.preventDefault();

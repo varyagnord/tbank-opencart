@@ -154,7 +154,14 @@
                     picker.add(new Option(result.companies[id],id));
                 });
                 client.parentNode.replaceChild(picker,client);
-                picker.addEventListener('change',function () { if (picker.value) lookup.click(); });
+                picker.addEventListener('change',function () {
+                    var current=form.querySelector('[name$="_retailer"]');
+                    if (current) {
+                        if (current.tagName==='SELECT') current.options.length=1;
+                        current.value='';
+                    }
+                    if (picker.value) lookup.click();
+                });
                 info.textContent='Выберите компанию, чтобы найти её торговые точки.';
                 picker.focus();
                 return;
