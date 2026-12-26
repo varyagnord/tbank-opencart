@@ -4,13 +4,52 @@ require_once __DIR__.'/Webhook.php';
 require_once dirname(__DIR__).'/Application/Registers.php';
 require_once dirname(__DIR__).'/Application/BankTrust.php';
 
+require_once dirname(__DIR__).'/Application/Credentials.php';
+
+final class BankAccess
+{
+    const PURPOSE = 'tochka-api-v1';
+
+    public static function read($config)
+    {
+        if (getenv('TOCHKA_TOKEN')) return getenv('TOCHKA_TOKEN');
+        $prefix=version_compare(VERSION,'3','<') ? 'tochka_' : 'payment_tochka_';
+        $cipher=(string)$config->get($prefix.'api_cipher');
+        if ($cipher==='') return '';
+        try {
+            return Credentials::open($cipher,(int)$config->get('config_store_id'),self::PURPOSE);
+        } catch (\Exception $e) { return ''; }
+    }
+
+    public static function candidate($config,$input)
+    {
+        if (!is_string($input)) throw new \InvalidArgumentException('Ключ API');
+        $input=trim($input);
+        if ($input==='') return self::read($config);
+        if (getenv('TOCHKA_TOKEN')) throw new \DomainException('Ключ задан на сервере. Замените его в конфигурации сервера.');
+        $input=preg_replace('/^Bearer +/i','',$input);
+        if (strlen($input)>8192 || !preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D',$input)) {
+            throw new \DomainException('Скопируйте JWT-ключ целиком из раздела «Интеграции и API» Точка Банка.');
+        }
+        return $input;
+    }
+
+    public static function seal($config,$input)
+    {
+        $store=(int)$config->get('config_store_id');
+        $cipher=Credentials::seal($input,$store,self::PURPOSE);
+        if (!hash_equals($input,Credentials::open($cipher,$store,self::PURPOSE))) throw new \RuntimeException('Key storage');
+        return $cipher;
+    }
+}
+
 final class Bank implements ProviderFactory
 {
     public function connect($client)
     {
         $prefix = version_compare(VERSION,'3','<') ? 'tochka_' : 'payment_tochka_';
         $http = new SecureJson();
-        $api = new Uapi(Uapi::transport(),$client->get($prefix.'client_code'),$client->get($prefix.'retailer'),getenv('TOCHKA_TOKEN'));
+        $api = new Uapi(Uapi::transport(),$client->get($prefix.'client_code'),$client->get($prefix.'retailer'),BankAccess::read($client));
         $ports = ['verify'=>new Webhook(),'capture'=>$api,'refund'=>$api,'lookup'=>$api,'diagnose'=>$api];
         $store=(int)$client->get('config_store_id');
         $binding=$client->get($prefix.'marked_register');
@@ -65,6 +104,9 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
             || ($path!=='retailers?customerCode='.$this->client && !preg_match('/^\d{15}$/D',(string)$this->merchant))) throw new \DomainException('Проверьте реквизиты подключения');
         list($status,$body) = call_user_func($this->http,$method,'https://enter.tochka.com/uapi/acquiring/v1.0/'.$path,
             'Bearer '.$this->token,$data===null ? null : ['Data'=>$data]);
+        if (strpos($path,'retailers?')===0 && in_array((int)$status,[401,403],true)) {
+            throw new \DomainException('Банк отклонил доступ. Проверьте срок ключа, компанию и право «Создание платёжных ссылок».');
+        }
         if ($status!==200 || !is_array($body['Data'] ?? null)) throw new \DomainException('Нужна сверка с банком');
         return $body['Data'];
     }

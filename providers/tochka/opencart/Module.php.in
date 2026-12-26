@@ -104,7 +104,7 @@ final class Module
         return $register instanceof TrackedReceipt ? $register->group() : 'digital:'.hash('sha256',$register->group());
     }
 
-    public function available($amount,$verifyLive=false)
+    public function available($amount,$verifyLive=false,$hasCandidate=false)
     {
         if (!$verifyLive && $this->value('fiscal')!=='bank') {
             $saved=(string)$this->config->get($this->prefix.'register_binding');
@@ -112,7 +112,7 @@ final class Module
             // Existing DigitalKassa installations acquire their first binding on the next save.
             if ($saved!==$active && !($saved==='' && strpos($active,'digital:')===0)) return false;
         }
-        if (!$this->value('status') || !$this->value('checked') || !$this->value('paid') || !getenv('TOCHKA_TOKEN')
+        if (!$this->value('status') || !$this->value('checked') || !$this->value('paid') || (!($verifyLive && $hasCandidate) && !BankAccess::read($this->config))
             || ($this->value('fiscal')!=='bank' && !$this->provider->services()->supports('receiptComposer'))
             || ($this->value('flow')==='hold' && $this->value('channel')!=='card')) return false;
         // An obsolete scenario or malformed option must never surface as a checkout exception.

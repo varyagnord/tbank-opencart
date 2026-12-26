@@ -32,6 +32,13 @@ final class Panel
                 $controls .= '<details><summary>Правила налоговых классов</summary>';
             }
             if (isset($profile['groups'][$key])) $controls .= '<hr><h2>'.Controls::escape($profile['groups'][$key]).'</h2>';
+            if (isset($profile['credential']) && $key===$profile['credential']['before']) {
+                $c=$profile['credential'];
+                $placeholder=!empty($c['managed']) ? 'Ключ подключён' : (!empty($c['saved']) ? 'Ключ сохранён · вставьте новый для замены' : 'Вставьте ключ из интернет-банка');
+                $input='<input type="password" class="form-control" name="api_key" data-saved="'.(!empty($c['saved']) ? 1 : 0).'" autocomplete="new-password" spellcheck="false" maxlength="8192" placeholder="'.$placeholder.'"'.(!empty($c['managed']) ? ' disabled' : '').'>'
+                    .'<a class="acq-key-guide" href="'.Controls::escape($c['link']).'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Где взять ключ? ↗</a>';
+                $controls.=Controls::settingsRow('acq-api-key',$c['label'],$input,'api_key','api_key');
+            }
             $help[$key] = ['title'=>$field['label'],'summary'=>$field['help'],
                 'cases'=>[['title'=>'Пример','text'=>$field['example']]],'options'=>[]];
             foreach (($field['choices'] ?? []) as $value=>$label) {
@@ -77,8 +84,16 @@ final class Panel
                 .$controls.($tools[$id] ?? '').($id==='connection' ? $test : '').'</div>';
         }
         $save = '<div class="acq-save"><button class="btn btn-primary acq-btn acq-primary" name="command" value="save"'.$disabled.'><i class="fa fa-save" aria-hidden="true"></i> Сохранить</button>'.$saveHelp.'</div>';
+        $actions='';
+        if (!empty($profile['toolbar'])) {
+            $form=' form="form-payment-'.Controls::escape($profile['code']).'" name="command"'.$disabled;
+            $actions='<div class="acq-save acq-actions">'
+                .'<button type="submit" class="btn btn-success acq-btn" value="apply"'.$form.'><i class="fa fa-check" aria-hidden="true"></i> Применить</button><span data-mark-help="apply"></span>'
+                .'<button type="submit" class="btn btn-primary acq-btn" value="save"'.$form.'><i class="fa fa-save" aria-hidden="true"></i> Сохранить</button>'.$saveHelp.'</div>';
+            $save='';
+        }
         return '<div id="content"><style>'.$assets.'</style><main class="acq-page container-fluid">'
-            .'<div class="page-header"><h1>'.Controls::escape($profile['name']).'</h1></div>'
+            .'<div class="page-header acq-head"><h1>'.Controls::escape($profile['name']).'</h1>'.$actions.'</div>'
             .Controls::panelStart('Настройки платёжного модуля '.$profile['name'])
             .(!empty($profile['notice']) ? '<p>'.Controls::escape($profile['notice']).'</p>' : '')
             .($message!=='' ? '<div class="acq-result" role="status">'.Controls::escape($message).'</div>' : '')

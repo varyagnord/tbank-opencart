@@ -118,3 +118,16 @@
 .acq-page .acq-vault .btn{min-height:44px;border-radius:8px;padding:10px 18px;font-size:14px;background:#086ca7}
 .acq-page .acq-vault :focus-visible{outline:2px solid #1877ac;outline-offset:2px}
 .acq-page .acq-vault p{overflow-wrap:anywhere}
+
+.acq-page .acq-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.acq-page .acq-actions{margin:0;padding:0;border:0;gap:5px}
+.acq-page .acq-actions .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:8px 13px;border-radius:5px;font-weight:600;color:white}
+.acq-page .acq-actions .btn-success{background:#15724e;border-color:#15724e}
+.acq-page .acq-actions .btn-primary{background:#1465b3;border-color:#1465b3;margin-left:10px}
+.acq-page .acq-actions .btn:hover{filter:brightness(.88)}
+.acq-page .acq-key-guide{display:inline-block;margin-top:8px;color:#1261a3;font-weight:500}
+.acq-page .acq-pending i:before{content:''}
+.acq-page .acq-pending i{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:acq-spin .65s linear infinite}
+@keyframes acq-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.acq-page .acq-pending i{animation:none}}
+@media(max-width:480px){.acq-page .acq-actions .btn{padding:7px;font-size:12px;gap:3px}.acq-page .acq-actions .btn-primary{margin-left:2px}.acq-actions .btn i:not(.acq-pending i){display:none}.acq-page .acq-actions{gap:2px}}

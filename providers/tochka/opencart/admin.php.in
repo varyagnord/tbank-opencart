@@ -1,6 +1,7 @@
 <?php
 @namespace@
 use OpenCarter\Acquiring\Core\Module;
+use OpenCarter\Acquiring\Core\BankAccess;
 use OpenCarter\Acquiring\Core\Fulfilment;
 use OpenCarter\Acquiring\Core\OperationJournal;
 use OpenCarter\Acquiring\Core\Payments;
@@ -26,13 +27,16 @@ class @class@ extends @base@
         $editable = $this->user->hasPermission('modify',Module::ROUTE);
         $token = version_compare(VERSION,'3','<') ? 'token' : 'user_token';
         $url = str_replace('&amp;','&',$this->url->link(Module::ROUTE,$token.'='.$this->session->data[$token],true));
-        $message = $editable ? '' : 'Только просмотр';
+        $message = $editable ? ($this->session->data['acq_applied'] ?? '') : 'Только просмотр';
+        unset($this->session->data['acq_applied']);
+        $route=version_compare(VERSION,'3','>=') ? 'marketplace/extension' : (version_compare(VERSION,'2.3','>=') ? 'extension/extension' : 'extension/payment');
+        $back=$this->url->link($route,$token.'='.$this->session->data[$token].'&type=payment',true);
         $journal = new OperationJournal($this->db,Module::CODE);
         $service = new Payments($app,$this->db);
         $id = (int)($this->request->get['order_id'] ?? 0);
         $orders = $this->user->hasPermission('access','sale/order');
         $grants = $app->module->adminCommands($this->grants()+['edit'=>$editable,'orders'=>$orders,
-            'modifyOrder'=>$this->user->hasPermission('modify','sale/order'),'connected'=>(bool)getenv('TOCHKA_TOKEN')]);
+            'modifyOrder'=>$this->user->hasPermission('modify','sale/order'),'connected'=>(bool)BankAccess::read($this->config)]);
         $output = [];
         $day = date('Y-m-d',strtotime('-1 day'));
         $command = '';
@@ -47,6 +51,10 @@ class @class@ extends @base@
             }
             $post = $this->request->post;
             $command = $post['command'] ?? '';
+            $apply=$command==='apply';
+            if ($apply) $command='save';
+            $input=$post['api_key'] ?? '';
+            unset($post['api_key'],$this->request->post['api_key']);
             try {
                 if (!is_string($command) || !$app->module->allows($command)) throw new \DomainException('Недоступное действие');
                 if (empty($grants[$command])) throw new \DomainException('Недоступное действие');
@@ -68,6 +76,8 @@ class @class@ extends @base@
                         throw new \DomainException('Проверьте выбранную кассу');
                     }
                     if ($app->provider->services()->supports('marking')) $journal->installUnits();
+                    $candidate=BankAccess::candidate($this->config,$input);
+                    $replace=trim($input)!=='';
                     $original = $app->identity();
                     $app->values = $app->module->normalize($post,$app->prefix);
                     if ($original!==$app->identity() && $journal->hasOpenProfile($original)) {
@@ -75,14 +85,18 @@ class @class@ extends @base@
                     }
                     if (!preg_match('/^[A-Za-z0-9]{9}$/D',$app->value('client_code')) ||
                         !preg_match('/^\d{15}$/D',$app->value('retailer'))) throw new \DomainException('Проверьте код клиента и ID точки');
+                    if ($app->value('status') && !$candidate) throw new \DomainException('Вставьте ключ API Точка Банка на вкладке «Подключение».');
                     if ($app->value('status')) {
-                        if (!$app->available(null,true) || !$this->db->query("SELECT order_status_id FROM ".DB_PREFIX."order_status WHERE order_status_id=".(int)$app->value('paid'))->num_rows) {
+                        if (!$app->available(null,true,$replace) || !$this->db->query("SELECT order_status_id FROM ".DB_PREFIX."order_status WHERE order_status_id=".(int)$app->value('paid'))->num_rows) {
                             throw new \DomainException('Проверьте токен, статус заказа, кассу и способ оплаты');
                         }
+                    }
+                    if ($replace || $app->value('status')) {
                         $api = new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),
-                            $app->value('client_code'),$app->value('retailer'),getenv('TOCHKA_TOKEN'));
+                            $app->value('client_code'),$app->value('retailer'),$candidate);
                         $choices = \OpenCarter\Acquiring\Core\Uapi::options($api->diagnose());
-                        $app->checkOptions($choices);
+                        if ($app->value('status')) $app->checkOptions($choices);
+                        if ($replace) $app->values[$app->prefix.'api_cipher']=BankAccess::seal($this->config,$candidate);
                         $scope = ['owner'=>$app->identity(),'options'=>$choices];
                     } elseif ($app->identity()!==$original) {
                         $scope = null;
@@ -92,13 +106,31 @@ class @class@ extends @base@
                     $this->load->model('setting/setting');
                     $code = rtrim($app->prefix,'_');
                     $old = $this->model_setting_setting->getSetting($code);
-                    $this->model_setting_setting->editSetting($code,$app->values+$old);
-                    $message = 'Настройки сохранены';
+                    $settings=$app->values+$old;
+                    $this->model_setting_setting->editSetting($code,$settings);
+                    $stored=$this->model_setting_setting->getSetting($code);
+                    foreach ($settings as $key=>$value) {
+                        if (!isset($stored[$key]) || $stored[$key]!=$value) throw new \DomainException('Не удалось подтвердить сохранение. Обновите страницу и проверьте настройки.');
+                    }
+                    if ($apply) {
+                        $this->session->data['acq_applied']='Настройки сохранены';
+                        $section=$post['active_section'] ?? '';
+                        $this->response->redirect($url.'#tab-'.(in_array($section,['connection','payment','statuses','fiscal'],true) ? $section : 'connection'));
+                    } else {
+                        $this->session->data['success']='Настройки Точка Банка сохранены';
+                        $this->response->redirect(str_replace('&amp;','&',$back));
+                    }
+                    return;
                 } elseif ($command==='discover') {
                     $client = $post[$app->prefix.'client_code'] ?? '';
                     if (!is_string($client)) throw new \DomainException('Код клиента');
-                    $api = new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),trim($client),'',getenv('TOCHKA_TOKEN'));
+                    $api = new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),trim($client),'',BankAccess::candidate($this->config,$input));
                     $options = $api->retailers();
+                    if (($post['lookup'] ?? '')==='inline') {
+                        $this->response->addHeader('Content-Type: application/json');
+                        $this->response->setOutput(json_encode(['items'=>$options]));
+                        return;
+                    }
                     $app->profile['fields']['retailer'] = array_replace($app->profile['fields']['retailer'],
                         ['type'=>'select','choices'=>[''=>'Выберите торговую точку']+$options]);
                     $app->module = new \OpenCarter\Acquiring\Core\PaymentModule($app->provider,$app->profile);
@@ -107,7 +139,7 @@ class @class@ extends @base@
                         if ($field['type']==='checkbox') $app->values[$name] = 0;
                         if (isset($post[$name]) && is_scalar($post[$name])) $app->values[$name] = $post[$name];
                     }
-                    $message = 'Выберите точку и способ оплаты. Для проверки связи сначала сохраните настройки.';
+                    $message = 'Выберите точку и способ оплаты. '.(trim($input)!=='' ? 'Повторно вставьте ключ API. ' : '').'Нажмите «Применить».';
                 } elseif ($command==='diagnose') {
                     $choices = \OpenCarter\Acquiring\Core\Uapi::options($app->provider->port('diagnose')->diagnose());
                     $scope = ['owner'=>$app->identity(),'options'=>$choices];
@@ -156,7 +188,14 @@ class @class@ extends @base@
         }
         $profile = $app->profile;
         if (!empty($grants['cashbox'])) $profile['vault']=$app->cashboxes->view();
-        if (getenv('TOCHKA_TOKEN')) $profile['notice'] = '';
+        $profile['toolbar']=true;
+        $profile['credential']['managed']=(bool)getenv('TOCHKA_TOKEN');
+        $profile['credential']['saved']=(bool)BankAccess::read($this->config);
+        if ($command==='discover' && ($post['lookup'] ?? '')==='inline') {
+            $this->response->addHeader('Content-Type: application/json');
+            $this->response->setOutput(json_encode(['error'=>$message]));
+            return;
+        }
         $record = $orders && $id ? $journal->get($id) : null;
         if ($record && !$this->inStore($record)) $record = null;
         $recent = $orders ? $journal->recentInStore((int)$this->config->get('config_store_id')) : [];
@@ -166,7 +205,7 @@ class @class@ extends @base@
             'checks'=>['Код и точка'=>(bool)($app->value('client_code') && $app->value('retailer')),
                 'Ключ планировщика'=>strlen((string)getenv('TOCHKA_SYNC_KEY'))>=32,
                 'Статус заказа'=>(int)$app->value('paid')>0],
-            'register'=>$app->registerDiagnostic(),'connection'=>getenv('TOCHKA_TOKEN') ? 'Токен задан' : 'Токен не задан',
+            'register'=>$app->registerDiagnostic(),'connection'=>BankAccess::read($this->config) ? 'Ключ API задан' : 'Введите ключ API и код клиента, затем нажмите «Найти точки».',
             'commands'=>$grants,
             'guide'=>$profile['guide'],'orders'=>$orders,'id'=>$id,'row'=>$record,'recent'=>$recent,'reason'=>$reason,
             'day'=>$day,'report'=>$output,'events'=>$record ? $journal->timeline($id) : [],
@@ -192,7 +231,7 @@ class @class@ extends @base@
         foreach ($row['items'] as $item) {
             if (($item['type'] ?? '')==='marked' && !$app->forOrder($row)->services()->supports('marking')) return 'Подключите проверку маркировки исходной кассы.';
         }
-        if (!getenv('TOCHKA_TOKEN')) return 'Для операций подключите исходную торговую точку.';
+        if (!BankAccess::read($this->config)) return 'Для операций подключите исходную торговую точку.';
         if ($row['route']!=='bank' && (!$app->forOrder($row)->services()->supports('receiptComposer') || $row['group']!==$app->forOrder($row)->services()->port('receiptComposer')->group())) {
             return 'Проверьте подключение исходной кассы.';
         }

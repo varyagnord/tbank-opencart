@@ -98,3 +98,68 @@
     provider.addEventListener('change', update);
     update();
 })();
+
+;(function () {
+    var bar = document.querySelector('.acq-actions');
+    if (!bar) return;
+    var form = bar.querySelector('button').form;
+    var key = form.elements.api_key;
+    var lookup = form.querySelector('button[value="discover"]');
+    var wait = false;
+    function reset() {
+        wait = false;
+        bar.querySelectorAll('button[value]').forEach(function (b) {
+            b.classList.remove('acq-pending');
+            b.removeAttribute('aria-busy');
+        });
+    }
+    window.addEventListener('pageshow', reset);
+    form.addEventListener('submit', function (e) {
+        if (wait) { e.preventDefault(); return; }
+        if (e.defaultPrevented || !e.submitter || !bar.contains(e.submitter)) return;
+        e.submitter.classList.add('acq-pending');
+        e.submitter.setAttribute('aria-busy','true');
+    }, true);
+    if (!lookup || !key || !window.jQuery) return;
+    var info = document.createElement('p');
+    info.setAttribute('role','status');
+    lookup.parentNode.appendChild(info);
+    lookup.addEventListener('click',function (e) {
+        e.preventDefault();
+        if (wait || form.getAttribute('aria-busy') === 'true') return;
+        var client = form.querySelector('[name$="_client_code"]');
+        var outlet = form.querySelector('[name$="_retailer"]');
+        if (!client || !outlet) return;
+        if (!key.disabled && !key.value.trim() && key.dataset.saved !== '1') {
+            info.textContent = 'Сначала вставьте ключ API.'; key.focus(); return;
+        }
+        if (!/^[a-z0-9]{9}$/i.test(client.value.trim())) {
+            info.textContent = 'Введите код клиента из девяти букв и цифр.'; client.focus(); return;
+        }
+        var data = {command:'discover',lookup:'inline',api_key:key.value};
+        data[client.name] = client.value;
+        wait = true;
+        lookup.disabled = true;
+        info.textContent = 'Ищем торговые точки…';
+        window.jQuery.ajax({url:form.action,type:'POST',data:data,dataType:'json',timeout:25000})
+          .done(function (result) {
+            if (key.value !== data.api_key || client.value !== data[client.name]) {
+                info.textContent = 'Реквизиты изменились. Повторите поиск.'; return;
+            }
+            if (!result || !result.items) {
+                info.textContent = result && result.error || 'Проверьте ключ и код клиента.'; return;
+            }
+            var select = document.createElement('select');
+            select.id = outlet.id; select.name = outlet.name; select.className = outlet.className;
+            select.add(new Option('Выберите торговую точку',''));
+            Object.keys(result.items).forEach(function (id) {
+                select.add(new Option(result.items[id],id,false,id===outlet.value));
+            });
+            if (select.length===2) select.selectedIndex=1;
+            outlet.parentNode.replaceChild(select,outlet);
+            info.textContent = select.value ? 'Точка выбрана. Нажмите «Применить».' : 'Выберите точку и нажмите «Применить».';
+            select.focus();
+          }).fail(function () { info.textContent = 'Нет ответа. Проверьте подключение и повторите поиск.'; })
+          .always(function () { lookup.disabled=false; wait=false; });
+    });
+})();

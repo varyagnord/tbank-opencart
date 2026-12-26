@@ -16,6 +16,7 @@ if ($lost) {
 } elseif (isset($argv[2])) putenv("DK_MARKING_AT_REGISTRATION_GROUP=demo");
 $app=new C\Module(new Config());
 $profile=$app->profile;
+$profile["toolbar"]=true;
 $profile['active']='transactions';
 if (isset($argv[2]) && $argv[2]==='vault') {
     putenv('ACQUIRING_VAULT_KEY='.str_repeat('x',40));
@@ -34,7 +35,7 @@ if ($lost) {
     $row['docs']=['sale'=>['state'=>'pending','tracked'=>true]];
 }
 $panels=C\Workspace::panels($app->module,[
-'checks'=>[],'connection'=>'','commands'=>['registry'=>1,'sync'=>1],
+'checks'=>['Код и точка'=>false,'Ключ планировщика'=>false,'Статус заказа'=>false],'connection'=>'Введите ключ API и код клиента, затем нажмите «Найти точки».','commands'=>['discover'=>1,'registry'=>1,'sync'=>1],
 'guide'=>$profile['guide'],'orders'=>1,'id'=>42012,'row'=>$row,'recent'=>[$row,['order'=>42011,'amount'=>268000],['order'=>42010,'amount'=>79400]],'reason'=>'',
 'day'=>'2026-12-24','report'=>[],'events'=>[],'actions'=>['refund'=>!$lost,'close'=>$scan,'capture'=>false],'log'=>[]],'/admin');
 $dir=getenv('OC3_ROOT').'/admin/view';

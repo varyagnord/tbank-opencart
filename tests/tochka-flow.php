@@ -53,6 +53,23 @@ class EmptySettings {
     public function get($key) { return ''; }
 }
 $empty = new C\Module(new EmptySettings());
+define('DB_PASSWORD','synthetic-test-database-password');
+blocked410(function() use ($db) { C\BankAccess::candidate($db,'a.b.c'); });
+putenv('TOCHKA_TOKEN');
+$credential=C\BankAccess::candidate($db,'Bearer fixture.test.value');
+check410($credential==='fixture.test.value','JWT input');
+$cipher=C\BankAccess::seal($db,$credential);
+check410(strpos($cipher,$credential)===false,'encrypted key');
+$db->set('api_cipher',$cipher);
+check410(C\BankAccess::candidate($db,'')===$credential,'blank input keeps key');
+blocked410(function() use ($db) { C\BankAccess::candidate($db,'bad'); });
+$rejected=new C\Uapi(function(){return [403,[]];},'123456789','',$credential);
+blocked410(function() use ($rejected){$rejected->retailers();});
+check410(C\BankAccess::read($db)===$credential,'failed lookup preserves key');
+$db->set('config_store_id',3);
+check410(C\BankAccess::read($db)==='','store isolation');
+unset($db->rules['api_cipher'],$db->rules['config_store_id']);
+putenv('TOCHKA_TOKEN=fixture');
 check410($empty->value('fiscal')==='bank' && $empty->value('channel')==='card','fresh settings');
 putenv('DK_LOGIN');
 putenv('DK_PASSWORD');

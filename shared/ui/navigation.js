@@ -19,7 +19,7 @@
             panel.hidden = !selected;
             if (selected && active) {
                 active.value = panel.id.slice(4);
-                form.querySelector('.acq-save').hidden = !panel.querySelector('fieldset');
+                form.closest('.acq-page').querySelector('.acq-save').hidden = !panel.querySelector('fieldset');
             }
         });
         if (remember) {
