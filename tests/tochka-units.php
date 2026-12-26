@@ -134,3 +134,5 @@ check410($merchant->forOrder(['route'=>'advance','group'=>$group])->services()->
 putenv('ACQUIRING_VAULT_KEY');
 $box=new C\CashboxProfiles('tochka',$db);
 check410(!$box->view()['valid'] && !$box->resolve($merchant->provider)->services()->supports('receiptComposer'),'lost vault key');
+$narrow=new C\CashboxProfiles('other',$db,['operators'=>['ferma'],'direct'=>['sale'],'marking'=>true]);
+check410(array_keys($narrow->view()['accounts'])===['ferma'] && !$narrow->view()['accounts']['ferma']['marking'],'operator scope and sale-only policy');

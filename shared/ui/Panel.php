@@ -11,6 +11,7 @@ final class Panel
         foreach (($profile['help'] ?? []) as $id=>$item) {
             $help[$id] = ['title'=>$item[0],'summary'=>$item[1],'cases'=>[['title'=>'Пример','text'=>$item[2]]],'options'=>[]];
         }
+        $vault='';
         $rules = false;
         $blocks = [];
         $warning = '';
@@ -48,17 +49,16 @@ final class Panel
             $hint = '<span data-mark-help="'.$key.'" data-control="[name='.$prefix.$key.']"></span>';
             $depends = isset($field['visible_if']) ? ' data-when="'.Controls::escape(json_encode($field['visible_if'])).'"' : '';
             if (isset($field['choice_when'])) $depends .= ' data-choices="'.Controls::escape(json_encode($field['choice_when'])).'"';
+            if ($key==='fiscal' && $editable && !empty($profile['vault'])) {
+                $inputs[$key].=CashboxPanel::render($profile['vault'],$help,$url,$vault);
+            }
             if (!empty($field['note'])) $inputs[$key] .= '<p class="acq-note">'.Controls::escape($field['note']).'</p>';
             $controls .= $field['type']==='checkbox'
-                ? '<div class="acq-field"'.$depends.'><div class="checkbox">'.$inputs[$key].$hint.'</div></div>'
+                ? '<div class="acq-field"'.$depends.'><div class="acq-checkline">'.$inputs[$key].$hint.'</div></div>'
                 : Controls::settingsRow('acq-'.$key,$field['label'],$inputs[$key],$key,$prefix.$key,$depends);
         }
         unset($controls);
         if ($rules) $blocks['fiscal'] .= '</details>';
-        $vault='';
-        if ($editable && !empty($profile['vault'])) {
-            $blocks['fiscal'] .= CashboxPanel::render($profile['vault'],$help,$url,$vault);
-        }
         $summary='';
         if (!empty($profile['issues'])) {
             $summary='<div class="acq-issues" role="alert"><strong>Настройки не сохранены</strong><ul>';
@@ -118,10 +118,13 @@ final class CashboxPanel
 {
     public static function render(array $v,array &$help,$url,&$form)
     {
-        $names=[''=>'Настройки сервера']+$v['items'];
-        $html='<details class="acq-vault"><summary>Профили касс · '.Controls::escape($names[$v['active']]).'</summary>';
+        $names=[''=>'Без профиля']+$v['items'];
+        $caption=$v['active']!=='' ? 'Профиль кассы · '.$names[$v['active']] : ($v['items'] ? 'Выбрать кассу' : 'Подключить отдельную кассу');
+        $operators=array_map(function ($op) { return $op['label']; },$v['accounts']);
+        $html='<details class="acq-vault"'.(!empty($v['open']) ? ' open' : '').'><summary><span>'.Controls::escape($caption)
+            .'<small>'.Controls::escape(implode(' · ',$operators)).'</small></span></summary>';
         if (!$v['enabled']) return $html.'<p>'.($v['valid']
-            ? 'Для управления кассами здесь задайте на сервере ACQUIRING_VAULT_KEY от 32 символов и подключите OpenSSL.'
+            ? 'Недоступно защищённое хранилище. Проверьте OpenSSL и доступ к закрытому каталогу хранения OpenCart.'
             : 'Не удалось прочитать профили. Восстановите исходный ключ хранилища.').'</p></details>';
         $form='<form id="acq-box" method="post" action="'.Controls::escape($url).'"><input type="hidden" name="command" value="cashbox">'
             .'<input type="hidden" name="active_section" value="fiscal"><input type="hidden" name="box[revision]" value="'.$v['revision'].'"></form>';
@@ -129,7 +132,7 @@ final class CashboxPanel
         if ($v['items']) $ops=['activate'=>'Выбрать кассу','test'=>'Проверить доступ','rotate'=>'Сменить пароль']+$ops;
         $fields=[
             'operation'=>['Действие','Профили сохраняются отдельно от настроек оплаты.','Сначала добавьте кассу, затем выберите её при выключенном способе оплаты.',$ops],
-            'profile'=>['Профиль','Старые заказы сохраняют исходную кассу.','Для возврата к переменным окружения выберите настройки сервера.',$names],
+            'profile'=>['Профиль','Старые заказы сохраняют исходную кассу.','Выберите «Без профиля», чтобы отменить выбор отдельной кассы.',$names],
             'provider'=>['Оператор','Выберите сервис по договору с кассой.','Для Ferma выберите ОФД Ферма.',array_map(function ($a) { return $a['label']; },$v['accounts'])],
             'title'=>['Название','Укажите уникальное название для сотрудников.','Склад Москва'],
             'inn'=>['ИНН','Укажите ИНН продавца из кабинета оператора.','У организации он состоит из 10 цифр.'],
@@ -157,7 +160,7 @@ final class CashboxPanel
             $html.=Controls::settingsRow($id,$f[0],$input,$id,$id,' data-box="'.implode(' ',$visibility).'"');
         }
         $help['box_apply']=$help['box_operation'];
-        return $html.'<p>Смена кассы действует для новых платежей. Сохраните изменения оплаты отдельно.</p>'
+        return $html.'<p>Сначала добавьте кассу, затем выберите её при выключенной оплате. Изменения в других полях сохраните заранее.</p>'
             .'<button class="btn btn-primary" form="acq-box">Применить</button> <span data-mark-help="box_apply"></span></details>';
     }
 }

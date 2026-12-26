@@ -111,10 +111,25 @@ final class PaymentModule
                 if (!$this->supported(['requires'=>$ports])) unset($fields[$key]['choices'][$choice]);
             }
             if ($field['type']==='select' && !array_key_exists($field['default'], $fields[$key]['choices'])) {
-                throw new \LogicException('Unavailable default option for '.$key);
+                if ($key!=='fiscal' || empty($this->profile['receipts'])) throw new \LogicException('Unavailable default option for '.$key);
             }
             if ($field['type']==='select' && isset($this->limits[$key])) {
                 $fields[$key]['choices'] = array_intersect_key($fields[$key]['choices'],array_flip($this->limits[$key]));
+            }
+        }
+        if (isset($fields['fiscal']) && !empty($this->profile['receipts'])) {
+            $routes=$fields['fiscal']['choices'];
+            if (!$routes) {
+                $fields['fiscal']['note']='Для этой торговой точки нет подходящей схемы. Проверьте подключение кассы и условия банка.';
+            } elseif (isset($this->limits['fiscal']) && !array_diff($this->limits['fiscal'],['bank'])) {
+                $fields['fiscal']['note']='Для этой торговой точки банк разрешил только встроенные чеки. Для отдельной кассы выберите другую точку.';
+            }
+            if (!isset($routes['advance'])) {
+                foreach ($fields as $id=>$item) {
+                    if (isset($item['choice_when']['marked']['fiscal'])) unset($fields[$id]['choices']['marked']);
+                }
+                if (isset($fields['object'])) $fields['object']['note']='Для маркированных товаров нужна предоплата с проверкой маркировки. Исключите такие товары в правилах налоговых классов.';
+                if (!isset($routes['sale'])) unset($fields['timezone']);
             }
         }
         return $fields;

@@ -14,12 +14,15 @@ if ($lost) {
         putenv('TOCHKA_REGISTER'.$suffix.'='.$value);
     }
 } elseif (isset($argv[2])) putenv("DK_MARKING_AT_REGISTRATION_GROUP=demo");
+if (isset($argv[2]) && $argv[2]==='vault') {
+    putenv('ACQUIRING_VAULT_KEY='.str_repeat('x',40));
+    foreach (['DK_GROUP','DK_LOGIN','DK_PASSWORD','DK_MARKING_AT_REGISTRATION_GROUP'] as $name) putenv($name);
+}
 $app=new C\Module(new Config());
 $profile=$app->profile;
 $profile["toolbar"]=true;
 $profile['active']='transactions';
 if (isset($argv[2]) && $argv[2]==='vault') {
-    putenv('ACQUIRING_VAULT_KEY='.str_repeat('x',40));
     $profile['vault']=$app->cashboxes->view();
     $profile['active']='fiscal';
 }

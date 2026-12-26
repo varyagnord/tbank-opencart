@@ -136,3 +136,14 @@
 .acq-issues a{color:inherit;text-decoration:underline;text-underline-offset:3px;display:inline-block;padding:5px 0}
 .acq-page [aria-invalid=true]{border-color:#bf392c;outline:1px solid #bf392c}
 .acq-page .acq-invalid-tab:after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#c53726;margin-left:5px}
+.acq-page .acq-checkline{grid-column:2;display:flex;align-items:center;gap:6px;min-width:0}
+.acq-page .acq-checkline .checkbox{min-width:0;line-height:1.45}
+.acq-page .acq-checkline label{min-height:40px;margin:0;white-space:normal}
+.acq-page .acq-checkline .checkbox input{flex:0 0 18px}
+.acq-page .acq-checkline em{flex-shrink:0;margin:0}
+.acq-page .acq-vault{margin:12px 0 0;background:#f7faff}
+.acq-page .acq-vault summary{padding:10px 0;color:#155ca4;font-size:14px}
+.acq-page .acq-vault summary small{display:block;color:#526682;font-size:13px;font-weight:400;line-height:1.5;margin-top:3px}
+.acq-page .acq-vault .acq-field{border-top:0}
+@media(max-width:767px){.acq-page .acq-vault{padding:0 10px}.acq-page .acq-checkline{align-items:flex-start}.acq-page .acq-checkline .checkbox label{align-items:flex-start}.acq-page .acq-checkline .checkbox input{margin-top:2px}}
+@media(min-width:768px){.acq-page .acq-field>.control-label{align-self:start;min-height:36px}}

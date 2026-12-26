@@ -8,8 +8,12 @@ require_once __DIR__.'/Presentation/Controls.php';
 require_once __DIR__.'/Presentation/OrderView.php';
 require_once __DIR__.'/Presentation/Panel.php';
 
+require_once __DIR__.'/Application/FiscalSettings.php';
+
 final class Module
 {
+    use FiscalSettings;
+    private $config;
     const CODE = '@code@';
     const ROUTE = '@route@';
     public $profile;
@@ -20,11 +24,13 @@ final class Module
 
     public function __construct($config)
     {
+        $this->config=$config;
         static $factory;
         if (!$factory) $factory = require __DIR__.'/Provider/Bank.php';
         $this->profile = require __DIR__.'/Provider/profile.php';
         if ($this->profile['code'] !== self::CODE) throw new \LogicException('Product mismatch');
         $this->provider = (new Registry([self::CODE=>$factory]))->connect(self::CODE, $config);
+        $this->configureReceipts($config);
         $this->module = new PaymentModule($this->provider, $this->profile);
         $this->prefix = (version_compare(VERSION, '3', '<') ? '' : 'payment_').self::CODE.'_';
         $this->values = Storefront::settings($this->module, $config, $this->prefix);
@@ -36,9 +42,9 @@ final class Module
         return self::ROUTE.$separator.$name;
     }
 
-    public function available($amount)
+    public function available($amount,$verifyLive=false)
     {
-        if (empty($this->values[$this->prefix.'status'])) return false;
+        if (!$this->receiptsReady($verifyLive) || empty($this->values[$this->prefix.'status'])) return false;
         // An obsolete scenario or malformed option must never surface as a checkout exception.
         try {
             $this->module->normalize($this->values, $this->prefix);

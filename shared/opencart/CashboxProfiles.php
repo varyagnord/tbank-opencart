@@ -11,15 +11,28 @@ final class CashboxProfiles
     private $profiles=[];
     private $active='';
     private $valid=true;
-    public function __construct($code,$config)
+    private $local=false;
+    private function scope() { return ($this->local ? 'acq-local:' : 'acq-vault:').$this->key; }
+    private $accounts;
+
+    public function __construct($code,$config,array $policy=[])
     {
+        $this->accounts=FiscalRegistry::accounts();
+        if (isset($policy['operators'])) {
+            $this->accounts=array_intersect_key($this->accounts,array_flip($policy['operators']));
+            if (!$this->accounts) throw new \LogicException('Unknown cashbox operators');
+        }
+        if ($policy && (empty($policy['marking']) || !in_array('advance',$policy['direct'],true))) {
+            foreach ($this->accounts as $id=>$item) $this->accounts[$id]['marking']=false;
+        }
         if (!preg_match('/^[a-z][a-z0-9_]{0,20}$/D',$code)) throw new \LogicException('Product');
         $this->store=(int)$config->get('config_store_id');
         $this->key='acq_box_'.$code.'_'.$this->store;
         $this->cipher=(string)$config->get($this->key);
+        $this->local=$this->cipher==='' ? (string)getenv('ACQUIRING_VAULT_KEY')==='' : strpos($this->cipher,'local1:')===0;
         if ($this->cipher==='') return;
         try {
-            $data=json_decode(Credentials::open($this->cipher,$this->store,'acq-vault:'.$this->key),true);
+            $data=json_decode(Credentials::open($this->local ? substr($this->cipher,7) : $this->cipher,$this->store,$this->scope()),true);
             if (!isset($data['profiles'],$data['active']) || !is_array($data['profiles']) ||
                 ($data['active']!=='' && !isset($data['profiles'][$data['active']]))) {
                 $this->valid=false;
@@ -31,7 +44,7 @@ final class CashboxProfiles
     }
     public function enabled()
     {
-        return $this->valid && strlen((string)getenv('ACQUIRING_VAULT_KEY'))>=32 && function_exists('openssl_encrypt') && function_exists('openssl_decrypt');
+        return $this->valid && ($this->local ? Credentials::localVaultAvailable($this->key) : strlen((string)getenv('ACQUIRING_VAULT_KEY'))>=32) && function_exists('openssl_encrypt') && function_exists('openssl_decrypt');
     }
     public function revision() { return hash('sha256',$this->cipher); }
     public function view()
@@ -39,7 +52,7 @@ final class CashboxProfiles
         $items=[];
         foreach ($this->profiles as $id=>$p) $items[$id]=$p['title'];
         return ['revision'=>$this->revision(),'active'=>$this->active,'items'=>$items,'valid'=>$this->valid,'enabled'=>$this->enabled(),
-            'accounts'=>FiscalRegistry::accounts()];
+            'accounts'=>$this->accounts];
     }
     public function resolve(Provider $provider,$group=null)
     {
@@ -47,7 +60,9 @@ final class CashboxProfiles
         $registry=new FiscalRegistry();
         if ($group===null) {
             if ($this->active==='') return $provider;
-            list($register,$station)=$registry->account($this->profiles[$this->active]);
+            $account=$this->profiles[$this->active];
+            if (!isset($this->accounts[$account['provider']])) return $provider->withCashbox(null,null);
+            list($register,$station)=$registry->account($account);
             return $provider->withCashbox($register,$station);
         }
         foreach ($this->profiles as $p) {
@@ -69,6 +84,7 @@ final class CashboxProfiles
         if (!is_string($id) || ($id!=='' && !isset($this->profiles[$id]))) throw new \DomainException('Выберите профиль кассы');
         if ($op==='activate') {
             if ($live) throw new \DomainException('Перед сменой кассы выключите способ оплаты и сохраните настройки.');
+            if ($id!=='' && !isset($this->accounts[$this->profiles[$id]['provider']])) throw new \DomainException('Этот оператор недоступен для текущего банка');
             $this->active=$id;
             return;
         }
@@ -85,7 +101,7 @@ final class CashboxProfiles
         }
         if ($op!=='create' || count($this->profiles)>=16) throw new \DomainException('Невозможно добавить профиль');
         $code=$this->field($data,'provider');
-        $accounts=FiscalRegistry::accounts();
+        $accounts=$this->accounts;
         if (!isset($accounts[$code])) throw new \DomainException('Выберите кассового оператора');
         $p=['provider'=>$code,'title'=>$this->field($data,'title',90),'group'=>''];
         foreach ($accounts[$code]['fields'] as $name) $p[$name]=$this->field($data,$name,$name==='password' ? 512 : 128);
@@ -104,7 +120,10 @@ final class CashboxProfiles
         if ($data['operation']==='test') return 'Касса подтвердила доступ. Чек не отправлялся.';
         $plain=json_encode(['profiles'=>$next->profiles,'active'=>$next->active]);
         if ($plain===false) throw new \DomainException('Кодировка профиля');
-        $cipher=Credentials::seal($plain,$this->store,'acq-vault:'.$this->key);
+        if ($this->local && $this->cipher==='') Credentials::prepareLocalVault($this->key);
+        $cipher=Credentials::seal($plain,$this->store,$this->scope());
+        if (Credentials::open($cipher,$this->store,$this->scope())!==$plain) throw new \DomainException('Не удалось проверить сохранение профиля');
+        if ($this->local) $cipher='local1:'.$cipher;
         $table=DB_PREFIX.'setting';
         $where="store_id=".$this->store." AND `code`='".$this->key."' AND `key`='".$this->key."'";
         $lock='acq_'.sha1($table.$this->key);

@@ -5,10 +5,59 @@ use RuntimeException;
 /** Encrypt provider secrets in oc_setting using a key outside the database dump. */
 class Credentials
 {
+    /** Local vaults are available only in the shop's private storage outside its public tree. */
+    private static function vaultPath($id)
+    {
+        if (!defined('DIR_STORAGE') || !defined('DIR_SYSTEM') ||
+            !preg_match('/^acq_box_[a-z][a-z0-9_]{0,20}_[0-9]+$/D',$id)) return '';
+        $storage=realpath(DIR_STORAGE);
+        $system=realpath(DIR_SYSTEM);
+        if (!$storage || !$system || !is_dir($storage) || (fileperms($storage) & 0022)!==0) return '';
+        $roots=[dirname($system)];
+        if (!empty($_SERVER['DOCUMENT_ROOT'])) $roots[]=$_SERVER['DOCUMENT_ROOT'];
+        foreach ($roots as $root) {
+            $root=realpath($root);
+            if (!$root || strpos($storage.DIRECTORY_SEPARATOR,rtrim($root,DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)===0) return '';
+        }
+        return $storage.DIRECTORY_SEPARATOR.'.'.$id.'.key';
+    }
+
+    public static function localVaultAvailable($id)
+    {
+        $path=self::vaultPath($id);
+        if ($path==='' || is_link($path)) return false;
+        return file_exists($path) ? (is_file($path) && is_readable($path) && filesize($path)===32 && !(fileperms($path)&0077))
+            : is_writable(dirname($path));
+    }
+
+    public static function prepareLocalVault($id)
+    {
+        $path=self::vaultPath($id);
+        if (!self::localVaultAvailable($id)) throw new RuntimeException('Недоступно хранилище касс');
+        if (is_file($path)) return;
+        $secret=openssl_random_pseudo_bytes(32,$strong);
+        if (!$strong || $secret===false) throw new RuntimeException('Не удалось создать ключ кассы');
+        $file=@fopen($path,'xb');
+        if (!$file) throw new RuntimeException('Обновите страницу профилей');
+        try {
+            if (!chmod($path,0600) || fwrite($file,$secret)!==32 || !fflush($file)) {
+                throw new RuntimeException('Не удалось записать ключ кассы');
+            }
+        } finally { fclose($file); }
+        clearstatcache(true,$path);
+        if (!self::localVaultAvailable($id) || file_get_contents($path)!==$secret) throw new RuntimeException('Проверьте хранилище касс');
+    }
+
     private static function key($store, $purpose, $namespace)
     {
         $base = defined('TBANK_MARKING_KEY') ? TBANK_MARKING_KEY : (defined('DB_PASSWORD') ? DB_PASSWORD : '');
-        if (strpos($namespace,'acq-vault:')===0) {
+        if (strpos($namespace,'acq-local:')===0) {
+            $id=substr($namespace,10);
+            $path=self::vaultPath($id);
+            if (!self::localVaultAvailable($id) || !is_file($path)) throw new RuntimeException('Нет ключа кассы');
+            $base=file_get_contents($path);
+            if (!is_string($base) || strlen($base)!==32) throw new RuntimeException('Проверьте ключ кассы');
+        } elseif (strpos($namespace,'acq-vault:')===0) {
             $base=getenv('ACQUIRING_VAULT_KEY');
             if (!is_string($base) || strlen($base)<32) throw new RuntimeException('Настройте ключ хранилища касс.');
         }

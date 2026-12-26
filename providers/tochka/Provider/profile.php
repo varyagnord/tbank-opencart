@@ -5,6 +5,7 @@ $choice = static function ($label,$values,$help,$example) {
 return [
     'code'=>'tochka','name'=>'Точка Банк',
     'notice'=>'',
+    'receipts'=>['bank'=>'Через Точку · полный расчёт','direct'=>['sale','advance'],'marking'=>true,'legacy_digital'=>true],
     'channels'=>['checkout'=>['minimum'=>1,'label'=>'Показывать на витрине','title'=>'Оплатить']],
     'documentation'=>['bank'=>'Точка Банк','slug'=>'tochka-acquiring','topics'=>[
         'bank'=>['setup','Подключение банка','Ключ API и реквизиты торговой точки'],
@@ -38,22 +39,20 @@ return [
         ['field'=>'client_code','pattern'=>'/^[A-Za-z0-9]{9}$/D','message'=>'Нажмите «Найти точки» или укажите код клиента из 9 букв и цифр.'],
         ['field'=>'retailer','pattern'=>'/^\d{15}$/D','message'=>'Выберите торговую точку или укажите её идентификатор из 15 цифр.'],
         ['field'=>'paid','active'=>true,'fact'=>'paid','message'=>'Выберите статус, который получит заказ после оплаты.'],
-        ['field'=>'checked','active'=>true,'message'=>'Проверьте НДС и правила маркировки, затем подтвердите их внизу вкладки.'],
         ['field'=>'enable_checkout','active'=>true,'message'=>'Включите «Показывать на витрине».'],
     ],
     'field_sections'=>['title'=>'payment','sort_order'=>'payment','enable_checkout'=>'payment','channel'=>'payment',
-        'flow'=>'payment','paid'=>'statuses','fiscal'=>'fiscal','timezone'=>'fiscal','tax'=>'fiscal','vat'=>'fiscal',
-        'object'=>'fiscal','checked'=>'fiscal'],
-    'command_sections'=>['cashbox'=>'fiscal','discover'=>'connection','diagnose'=>'connection','registry'=>'transactions',
+        'flow'=>'payment','paid'=>'statuses'],
+    'command_sections'=>['discover'=>'connection','diagnose'=>'connection','registry'=>'transactions',
         'sync'=>'transactions','refund'=>'transactions','close'=>'transactions','capture'=>'transactions'],
-    'admin_requires'=>['cashbox'=>['edit'],'save'=>['edit'],'discover'=>['edit'],'diagnose'=>['edit','connected'],
+    'admin_requires'=>['save'=>['edit'],'discover'=>['edit'],'diagnose'=>['edit','connected'],
         'registry'=>['edit','connected','orders'],'sync'=>['edit','connected','orders','modifyOrder'],
         'refund'=>['edit','connected','orders','modifyOrder','refund'],'close'=>['edit','connected','orders','modifyOrder','close'],
         'capture'=>['edit','connected','orders','modifyOrder','capture']],
-    'commands'=>['cashbox'=>[],'save'=>[],'sync'=>['read'],'discover'=>['diagnose'],'diagnose'=>['diagnose'],
+    'commands'=>['save'=>[],'sync'=>['read'],'discover'=>['diagnose'],'diagnose'=>['diagnose'],
         'capture'=>['capture'],'refund'=>['refund'],'close'=>['service.fiscalSubmit','service.fiscalStatus','service.receiptComposer'],
         'registry'=>['service.settlements']],
-    'groups'=>['client_code'=>'Торговая точка','fiscal'=>'Фискализация','paid'=>'Обработка заказа'],
+    'groups'=>['client_code'=>'Торговая точка','paid'=>'Обработка заказа'],
     'fields'=>[
         'client_code'=>['type'=>'text','default'=>'','label'=>'Код клиента','help'=>'Код компании в Точке. Оставьте поле пустым и нажмите «Найти точки» для автоматического поиска.','example'=>'Девять символов из профиля компании.'],
         'retailer'=>['type'=>'text','default'=>'','label'=>'Идентификатор точки','help'=>'merchantId из списка торговых точек.','example'=>'Введите все 15 цифр, включая ведущие нули.'],
@@ -62,23 +61,7 @@ return [
         'flow'=>$choice('Списание',['direct'=>'Сразу','hold'=>'После подтверждения'],
             'Для холда доступна только карта.','Подтвердите всю сумму после проверки наличия.')
             + ['choice_requires'=>['hold'=>['capture']],'choice_when'=>['hold'=>['channel'=>['card']]]],
-        'fiscal'=>$choice('Чеки',['bank'=>'Через Точку · полный расчёт','sale'=>'Отдельная касса · полный расчёт','advance'=>'Отдельная касса · предоплата и зачёт'],
-            'Настройте доступ к отдельной кассе на сервере.','При предоплате оформите зачёт при передаче товара.')
-            + ['choice_requires'=>['sale'=>['service.fiscalSubmit','service.fiscalStatus','service.receiptComposer'],
-                'advance'=>['service.fiscalSubmit','service.fiscalStatus','service.receiptComposer']]],
-        'timezone'=>$choice('Часовой пояс кассы',[2=>'Москва · UTC+3',1=>'Калининград · UTC+2',3=>'Самара · UTC+4',
-            4=>'Екатеринбург · UTC+5',5=>'Омск · UTC+6',6=>'Красноярск · UTC+7',7=>'Иркутск · UTC+8',
-            8=>'Якутск · UTC+9',9=>'Владивосток · UTC+10',10=>'Магадан · UTC+11',11=>'Камчатка · UTC+12'],
-            'Для прямого подключения кассы.','Укажите часовой пояс места расчёта.')
-            + ['requires'=>['service.fiscalSubmit'],'visible_if'=>['fiscal'=>['sale','advance']]],
-        'tax'=>$choice('Налогообложение',['osn'=>'ОСН','usn_income'=>'УСН доходы','usn_income_outcome'=>'УСН доходы минус расходы','esn'=>'ЕСХН','patent'=>'Патент'],
-            'Система должна быть подключена на кассе.','Сверьте с карточкой регистрации ККТ.'),
-        'vat'=>$choice('НДС',['none'=>'Без НДС','vat0'=>'0%','vat5'=>'5%','vat7'=>'7%','vat10'=>'10%','vat22'=>'22%'],
-            'Ставка по умолчанию для товаров и доставки.','Для предоплаты расчётная ставка определяется автоматически.'),
-        'object'=>$choice('Предмет расчёта',['goods'=>'Товар без маркировки','service'=>'Услуга','work'=>'Работа','marked'=>'Маркированный товар'],
-            'Для отдельных налоговых классов можно изменить тип.','Доставка всегда передаётся как услуга. Маркировка доступна с предоплатой и подключённой проверкой кассы.')+
-            ['choice_requires'=>['marked'=>['service.marking']],'choice_when'=>['marked'=>['fiscal'=>['advance']]]],
         'paid'=>['type'=>'number','default'=>0,'label'=>'ID статуса оплаченного заказа','help'=>'Применяется после проверки в банке.','example'=>'Укажите ID статуса «Оплачен» из настроек магазина.'],
-        'checked'=>['type'=>'checkbox','default'=>0,'label'=>'Я проверил НДС и правила для маркированных товаров','help'=>'Проверьте правила всех налоговых классов магазина.','example'=>'Для встроенных чеков исключите маркированные товары. Для отдельной кассы требуется проверка разрешения продажи.']
+
     ]
 ];

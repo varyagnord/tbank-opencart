@@ -14,22 +14,16 @@ require_once __DIR__.'/Application/SubscriptionLedger.php';
 require_once __DIR__.'/Core/Allocation.php';
 require_once __DIR__.'/Provider/Payments.php';
 
+require_once __DIR__.'/Application/FiscalSettings.php';
+
 final class Module
 {
+    use FiscalSettings;
     const CODE = '@code@';
     const ROUTE = '@route@';
     private $config;
     public $profile;
     public $provider;
-    public $cashboxes;
-    private $baseProvider;
-    public function forOrder(array $row)
-    {
-        if (($row['route'] ?? 'bank')==='bank') return $this->provider;
-        $current=$this->provider->services();
-        if ($current->supports('receiptComposer') && $current->port('receiptComposer')->group()===$row['group']) return $this->provider;
-        return $this->cashboxes->resolve($this->baseProvider,$row['group']);
-    }
     public $module;
     public $values;
     public $prefix;
@@ -42,27 +36,7 @@ final class Module
         $this->profile = require __DIR__.'/Provider/profile.php';
         if ($this->profile['code'] !== self::CODE) throw new \LogicException('Product mismatch');
         $this->provider = (new Registry([self::CODE=>$factory]))->connect(self::CODE, $config);
-        require_once __DIR__.'/Application/CashboxProfiles.php';
-        $this->baseProvider=$this->provider;
-        $this->cashboxes=new CashboxProfiles(self::CODE,$config);
-        $this->provider=$this->cashboxes->resolve($this->baseProvider);
-        $services=$this->provider->services();
-        $fiscal=&$this->profile['fields']['fiscal'];
-        if ($services->supports('receiptComposer')) {
-            $composer=$services->port('receiptComposer');
-            $label=$composer instanceof TrackedReceipt ? $composer->label() : 'DigitalKassa';
-            $fiscal['choices']['sale']=$label.' · полный расчёт';
-            $fiscal['choices']['advance']=$label.' · предоплата и зачёт';
-            $fiscal['note']='Отдельная касса · '.$label.'. Доступна для точки без кассы банка.';
-        } else {
-            $fiscal['note']='Для отдельной кассы настройте доступ на сервере и выберите точку без встроенных чеков.';
-        }
-        $fiscal['help']='Выберите один источник чека. Для отдельной кассы доступны полный расчёт и предоплата с последующим зачётом.';
-        $this->profile['fields']['timezone']['help']='Выберите часовую зону места расчёта для отдельной кассы.';
-        unset($fiscal);
-        $this->profile['fields']['object']['note'] = $this->provider->services()->supports('marking')
-            ? 'Для маркировки выберите предоплату с зачётом. Проверьте EAN товара и сканируйте Data Matrix при выдаче.'
-            : 'Встроенные чеки не поддерживают маркировку. До подключения отдельной кассы с проверкой выберите «Не принимать оплату» в правилах соответствующего налогового класса.';
+        $this->configureReceipts($config);
         $this->module = new PaymentModule($this->provider, $this->profile);
         $this->prefix = (version_compare(VERSION, '3', '<') ? '' : 'payment_').self::CODE.'_';
         $this->values = Storefront::settings($this->module, $config, $this->prefix);
@@ -82,38 +56,9 @@ final class Module
         return self::ROUTE.$separator.$name;
     }
 
-    public function registerDiagnostic($probe=false)
-    {
-        if ($this->value('fiscal')==='bank') return 'Чек оформляет банк';
-        $services=$this->provider->services();
-        if (!$services->supports('receiptComposer')) return 'Проверьте доступ к отдельной кассе на сервере';
-        $register=$services->port('receiptComposer');
-        $label=$register instanceof TrackedReceipt ? $register->label() : 'DigitalKassa';
-        if ($probe && $register instanceof RegisterSession) {
-            $register->authenticate();
-            return $label.' · авторизация успешна. Проверьте группу касс у оператора.';
-        }
-        return $label.' · реквизиты заданы. Доступ оператора не проверен.';
-    }
-
-    public function registerBinding()
-    {
-        $services=$this->provider->services();
-        if (!$services->supports('receiptComposer')) return '';
-        $register=$services->port('receiptComposer');
-        return $register instanceof TrackedReceipt ? $register->group() : 'digital:'.hash('sha256',$register->group());
-    }
-
     public function available($amount,$verifyLive=false,$hasCandidate=false)
     {
-        if (!$verifyLive && $this->value('fiscal')!=='bank') {
-            $saved=(string)$this->config->get($this->prefix.'register_binding');
-            $active=$this->registerBinding();
-            // Existing DigitalKassa installations acquire their first binding on the next save.
-            if ($saved!==$active && !($saved==='' && strpos($active,'digital:')===0)) return false;
-        }
-        if (!$this->value('status') || !$this->value('checked') || !$this->value('paid') || (!($verifyLive && $hasCandidate) && !BankAccess::read($this->config))
-            || ($this->value('fiscal')!=='bank' && !$this->provider->services()->supports('receiptComposer'))
+        if (!$this->receiptsReady($verifyLive) || !$this->value('status') || !$this->value('paid') || (!($verifyLive && $hasCandidate) && !BankAccess::read($this->config))
             || ($this->value('flow')==='hold' && $this->value('channel')!=='card')) return false;
         // An obsolete scenario or malformed option must never surface as a checkout exception.
         try {
@@ -136,44 +81,6 @@ final class Module
         if (!$this->available($total===null ? null : (int)round($total*100))) return [];
         return Storefront::method(self::CODE, $this->values[$this->prefix.'title'],
             $this->values[$this->prefix.'sort_order'], version_compare(VERSION,'4.0.2.0','>='));
-    }
-
-    public function value($key) { return $this->values[$this->prefix.$key] ?? null; }
-    public function productRule($taxClass)
-    {
-        $base = ['vat'=>$this->value('vat'),'object'=>$this->value('object')];
-        foreach ($base as $key=>$fallback) {
-            $saved = $this->config->get($this->prefix.'class_'.$taxClass.'_'.$key);
-            if ($saved===null || $saved==='inherit') continue;
-            if ($saved==='blocked' || !isset($this->profile['fields'][$key]['choices'][$saved])) {
-                throw new \DomainException('Для налогового класса нужен отдельный маршрут фискализации');
-            }
-            $base[$key] = $saved;
-        }
-        if ($base['object']==='marked' && ($this->value('fiscal')!=='advance' || !$this->provider->services()->supports('marking'))) {
-            throw new \DomainException('Для маркировки нужна отдельная касса с проверкой и предоплатой');
-        }
-        return $base;
-    }
-
-    public function taxClasses(array $classes)
-    {
-        foreach ($classes as $row) {
-            foreach (['vat','object'] as $key) {
-                $name = 'class_'.(int)$row['tax_class_id'].'_'.$key;
-                $spec = $this->profile['fields'][$key];
-                unset($spec['note']);
-                $spec['default'] = 'inherit';
-                $spec['choices'] = ['inherit'=>'Как в общих настройках','blocked'=>'Не принимать оплату']+$spec['choices'];
-                $spec['label'] = $row['title'].' · '.$spec['label'];
-                $spec['help'] = 'Правило налогового класса сохраняется в составе платежа.';
-                $spec['example'] = 'Выберите «Не принимать оплату» для класса маркированной продукции.';
-                $this->profile['fields'][$name] = $spec;
-                $this->profile['field_sections'][$name] = 'fiscal';
-                $saved = $this->config->get($this->prefix.$name);
-                $this->values[$this->prefix.$name] = ($saved===null || $saved==='') ? 'inherit' : $saved;
-            }
-        }
     }
 
     public function billing($db)

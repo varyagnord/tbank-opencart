@@ -29,6 +29,12 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
             page.goto(html.as_uri())
             page.evaluate('document.fonts.ready')
             if stem=='vault':
+                fiscal=page.locator('[name=payment_tochka_fiscal]')
+                assert fiscal.locator('option').count()==1
+                check=page.locator('[name=payment_tochka_checked]').last
+                assert abs(check.bounding_box()['x']-fiscal.bounding_box()['x'])<5
+                if screens:
+                    page.locator('.acq-settings').screenshot(path=screens/f'fiscal-{width}.png')
                 page.locator('.acq-vault summary').focus()
                 page.keyboard.press('Enter')
                 for code in ('atol','digital','evotor','cloud','komtet','ferma'):

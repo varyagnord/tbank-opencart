@@ -1,7 +1,7 @@
 {
   "tbank": {
     "source": "upload",
-    "services": ["FiscalGateway.php", "Registers.php", "AdditionalRegisters.php", "CashboxProfiles.php", "Credentials.php", "MarkingCatalog.php", "MarkingProviders.php", "PiotMarking.php"],
+    "services": ["registers"],
     "namespace": "Tbank",
     "library": "system/library/tbank",
     "bootstrap": "Provider/Bank.php",
@@ -30,7 +30,7 @@
     "library": "system/library/tochka",
     "bootstrap": "Provider/Bank.php",
     "ports": "ports/standard",
-    "version": "2.3.4",
+    "version": "2.3.5",
     "name": "Точка Банк",
     "archives": {
       "oc21": "tochka_opencart21_v{version}.ocmod.zip",
@@ -38,7 +38,7 @@
       "oc4": "tochka.ocmod.zip"
     },
     "services": [
-      "FiscalGateway.php", "Registers.php", "AdditionalRegisters.php", "CashboxProfiles.php", "Credentials.php", "MarkingCatalog.php", "MarkingProviders.php", "PiotMarking.php",
+      "registers",
       "OperationJournal.php",
       "SubscriptionLedger.php"
     ]

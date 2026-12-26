@@ -76,8 +76,12 @@ def build(port, output, twig, provider='tbank'):
             shutil.copytree(ROOT/'providers'/provider, library, ignore=shutil.ignore_patterns('opencart'))
         for folder, target in [('core','Core'),('opencart','Application'),('ui','Presentation')]:
             shutil.copytree(ROOT/'shared'/folder, library/target)
-        for component in ('FiscalGateway.php', 'Registers.php', 'AdditionalRegisters.php', 'CashboxProfiles.php', 'Credentials.php', 'MarkingCatalog.php', 'MarkingProviders.php', 'PiotMarking.php', 'OperationJournal.php', 'SubscriptionLedger.php'):
-            if component not in product.get('services', []):
+        fiscal = ('FiscalGateway.php', 'Registers.php', 'AdditionalRegisters.php', 'CashboxProfiles.php', 'Credentials.php', 'MarkingCatalog.php', 'MarkingProviders.php', 'PiotMarking.php')
+        services = set(product.get('services', []))
+        if 'registers' in services:
+            services.update(fiscal)
+        for component in fiscal + ('OperationJournal.php', 'SubscriptionLedger.php'):
+            if component not in services:
                 (library/'Application'/component).unlink()
         (library/'Presentation/checkout.css').unlink()
         for asset in (ROOT/'shared/assets').glob('admin-help.*'):

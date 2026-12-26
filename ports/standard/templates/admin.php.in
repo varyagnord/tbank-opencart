@@ -9,6 +9,8 @@ class @class@ extends @base@
     public function index()
     {
         $app = new Module($this->config);
+        $classes=empty($app->profile['receipts']) ? [] : $this->db->query("SELECT tax_class_id,title FROM ".DB_PREFIX."tax_class ORDER BY title")->rows;
+        $app->taxClasses($classes);
         $this->document->setTitle($app->profile['name']);
         $editable = $this->user->hasPermission('modify', Module::ROUTE);
         $message = $editable ? '' : 'Только просмотр';
@@ -22,6 +24,15 @@ class @class@ extends @base@
             $post = $this->request->post;
             try {
                 $command = $post['command'] ?? '';
+                if ($command==='cashbox') {
+                    $token=version_compare(VERSION,'3','<') ? 'token' : 'user_token';
+                    if (empty($this->session->data[$token]) || $this->session->data[$token]!==($this->request->get[$token] ?? null)) throw new \DomainException('Обновите страницу');
+                    $message=$app->saveCashbox($this->db,$post);
+                    $app=new Module($this->config);
+                    $app->taxClasses($classes);
+                    $app->profile['active']='fiscal';
+                    $app->profile['fixed']=true;
+                } else {
                 if (!in_array($command, ['simulate','save'], true)) throw new \InvalidArgumentException('Действие');
                 foreach ($app->module->fields() as $key=>$field) {
                     $name = $app->prefix.$key;
@@ -30,21 +41,26 @@ class @class@ extends @base@
                 }
                 $app->values = $app->module->normalize($post, $app->prefix);
                 if ($command==='save') {
-                    if ($app->values[$app->prefix.'status'] && !$app->available(null)) throw new \InvalidArgumentException('Способы оплаты');
+                    if ($app->values[$app->prefix.'status'] && !$app->available(null,true)) throw new \InvalidArgumentException('Способы оплаты');
                     $this->load->model('setting/setting');
+                    if ($app->cashboxes) $app->values[$app->prefix.'register_binding']=$app->registerBinding();
                     $this->model_setting_setting->editSetting(rtrim($app->prefix, '_'), $app->values);
                     $message = 'Настройки сохранены';
                 } else {
                     $result = $app->preview(1000);
                 }
+                }
             } catch (\InvalidArgumentException $error) {
                 $message = 'Проверьте поле «'.$error->getMessage().'»';
             } catch (\DomainException $error) {
-                $message = 'Действие недоступно';
+                $message = $error->getMessage();
+            } catch (\RuntimeException $error) {
+                $message = 'Проверьте доступ к хранилищу и подключение кассы.';
             }
         }
         $token = version_compare(VERSION, '3', '<') ? 'token' : 'user_token';
         $url = str_replace('&amp;', '&', $this->url->link(Module::ROUTE, $token.'='.$this->session->data[$token], true));
+        $app->profile+=$app->receiptAdmin($editable,($command ?? '')==='cashbox');
         $html = Panel::render(@library@, $app->profile, $app->module, $app->prefix, $app->values, $url, $message, $result, $editable);
         $this->response->setOutput($this->load->controller('common/header').$this->load->controller('common/column_left')
             .$html.$this->load->controller('common/footer'));

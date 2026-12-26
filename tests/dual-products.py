@@ -70,6 +70,14 @@ if (is_file($third.'Module.php')) {
     if (!$allowed['refund'] || !$allowed['sync'] || $allowed['capture']) exit(16);
 }
 if ((new OpenCarter\Acqdemo\Core\Module($config))->method(10)) exit(2);
+$sample=new OpenCarter\Acqdemo\Core\Module($config);
+if (isset($sample->module->fields()['fiscal'])) exit(71);
+$profile=$sample->profile;
+$profile['receipts']=['bank'=>'Demo','direct'=>['sale']];
+$form=new OpenCarter\Acqdemo\Core\PaymentModule($sample->provider,
+    OpenCarter\Acqdemo\Core\ReceiptOptions::expand($profile,$sample->provider));
+if (array_keys($form->fields()['fiscal']['choices'])!==['bank'] || isset($form->fields()['object']['choices']['marked'])) exit(72);
+try { $form->normalize(['fiscal'=>'sale'],''); exit(73); } catch (InvalidArgumentException $expected) {}
 $config->enabled = true;
 foreach (array('paid','pending','declined') as $scenario) {
     $config->scenario = $scenario;
