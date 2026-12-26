@@ -40,15 +40,16 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
         p.locator('button[value=discover]').click()
         assert p.evaluate("document.activeElement.name")=='api_key'
         p.fill('[name=api_key]','demo.fake.key')
-        p.fill('[name$=_client_code]','123456789')
+        assert not p.locator('.acq-save [data-help-id]').count()
         p.evaluate("""() => {window.jQuery.ajax = o=>{
             if(o.data.api_key!=='demo.fake.key' || o.data.command!=='discover')throw Error('lookup');
-            return jQuery.Deferred().resolve({items:{'123456789012345':'Демо-магазин · 123456789012345'}})
+            return jQuery.Deferred().resolve({client:'123456789',items:{'123456789012345':'Демо-магазин · 123456789012345'}})
         }}""")
         p.locator('button[value=discover]').click()
         assert p.locator('select[name$=_retailer]').input_value()=='123456789012345'
         p.evaluate('document.activeElement.blur()')
         p.mouse.move(1,1)
+        assert p.locator('[name$=_client_code]').input_value()=='123456789'
         shot('found')
         assert 'demo.fake.key' not in p.content()
         p.evaluate("""() => {window.requests=[];document.addEventListener('submit',e=>{
@@ -56,11 +57,34 @@ with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
             e.preventDefault();
         })}""")
         for action in ['apply','save']:
-            p.locator('.acq-actions button[value='+action+']').click()
+            p.locator('.acq-save button[value='+action+']').click()
             assert p.locator('.acq-pending').count()==1
             p.wait_for_timeout(40)
             p.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
         assert p.evaluate('requests')==['apply','save'],(p.evaluate('requests'),errors)
+        p.close()
+    html.write_bytes(subprocess.check_output(['php','tests/payment-panel.php',work+'/upload/system/library/tochka'],
+                                             env=dict(os.environ,ACQ_TEST_ISSUES='yes')))
+    for width in [1280,320]:
+        p=browser.new_page(viewport={'width':width,'height':940})
+        p.on('pageerror',lambda e: errors.append(str(e)))
+        p.set_default_timeout(3000)
+        p.goto(html.as_uri())
+        p.locator('#acq-link-connection').click()
+        links=p.locator('[data-focus-field]')
+        assert links.count()==5
+        for link in links.all():
+            link.click()
+            assert p.evaluate('document.activeElement.name')==link.get_attribute('data-focus-field')
+        assert p.evaluate('document.body.scrollWidth')<=width
+        # The OC3 legacy handler must never intercept native toolbar submits.
+        p.evaluate("""() => {
+            window.intercepted=false;
+            jQuery('button[type=submit]').on('click',()=>{window.intercepted=true});
+            document.addEventListener('submit',e=>{window.cmd=new FormData(e.target,e.submitter).get('command');e.preventDefault()});
+        }""")
+        p.click('.acq-save button[value=apply]')
+        assert p.evaluate('!intercepted && cmd==="apply"')
         p.close()
     assert not errors,errors
     browser.close()

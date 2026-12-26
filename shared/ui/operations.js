@@ -92,7 +92,7 @@
             row.querySelector('input,select').disabled = !show;
         });
         document.getElementById('box_password').value = '';
-        document.querySelector('.acq-vault button[type=submit]').textContent = operation.options[operation.selectedIndex].text;
+        document.querySelector('.acq-vault button[form=acq-box]').textContent = operation.options[operation.selectedIndex].text;
     }
     operation.addEventListener('change', update);
     provider.addEventListener('change', update);
@@ -100,7 +100,7 @@
 })();
 
 ;(function () {
-    var bar = document.querySelector('.acq-actions');
+    var bar = document.querySelector('.acq-toolbar');
     if (!bar) return;
     var form = bar.querySelector('button').form;
     var key = form.elements.api_key;
@@ -133,7 +133,7 @@
         if (!key.disabled && !key.value.trim() && key.dataset.saved !== '1') {
             info.textContent = 'Сначала вставьте ключ API.'; key.focus(); return;
         }
-        if (!/^[a-z0-9]{9}$/i.test(client.value.trim())) {
+        if (client.value.trim() && !/^[a-z0-9]{9}$/i.test(client.value.trim())) {
             info.textContent = 'Введите код клиента из девяти букв и цифр.'; client.focus(); return;
         }
         var data = {command:'discover',lookup:'inline',api_key:key.value};
@@ -146,16 +146,30 @@
             if (key.value !== data.api_key || client.value !== data[client.name]) {
                 info.textContent = 'Реквизиты изменились. Повторите поиск.'; return;
             }
+            if (result && result.companies) {
+                var picker = document.createElement('select');
+                picker.id=client.id; picker.name=client.name; picker.className=client.className;
+                picker.add(new Option('Выберите компанию',''));
+                Object.keys(result.companies).forEach(function (id) {
+                    picker.add(new Option(result.companies[id],id));
+                });
+                client.parentNode.replaceChild(picker,client);
+                picker.addEventListener('change',function () { if (picker.value) lookup.click(); });
+                info.textContent='Выберите компанию, чтобы найти её торговые точки.';
+                picker.focus();
+                return;
+            }
             if (!result || !result.items) {
                 info.textContent = result && result.error || 'Проверьте ключ и код клиента.'; return;
             }
+            if (result.client) client.value=result.client;
             var select = document.createElement('select');
             select.id = outlet.id; select.name = outlet.name; select.className = outlet.className;
             select.add(new Option('Выберите торговую точку',''));
             Object.keys(result.items).forEach(function (id) {
                 select.add(new Option(result.items[id],id,false,id===outlet.value));
             });
-            if (select.length===2) select.selectedIndex=1;
+            if (select.length===2 && (!outlet.value || outlet.value===select.options[1].value)) select.selectedIndex=1;
             outlet.parentNode.replaceChild(select,outlet);
             info.textContent = select.value ? 'Точка выбрана. Нажмите «Применить».' : 'Выберите точку и нажмите «Применить».';
             select.focus();

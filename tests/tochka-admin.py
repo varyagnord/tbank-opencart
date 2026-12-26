@@ -67,8 +67,7 @@ def verify(browser, version, host, out):
             page.mouse.move(2, 2)
             if name not in ('transactions', 'logs', 'guide'):
                 save = page.locator('.acq-save button[value=save]').bounding_box()
-                hint = page.locator('.acq-save button[data-help-id=save]').bounding_box()
-                assert save['y'] <= hint['y'] <= save['y'] + save['height']
+                assert save and not page.locator('.acq-save [data-help-id]').count()
             if version == '3':
                 page.screenshot(path=str(out / f'{version}-{name}-{width}.png'), full_page=True)
         tabs.first.click()

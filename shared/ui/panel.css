@@ -120,14 +120,19 @@
 .acq-page .acq-vault p{overflow-wrap:anywhere}
 
 .acq-page .acq-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
-.acq-page .acq-actions{margin:0;padding:0;border:0;gap:5px}
-.acq-page .acq-actions .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:8px 13px;border-radius:5px;font-weight:600;color:white}
-.acq-page .acq-actions .btn-success{background:#15724e;border-color:#15724e}
-.acq-page .acq-actions .btn-primary{background:#1465b3;border-color:#1465b3;margin-left:10px}
-.acq-page .acq-actions .btn:hover{filter:brightness(.88)}
+.acq-page .acq-toolbar{margin:0;padding:0;border:0;gap:5px}
+.acq-page .acq-toolbar .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:8px 13px;border-radius:5px;font-weight:600;color:white}
+.acq-page .acq-toolbar .btn-success{background:#15724e;border-color:#15724e}
+.acq-page .acq-toolbar .btn-primary{background:#1465b3;border-color:#1465b3;margin-left:10px}
+.acq-page .acq-toolbar .btn:hover{filter:brightness(.88)}
 .acq-page .acq-key-guide{display:inline-block;margin-top:8px;color:#1261a3;font-weight:500}
 .acq-page .acq-pending i:before{content:''}
 .acq-page .acq-pending i{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:acq-spin .65s linear infinite}
 @keyframes acq-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.acq-page .acq-pending i{animation:none}}
-@media(max-width:480px){.acq-page .acq-actions .btn{padding:7px;font-size:12px;gap:3px}.acq-page .acq-actions .btn-primary{margin-left:2px}.acq-actions .btn i:not(.acq-pending i){display:none}.acq-page .acq-actions{gap:2px}}
+@media(max-width:480px){.acq-page .acq-toolbar .btn{padding:7px;font-size:12px;gap:3px}.acq-page .acq-toolbar .btn-primary{margin-left:2px}.acq-toolbar .btn i:not(.acq-pending i){display:none}.acq-page .acq-toolbar{gap:2px}}
+.acq-page .acq-issues{margin-bottom:18px;border-left:4px solid #bf392c;background:#fff3ef;color:#89251e;padding:14px 18px;border-radius:6px}
+.acq-page .acq-issues ul{margin:5px 0 0;padding-left:18px}
+.acq-issues a{color:inherit;text-decoration:underline;text-underline-offset:3px;display:inline-block;padding:5px 0}
+.acq-page [aria-invalid=true]{border-color:#bf392c;outline:1px solid #bf392c}
+.acq-page .acq-invalid-tab:after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#c53726;margin-left:5px}

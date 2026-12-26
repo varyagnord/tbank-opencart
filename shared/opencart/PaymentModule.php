@@ -137,6 +137,39 @@ final class PaymentModule
     }
 
     /** Only known controls can be stored. Specialised providers validate their own extra panels. */
+    /** Profile-driven preflight. Secrets and remote data enter only as booleans. */
+    public function settingsIssues(array $post,$prefix,array $facts)
+    {
+        $issues=[];
+        $fields=$this->fields();
+        $enabled=($post[$prefix.'status'] ?? '')==='1' || ($post[$prefix.'status'] ?? '')===1;
+        foreach (($this->profile['validation'] ?? []) as $rule) {
+            $name=$rule['field'];
+            if (isset($issues[$name]) || (!empty($rule['active']) && !$enabled)) continue;
+            $value=$post[$prefix.$name] ?? '';
+            $value=is_scalar($value) ? trim((string)$value) : '';
+            if (isset($rule['fact'])) {
+                $ok=($facts[$rule['fact']] ?? false)===true;
+            } elseif (!isset($fields[$name])) {
+                continue;
+            } elseif (isset($rule['pattern'])) {
+                $ok=preg_match($rule['pattern'],$value)===1;
+            } else {
+                $ok=$value!=='' && $value!=='0';
+            }
+            if (!$ok) $issues[$name]=$rule['message'];
+        }
+        return $issues;
+    }
+
+    public function commandProblem($action,array $grants)
+    {
+        if (!is_string($action) || $action==='') return 'Форма не передала действие. Обновите страницу и нажмите нужную кнопку ещё раз.';
+        if (!$this->allows($action)) return 'Действие недоступно для выбранного способа оплаты или кассы.';
+        if (empty($grants[$action])) return 'Проверьте подключение и права на выполнение этой операции.';
+        return '';
+    }
+
     public function normalize(array $post, $prefix)
     {
         $values = [];

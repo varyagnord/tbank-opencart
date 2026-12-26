@@ -61,4 +61,24 @@
         tabs.forEach(function (item) { if (item.getAttribute('href') === wanted) initial = item; });
     }
     select(initial,false);
+    var root=form.closest('.acq-page');
+    if (!root) return;
+    Array.prototype.forEach.call(root.querySelectorAll('[data-focus-field]'),function (link,index) {
+        var input=form.elements.namedItem(link.getAttribute('data-focus-field'));
+        var tab=document.getElementById('acq-link-'+link.hash.slice(5));
+        if (!input || !tab) return;
+        link.id='acq-error-'+index;
+        input.setAttribute('aria-invalid','true');
+        input.setAttribute('aria-describedby',link.id);
+        tab.classList.add('acq-invalid-tab');
+        link.addEventListener('click',function (event) {
+            event.preventDefault();
+            open(tab);
+            var field=form.elements.namedItem(link.getAttribute('data-focus-field'));
+            var details=field.closest('details');
+            if (details) details.open=true;
+            field.focus();
+            field.scrollIntoView({block:'center'});
+        });
+    });
 })();

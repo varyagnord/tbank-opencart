@@ -63,8 +63,18 @@ check410(strpos($cipher,$credential)===false,'encrypted key');
 $db->set('api_cipher',$cipher);
 check410(C\BankAccess::candidate($db,'')===$credential,'blank input keeps key');
 blocked410(function() use ($db) { C\BankAccess::candidate($db,'bad'); });
+$companies=new C\Uapi(function($verb,$url,$auth,$body){
+    check410($verb==='GET' && $url==='https://enter.tochka.com/uapi/open-banking/v1.0/customers' && $body===null && $auth==='Bearer fixture.test.value','company request');
+    return [200,['Data'=>['Customer'=>[
+        ['customerCode'=>'012345678','customerType'=>'Business','shortName'=>'Shop'],
+        ['customerCode'=>'123456789','customerType'=>'Personal'],
+        ['customerCode'=>'987654321','customerType'=>'Business']
+    ]]]];
+},'','',$credential);
+check410(count($companies->companies())===2 && isset($companies->companies()['012345678']),'business companies only');
 $rejected=new C\Uapi(function(){return [403,[]];},'123456789','',$credential);
 blocked410(function() use ($rejected){$rejected->retailers();});
+blocked410(function() use ($rejected){$rejected->companies();});
 check410(C\BankAccess::read($db)===$credential,'failed lookup preserves key');
 $db->set('config_store_id',3);
 check410(C\BankAccess::read($db)==='','store isolation');

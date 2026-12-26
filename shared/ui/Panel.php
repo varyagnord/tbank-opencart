@@ -59,6 +59,16 @@ final class Panel
         if ($editable && !empty($profile['vault'])) {
             $blocks['fiscal'] .= CashboxPanel::render($profile['vault'],$help,$url,$vault);
         }
+        $summary='';
+        if (!empty($profile['issues'])) {
+            $summary='<div class="acq-issues" role="alert"><strong>Настройки не сохранены</strong><ul>';
+            foreach ($profile['issues'] as $name=>$reason) {
+                $section=$profile['field_sections'][$name] ?? 'connection';
+                $control=isset($profile['credential']) && $name==='api_key' ? $name : $prefix.$name;
+                $summary.='<li><a href="#tab-'.Controls::escape($section).'" data-focus-field="'.Controls::escape($control).'">'.Controls::escape($reason).'</a></li>';
+            }
+            $summary.='</ul></div>';
+        }
         $saveHelp = isset($help['save']) ? '<span data-mark-help="save"></span>' : '';
         $json = json_encode($help, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
         $assets = file_get_contents($library.'/Presentation/navigation.css').file_get_contents($library.'/Presentation/panel.css').file_get_contents($library.'/admin-help.css');
@@ -87,9 +97,10 @@ final class Panel
         $actions='';
         if (!empty($profile['toolbar'])) {
             $form=' form="form-payment-'.Controls::escape($profile['code']).'" name="command"'.$disabled;
-            $actions='<div class="acq-save acq-actions">'
-                .'<button type="submit" class="btn btn-success acq-btn" value="apply"'.$form.'><i class="fa fa-check" aria-hidden="true"></i> Применить</button><span data-mark-help="apply"></span>'
-                .'<button type="submit" class="btn btn-primary acq-btn" value="save"'.$form.'><i class="fa fa-save" aria-hidden="true"></i> Сохранить</button>'.$saveHelp.'</div>';
+            // Native button default preserves the submitter. OC3 common.js force-submits explicit submit buttons without their value.
+            $actions='<div class="acq-save acq-toolbar">'
+                .'<button class="btn btn-success acq-btn" value="apply"'.$form.'><i class="fa fa-check" aria-hidden="true"></i> Применить</button>'
+                .'<button class="btn btn-primary acq-btn" value="save"'.$form.'><i class="fa fa-save" aria-hidden="true"></i> Сохранить</button></div>';
             $save='';
         }
         return '<div id="content"><style>'.$assets.'</style><main class="acq-page container-fluid">'
@@ -97,7 +108,7 @@ final class Panel
             .Controls::panelStart('Настройки платёжного модуля '.$profile['name'])
             .(!empty($profile['notice']) ? '<p>'.Controls::escape($profile['notice']).'</p>' : '')
             .($message!=='' ? '<div class="acq-result" role="status">'.Controls::escape($message).'</div>' : '')
-            .$warning.$vault.(isset($tools['transactions']) ? Workspace::searchForm($url) : '').'<form id="form-payment-'.$profile['code'].'"'.(!empty($profile['fixed']) ? ' data-section-fixed="1"' : '').' method="post" action="'.Controls::escape($url).'">'
+            .$summary.$warning.$vault.(isset($tools['transactions']) ? Workspace::searchForm($url) : '').'<form id="form-payment-'.$profile['code'].'"'.(!empty($profile['fixed']) ? ' data-section-fixed="1"' : '').' method="post" action="'.Controls::escape($url).'">'
             .'<input type="hidden" name="active_section" value="'.Controls::escape($active).'">'
             .$nav.$body.$save.'</form></div></div></main><script>'.$script.'</script></div>';
     }
@@ -147,6 +158,6 @@ final class CashboxPanel
         }
         $help['box_apply']=$help['box_operation'];
         return $html.'<p>Смена кассы действует для новых платежей. Сохраните изменения оплаты отдельно.</p>'
-            .'<button type="submit" class="btn btn-primary" form="acq-box">Применить</button> <span data-mark-help="box_apply"></span></details>';
+            .'<button class="btn btn-primary" form="acq-box">Применить</button> <span data-mark-help="box_apply"></span></details>';
     }
 }

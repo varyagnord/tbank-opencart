@@ -117,6 +117,24 @@ final class Uapi implements PaymentCreator, PaymentReader, PaymentRecovery, Hold
         return $id;
     }
 
+    public function companies()
+    {
+        if (!$this->token) throw new \DomainException('Вставьте ключ API из интернет-банка.');
+        list($status,$body)=call_user_func($this->http,'GET','https://enter.tochka.com/uapi/open-banking/v1.0/customers','Bearer '.$this->token,null);
+        if ((int)$status===401) throw new \DomainException('Проверьте ключ API и срок его действия.');
+        if ((int)$status===403) throw new \DomainException('Ключ не даёт доступа к списку компаний. Введите код клиента вручную и повторите поиск.');
+        if ($status!==200 || !is_array($body['Data']['Customer'] ?? null)) throw new \DomainException('Не удалось получить список компаний. Введите код клиента вручную.');
+        $items=[];
+        foreach ($body['Data']['Customer'] as $row) {
+            $id=$row['customerCode'] ?? '';
+            if (($row['customerType'] ?? '')!=='Business' || !is_string($id) || !preg_match('/^[A-Za-z0-9]{9}$/D',$id)) continue;
+            $name=$row['shortName'] ?? ($row['fullName'] ?? '');
+            $items[$id]=is_string($name) && $name!=='' ? $name.' · '.$id : $id;
+        }
+        if (!$items) throw new \DomainException('Нет доступных компаний. Укажите код клиента вручную.');
+        return $items;
+    }
+
     public function retailers()
     {
         $data = $this->call('retailers?customerCode='.$this->client);

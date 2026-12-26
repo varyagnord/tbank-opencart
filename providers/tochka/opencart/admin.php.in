@@ -40,6 +40,7 @@ class @class@ extends @base@
         $output = [];
         $day = date('Y-m-d',strtotime('-1 day'));
         $command = '';
+        $issues=[];
         $scopeKey = $app->prefix.'verified_options';
         $scope = json_decode((string)$this->config->get($scopeKey),true);
         if ($this->request->server['REQUEST_METHOD']==='POST') {
@@ -56,8 +57,8 @@ class @class@ extends @base@
             $input=$post['api_key'] ?? '';
             unset($post['api_key'],$this->request->post['api_key']);
             try {
-                if (!is_string($command) || !$app->module->allows($command)) throw new \DomainException('Недоступное действие');
-                if (empty($grants[$command])) throw new \DomainException('Недоступное действие');
+                $problem=$app->module->commandProblem($command,$grants);
+                if ($problem!=='') throw new \DomainException($problem);
                 if ($command==='cashbox') {
                     if (!is_array($post['box'] ?? null)) throw new \DomainException('Проверьте профиль');
                     $input=$post['box'];
@@ -76,7 +77,14 @@ class @class@ extends @base@
                         throw new \DomainException('Проверьте выбранную кассу');
                     }
                     if ($app->provider->services()->supports('marking')) $journal->installUnits();
-                    $candidate=BankAccess::candidate($this->config,$input);
+                    $issues=$app->module->settingsIssues($post,$app->prefix,[
+                        'access'=>(bool)BankAccess::read($this->config) || (is_string($input) && trim($input)!==''),
+                        'paid'=>is_scalar($post[$app->prefix.'paid'] ?? null) && !empty($post[$app->prefix.'paid']) && isset($statuses[$post[$app->prefix.'paid']])
+                    ]);
+                    try { $candidate=BankAccess::candidate($this->config,$input); }
+                    catch (\LogicException $invalid) { $issues['api_key']='Проверьте ключ API. '.$invalid->getMessage(); }
+                    if ($issues) throw new \DomainException('Настройки не сохранены');
+
                     $replace=trim($input)!=='';
                     $original = $app->identity();
                     $app->values = $app->module->normalize($post,$app->prefix);
@@ -88,7 +96,7 @@ class @class@ extends @base@
                     if ($app->value('status') && !$candidate) throw new \DomainException('Вставьте ключ API Точка Банка на вкладке «Подключение».');
                     if ($app->value('status')) {
                         if (!$app->available(null,true,$replace) || !$this->db->query("SELECT order_status_id FROM ".DB_PREFIX."order_status WHERE order_status_id=".(int)$app->value('paid'))->num_rows) {
-                            throw new \DomainException('Проверьте токен, статус заказа, кассу и способ оплаты');
+                            throw new \DomainException('Проверьте доступность выбранной кассы и способа оплаты. Резервирование доступно только для карты.');
                         }
                     }
                     if ($replace || $app->value('status')) {
@@ -125,10 +133,21 @@ class @class@ extends @base@
                     $client = $post[$app->prefix.'client_code'] ?? '';
                     if (!is_string($client)) throw new \DomainException('Код клиента');
                     $api = new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),trim($client),'',BankAccess::candidate($this->config,$input));
+                    $companies=[];
+                    if (trim($client)==='' && ($post['lookup'] ?? '')==='inline') {
+                        $companies=$api->companies();
+                        if (count($companies)>1) {
+                            $this->response->addHeader('Content-Type: application/json');
+                            $this->response->setOutput(json_encode(['companies'=>$companies]));
+                            return;
+                        }
+                        $client=(string)key($companies);
+                        $api=new \OpenCarter\Acquiring\Core\Uapi(\OpenCarter\Acquiring\Core\Uapi::transport(),$client,'',BankAccess::candidate($this->config,$input));
+                    }
                     $options = $api->retailers();
                     if (($post['lookup'] ?? '')==='inline') {
                         $this->response->addHeader('Content-Type: application/json');
-                        $this->response->setOutput(json_encode(['items'=>$options]));
+                        $this->response->setOutput(json_encode(['items'=>$options,'client'=>trim($client)]));
                         return;
                     }
                     $app->profile['fields']['retailer'] = array_replace($app->profile['fields']['retailer'],
@@ -173,7 +192,7 @@ class @class@ extends @base@
                     }
                     $row = $service->sync($id,$command,$selection,$row['rev'] ?? null,$post['scope'] ?? 'auto',$scans,$post['receipt_reference'] ?? '');
                     $message = $row['busy'] ? 'Запрос отправлен. Обновите статус.' : 'Сверка завершена';
-                } else throw new \DomainException('Недоступное действие');
+                } else throw new \DomainException('Обновите страницу модуля и повторите операцию.');
             } catch (\InvalidArgumentException $e) {
                 $message = 'Проверьте поле «'.$e->getMessage().'»';
             } catch (\DomainException $e) {
@@ -186,7 +205,23 @@ class @class@ extends @base@
             && $command!=='discover') {
             $app->module = $app->module->restricted($scope['options']);
         }
+        if ($command==='save') {
+            if (!$issues) {
+                foreach ($app->module->fields() as $key=>$field) {
+                    if ($message==='Проверьте поле «'.$field['label'].'»') $issues[$key]=$message;
+                }
+            }
+            if (!$issues) $issues['status']=$message;
+            if (is_string($input) && trim($input)!=='') $issues['api_key']=$issues['api_key'] ?? 'Ключ не сохранён. Перед повторной отправкой вставьте его снова.';
+            $message='';
+            foreach ($app->module->fields() as $key=>$field) {
+                $name=$app->prefix.$key;
+                if ($field['type']==='checkbox') $app->values[$name]=0;
+                if (isset($post[$name]) && is_scalar($post[$name])) $app->values[$name]=$post[$name];
+            }
+        }
         $profile = $app->profile;
+        $profile['issues']=$issues;
         if (!empty($grants['cashbox'])) $profile['vault']=$app->cashboxes->view();
         $profile['toolbar']=true;
         $profile['credential']['managed']=(bool)getenv('TOCHKA_TOKEN');
@@ -205,7 +240,7 @@ class @class@ extends @base@
             'checks'=>['Код и точка'=>(bool)($app->value('client_code') && $app->value('retailer')),
                 'Ключ планировщика'=>strlen((string)getenv('TOCHKA_SYNC_KEY'))>=32,
                 'Статус заказа'=>(int)$app->value('paid')>0],
-            'register'=>$app->registerDiagnostic(),'connection'=>BankAccess::read($this->config) ? 'Ключ API задан' : 'Введите ключ API и код клиента, затем нажмите «Найти точки».',
+            'register'=>$app->registerDiagnostic(),'connection'=>BankAccess::read($this->config) ? 'Ключ API задан' : 'Вставьте ключ API и нажмите «Найти точки».',
             'commands'=>$grants,
             'guide'=>$profile['guide'],'orders'=>$orders,'id'=>$id,'row'=>$record,'recent'=>$recent,'reason'=>$reason,
             'day'=>$day,'report'=>$output,'events'=>$record ? $journal->timeline($id) : [],

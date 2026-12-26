@@ -23,6 +23,9 @@ if (isset($argv[2]) && $argv[2]==='vault') {
     $profile['vault']=$app->cashboxes->view();
     $profile['active']='fiscal';
 }
+if (getenv('ACQ_TEST_ISSUES')) {
+    $profile['issues']=$app->module->settingsIssues([$app->prefix.'status'=>'1',$app->prefix.'enable_checkout'=>'1'],$app->prefix,[]);
+}
 $profile['fixed']=true;
 $profile['notice']='';
 $scan=isset($argv[2]) && !$lost;
@@ -35,7 +38,7 @@ if ($lost) {
     $row['docs']=['sale'=>['state'=>'pending','tracked'=>true]];
 }
 $panels=C\Workspace::panels($app->module,[
-'checks'=>['Код и точка'=>false,'Ключ планировщика'=>false,'Статус заказа'=>false],'connection'=>'Введите ключ API и код клиента, затем нажмите «Найти точки».','commands'=>['discover'=>1,'registry'=>1,'sync'=>1],
+'checks'=>['Код и точка'=>false,'Ключ планировщика'=>false,'Статус заказа'=>false],'connection'=>'Вставьте ключ API и нажмите «Найти точки».','commands'=>['discover'=>1,'registry'=>1,'sync'=>1],
 'guide'=>$profile['guide'],'orders'=>1,'id'=>42012,'row'=>$row,'recent'=>[$row,['order'=>42011,'amount'=>268000],['order'=>42010,'amount'=>79400]],'reason'=>'',
 'day'=>'2026-12-24','report'=>[],'events'=>[],'actions'=>['refund'=>!$lost,'close'=>$scan,'capture'=>false],'log'=>[]],'/admin');
 $dir=getenv('OC3_ROOT').'/admin/view';
